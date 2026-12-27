@@ -26,10 +26,10 @@ export function dedupe(key, factory) {
 }
 
 // Optimistic list helpers (pure, unit-tested in smoke via import).
-export const optimisticInsert = (list, item) => [item, ...(list || [])];
+export const optimisticInsert = (list, item) => [item, ...(Array.isArray(list) ? list : [])];
 export const optimisticReplace = (list, tempId, item) =>
-  (list || []).map(x => (x.id === tempId ? { ...x, ...item, id: item.id || tempId } : x));
-export const optimisticRemove = (list, tempId) => (list || []).filter(x => x.id !== tempId);
+  (Array.isArray(list) ? list : []).map(x => (x.id === tempId ? { ...x, ...item, id: item.id || tempId } : x));
+export const optimisticRemove = (list, tempId) => (Array.isArray(list) ? list : []).filter(x => x.id !== tempId);
 
 // Shell cache (instant paint on reload; revalidated in background).
 const SHELL_KEY = 'fieldnote-shell';

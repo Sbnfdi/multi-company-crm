@@ -2,7 +2,7 @@
 // throwaway JWT secret and throwaway accounts. No real credentials, no network
 // beyond localhost. Usage: node scripts/smoke-test.mjs
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
@@ -1217,6 +1217,66 @@ try {
     && !await pw.verifyPassword('wrong-password', fresh)
     && pw.isLegacyHash(legacy) && await pw.verifyPassword('legacy-password-1', legacy),
     fresh.slice(0, 20));
+
+  // --- Phase J1: inventory white-screen regression ---
+  // Root cause was CameraScan used in Inventory but dropped from imports in
+  // the Phase J code-split (ReferenceError -> no error boundary -> blank page).
+  // Audit every screen: each capitalised JSX component must be defined/imported.
+  const missingByFile = {};
+  for (const f of readdirSync(new URL('../src', import.meta.url)).filter(x => x.endsWith('.jsx'))) {
+    const code = readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8');
+    const defined = new Set();
+    for (const m of code.matchAll(/import\s+([^;]+?)\s+from\s+['"][^'"]+['"]/g)) {
+      const def = m[1].match(/^\s*([A-Za-z_$][\w$]*)\s*(?:,|$)/); if (def) defined.add(def[1]);
+      const named = m[1].match(/\{([^}]+)\}/);
+      if (named) for (const part of named[1].split(',')) { const t = part.trim(); if (t) defined.add((t.split(/\s+as\s+/)[1] || t).trim()); }
+      const ns = m[1].match(/\*\s+as\s+([A-Za-z_$][\w$]*)/); if (ns) defined.add(ns[1]);
+    }
+    for (const m of code.matchAll(/(?:function|class)\s+([A-Z][\w$]*)/g)) defined.add(m[1]);
+    for (const m of code.matchAll(/(?:const|let|var)\s+([A-Z][\w$]*)\s*=/g)) defined.add(m[1]);
+    for (const m of code.matchAll(/([A-Za-z_$][\w$]*)\s*:\s*([A-Z][\w$]*)/g)) defined.add(m[2]);
+    for (const m of code.matchAll(/\(\{\s*([^}]+)\}\)/g))
+      for (const part of m[1].split(',')) { const n = part.trim().split(/[:=]/)[0].trim(); if (/^[A-Z]/.test(n)) defined.add(n); }
+    for (const m of code.matchAll(/const\s*\{\s*([^}]+)\}\s*=/g))
+      for (const part of m[1].split(',')) { const bits = part.trim().split(/\s*:\s*/); const n = (bits[1] || bits[0]).trim(); if (/^[A-Z]/.test(n)) defined.add(n); }
+    const used = new Set([...code.matchAll(/<([A-Z][A-Za-z0-9]*)[\s/>]/g)].map(m => m[1]));
+    const missing = [...used].filter(n => !defined.has(n));
+    if (missing.length) missingByFile[f] = missing;
+  }
+  const workspaceSrc = readFileSync(new URL('../src/CRMWorkspace.jsx', import.meta.url), 'utf8');
+  const appSrc = readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8');
+  check('phase-j1: every JSX component on every screen is defined/imported (no white-screen ReferenceError)',
+    Object.keys(missingByFile).length === 0
+    && /const CameraScan=/.test(workspaceSrc)
+    && workspaceSrc.includes('<ViewErrorBoundary key={active}')
+    && appSrc.includes('<ViewErrorBoundary'),
+    JSON.stringify(missingByFile));
+  // Inventory data shape + render math (empty, seeded, search) exactly as the
+  // Inventory screen consumes it: arrays it can reduce/filter/map over.
+  const invProducts = await req('/api/inventory/products?limit=200', { token: A });
+  const invMovements = await req('/api/inventory/movements', { token: A });
+  const invWarehouses = await req('/api/inventory/warehouses', { token: A });
+  const invSearch = await req('/api/inventory/products?limit=200&q=zzz-no-such-product-zzz', { token: A });
+  const invItems = invProducts.data.products;
+  const invUnits = Array.isArray(invItems) ? invItems.reduce((n, p) => n + Number(p.on_hand || 0), 0) : NaN;
+  const invLow = Array.isArray(invItems) ? invItems.filter(p => Number(p.on_hand || 0) <= Number(p.reorder_point || 0)) : null;
+  check('phase-j1: inventory endpoints return render-safe arrays (products/movements/warehouses/search)',
+    invProducts.status === 200 && Array.isArray(invItems) && invItems.length > 0
+    && invItems.every(p => p.id && typeof p.name === 'string' && Number.isFinite(Number(p.on_hand)))
+    && Array.isArray(invMovements.data.movements) && Array.isArray(invWarehouses.data.warehouses)
+    && Array.isArray(invSearch.data.products) && invSearch.data.products.length === 0
+    && Number.isFinite(invUnits) && Array.isArray(invLow),
+    `${invProducts.status}/${invItems?.length}/${invUnits}`);
+  check('phase-j1: optimistic helpers survive non-array state (no crash on bad cache shape)',
+    cache.optimisticInsert({ items: [] }, { id: 't1' }).length === 1
+    && cache.optimisticReplace(null, 'x', { id: 'y' }).length === 0
+    && cache.optimisticRemove(undefined, 'x').length === 0);
+  // Cashier sees inventory read-only: list works, creating a product is 403.
+  const cashierInv = await req('/api/inventory/products?limit=200', { token: iCashier });
+  const cashierCreate = await req('/api/inventory/products', { method: 'POST', token: iCashier, body: { name: 'Cashier widget', unit: 'each' } });
+  check('phase-j1: cashier inventory view-only (list 200, create 403)',
+    cashierInv.status === 200 && Array.isArray(cashierInv.data.products) && cashierCreate.status === 403,
+    `${cashierInv.status}/${cashierCreate.status}`);
 
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }
