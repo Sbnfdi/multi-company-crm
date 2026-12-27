@@ -11,7 +11,7 @@ import { registerPhaseC, approvalGate } from './phase-c.js';
 
 const app=express(),port=Number(process.env.PORT||4100),jwtSecret=process.env.JWT_SECRET;
 if(!jwtSecret||jwtSecret.length<32)throw new Error('Set JWT_SECRET to a random value at least 32 characters long.');
-app.disable('x-powered-by');app.use(cors({origin:process.env.APP_ORIGIN||'http://localhost:5173'}));app.use(['/api/company-settings','/api/documents','/api/signatures','/api/sign'],express.json({limit:'900kb'}));app.use(express.json({limit:'32kb'}));
+app.disable('x-powered-by');app.use(cors({origin:process.env.APP_ORIGIN||'http://localhost:5173'}));const captureRaw=(req,res,buf)=>{req.rawBody=buf};app.use(['/api/company-settings','/api/documents','/api/signatures','/api/sign'],express.json({limit:'900kb',verify:captureRaw}));app.use(express.json({limit:'32kb',verify:captureRaw}));
 app.use((req,res,next)=>{res.set('X-Content-Type-Options','nosniff');res.set('Referrer-Policy','same-origin');res.set('X-Frame-Options','DENY');res.set('Content-Security-Policy',"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self'");res.set('Permissions-Policy','camera=(self)');next()});
 app.use('/api',rateLimit({windowMs:60000,max:600}));
 const roles=['owner','admin','manager','sales','cashier','accountant','viewer','member'];

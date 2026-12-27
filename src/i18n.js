@@ -48,6 +48,8 @@ const ur = {
   'Run payroll': 'تنخواہ چلائیں', 'E-signatures': 'ای دستخط', 'Company wiki': 'کمپنی وکی',
   'Add document': 'دستاویز شامل کریں', 'Online storefront': 'آن لائن اسٹور فرنٹ', 'Customer portal': 'کسٹمر پورٹل',
   'Approval rules': 'منظوری کے اصول', 'Approval inbox': 'منظوری ان باکس', 'Role permissions': 'کردار کی اجازتیں',
+  'Your WhatsApp number': 'آپ کا واٹس ایپ نمبر', 'Your email address': 'آپ کا ای میل پتہ', 'Your SMS sender': 'آپ کا SMS بھیجنے والا',
+  'Test connection': 'کنکشن ٹیسٹ کریں', 'Remove saved keys': 'محفوظ کیز ہٹائیں',
 };
 
 const ar = {
@@ -90,6 +92,8 @@ const ar = {
   'Run payroll': 'تشغيل الرواتب', 'E-signatures': 'التوقيعات الإلكترونية', 'Company wiki': 'ويكي الشركة',
   'Add document': 'إضافة مستند', 'Online storefront': 'واجهة المتجر', 'Customer portal': 'بوابة العملاء',
   'Approval rules': 'قواعد الموافقة', 'Approval inbox': 'صندوق الموافقات', 'Role permissions': 'صلاحيات الأدوار',
+  'Your WhatsApp number': 'رقم واتساب الخاص بشركتك', 'Your email address': 'بريد شركتك الإلكتروني', 'Your SMS sender': 'مرسل SMS الخاص بشركتك',
+  'Test connection': 'اختبار الاتصال', 'Remove saved keys': 'إزالة المفاتيح المحفوظة',
 };
 
 const dictionaries = { ur, ar };

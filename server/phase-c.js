@@ -2,14 +2,15 @@
 // reviews), 24 (documents/e-sign/wiki), 25 (storefront/customer portal),
 // 26 (configurable approvals + granular permissions), provider integration
 // readiness (WhatsApp/email/SMS) and a cron-callable scheduled-jobs endpoint.
-// Secrets are NEVER stored in the database: provider tokens live only in
-// server environment variables (see README). Non-secret provider config
-// (numbers, sender ids, from-domain) is per-company in integration_settings.
+// Phase D: per-company provider credentials live in integration_settings,
+// secrets AES-256-GCM encrypted (integration-crypto.js), env credentials are
+// only a fallback for companies that saved none.
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { db } from './db.js';
 import { notify, notifyRoles, audit, validImage, buildDocumentPdf } from './phase-a.js';
 import { moduleEnabled } from './phase-b.js';
+import { encryptSecret, decryptSecret, secretHint, safeEqual, encryptionKeySource } from './integration-crypto.js';
 
 const cents = n => Math.round(Number(n) * 100);
 const today = () => new Date().toISOString().slice(0, 10);
@@ -846,77 +847,221 @@ export function registerPhaseC(app, H) {
   }));
 
   // ================= Provider integrations (WhatsApp / email / SMS) =================
-  // Non-secret config is per company. Secret tokens come ONLY from server env:
-  // WHATSAPP_ACCESS_TOKEN, WHATSAPP_VERIFY_TOKEN, WHATSAPP_APP_SECRET,
-  // EMAIL_API_KEY (+ EMAIL_API_URL), SMS_API_KEY (+ SMS_API_URL), CRON_SECRET.
+  // Phase D: every company configures its OWN sending identity + credentials
+  // in Settings → Integrations (owner/admin only). Secrets are encrypted at
+  // rest (AES-256-GCM, server/integration-crypto.js) and never returned by
+  // the API — only masked hints. The delivery worker uses the sending
+  // company's credentials first and falls back to the global Vercel env
+  // credentials (WHATSAPP_ACCESS_TOKEN / EMAIL_API_KEY+EMAIL_API_URL /
+  // SMS_API_KEY+SMS_API_URL) only when the company has saved none for that
+  // channel. A partially-configured company channel does NOT silently mix
+  // with env values; it reports what is missing.
   const envStatus = () => ({
     whatsapp: { connected: !!process.env.WHATSAPP_ACCESS_TOKEN, verifyTokenSet: !!process.env.WHATSAPP_VERIFY_TOKEN, appSecretSet: !!process.env.WHATSAPP_APP_SECRET },
     email: { connected: !!(process.env.EMAIL_API_KEY && process.env.EMAIL_API_URL) },
     sms: { connected: !!(process.env.SMS_API_KEY && process.env.SMS_API_URL) },
     cron: { configured: !!process.env.CRON_SECRET },
+    encryptionKeySource: encryptionKeySource(),
   });
+  const SECRET_FIELDS = {
+    whatsappAccessToken: 'whatsapp_access_token', whatsappVerifyToken: 'whatsapp_verify_token',
+    whatsappAppSecret: 'whatsapp_app_secret', emailApiKey: 'email_api_key', smsApiKey: 'sms_api_key',
+  };
+  const CHANNEL_SECRETS = {
+    whatsapp: ['whatsapp_access_token', 'whatsapp_verify_token', 'whatsapp_app_secret'],
+    email: ['email_api_key'], sms: ['sms_api_key'],
+  };
+  // Small in-memory limiter for credential saves / test sends (per company+user).
+  const credHits = new Map();
+  const credRateLimit = max => (req, res, next) => {
+    const k = `${req.identity.companyId}:${req.identity.sub}:${req.path}`;
+    const now = Date.now();
+    const arr = (credHits.get(k) || []).filter(t => now - t < 60000);
+    arr.push(now); credHits.set(k, arr);
+    if (arr.length > max) return res.status(429).json({ error: 'Too many credential changes. Please wait a minute and try again.' });
+    next();
+  };
+  const integrationRow = async companyId =>
+    (await db.execute({ sql: 'SELECT * FROM integration_settings WHERE company_id=?', args: [companyId] })).rows[0] || {};
+  // Public view: config + masked credential status. Never secret values.
+  function publicIntegrations(row, { includeCredentials }) {
+    const secretStatus = col => {
+      const set = !!row[`${col}_enc`];
+      return { set, hint: set ? (row[`${col}_hint`] || '••••') : null,
+        needsReentry: set && decryptSecret(row.company_id, col, row[`${col}_enc`]) === null };
+    };
+    const out = {
+      config: { whatsappNumber: row.whatsapp_number || '', whatsappPhoneNumberId: row.whatsapp_phone_number_id || '',
+        emailFrom: row.email_from || '', emailFromName: row.email_from_name || '', emailApiUrl: row.email_api_url || '',
+        smsSender: row.sms_sender || '', smsApiUrl: row.sms_api_url || '' },
+      providers: envStatus(),
+      updatedAt: row.updated_at || null,
+    };
+    if (includeCredentials) out.credentials = {
+      whatsapp: { accessToken: secretStatus('whatsapp_access_token'), verifyToken: secretStatus('whatsapp_verify_token'),
+        appSecret: secretStatus('whatsapp_app_secret'),
+        source: row.whatsapp_access_token_enc ? 'company' : (process.env.WHATSAPP_ACCESS_TOKEN ? 'env' : 'none') },
+      email: { apiKey: secretStatus('email_api_key'),
+        source: row.email_api_key_enc ? 'company' : (process.env.EMAIL_API_KEY && process.env.EMAIL_API_URL ? 'env' : 'none') },
+      sms: { apiKey: secretStatus('sms_api_key'),
+        source: row.sms_api_key_enc ? 'company' : (process.env.SMS_API_KEY && process.env.SMS_API_URL ? 'env' : 'none') },
+      credentialsUpdatedAt: row.credentials_updated_at || null,
+    };
+    return out;
+  }
   app.get('/api/integrations', auth, guard('integrations'), perm('integrations', 'view'), wrap(async (req, res) => {
-    const r = (await db.execute({ sql: 'SELECT whatsapp_number,whatsapp_phone_number_id,email_from,email_from_name,sms_sender,updated_at FROM integration_settings WHERE company_id=?',
-      args: [req.identity.companyId] })).rows[0] || {};
+    const row = await integrationRow(req.identity.companyId);
     const counts = await db.execute({ sql: `SELECT channel,status,COUNT(*) AS n FROM delivery_queue WHERE company_id=? GROUP BY channel,status`, args: [req.identity.companyId] });
-    res.json({ config: { whatsappNumber: r.whatsapp_number || '', whatsappPhoneNumberId: r.whatsapp_phone_number_id || '',
-      emailFrom: r.email_from || '', emailFromName: r.email_from_name || '', smsSender: r.sms_sender || '' },
-      providers: envStatus(), queue: counts.rows });
+    // Masked credential status is owner/admin only; other roles that may view
+    // the module see config + provider connection state, never hints.
+    res.json({ ...publicIntegrations({ company_id: req.identity.companyId, ...row },
+      { includeCredentials: ['owner', 'admin'].includes(req.identity.role) }), queue: counts.rows });
   }));
-  app.put('/api/integrations', auth, guard('integrations'), permit('owner', 'admin'), wrap(async (req, res) => {
+  const providerUrl = z.string().trim().max(500).refine(v => {
+    if (!v) return true;
+    try { const u = new URL(v); return u.protocol === 'https:' || (u.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(u.hostname)); }
+    catch { return false; }
+  }, 'Provider API URL must be an https:// URL.');
+  app.put('/api/integrations', auth, guard('integrations'), permit('owner', 'admin'), credRateLimit(30), wrap(async (req, res) => {
     const d = parse(z.object({ whatsappNumber: z.string().trim().max(40).optional(),
-      whatsappPhoneNumberId: z.string().trim().max(80).optional(), emailFrom: z.string().trim().max(254).optional(),
-      emailFromName: z.string().trim().max(120).optional(), smsSender: z.string().trim().max(40).optional() }), req.body, res);
+      whatsappPhoneNumberId: z.string().trim().max(80).optional(),
+      emailFrom: z.union([z.string().trim().email().max(254), z.literal('')]).optional(),
+      emailFromName: z.string().trim().max(120).optional(), emailApiUrl: providerUrl.optional(),
+      smsSender: z.string().trim().max(40).optional(), smsApiUrl: providerUrl.optional(),
+      whatsappAccessToken: z.string().trim().max(2000).optional(),
+      whatsappVerifyToken: z.string().trim().max(500).optional(),
+      whatsappAppSecret: z.string().trim().max(500).optional(),
+      emailApiKey: z.string().trim().max(2000).optional(),
+      smsApiKey: z.string().trim().max(2000).optional() }), req.body, res);
     if (!d) return;
-    const cur = (await db.execute({ sql: 'SELECT * FROM integration_settings WHERE company_id=?', args: [req.identity.companyId] })).rows[0] || {};
-    await db.execute({ sql: `INSERT INTO integration_settings(company_id,whatsapp_number,whatsapp_phone_number_id,email_from,email_from_name,sms_sender,updated_by,updated_at)
-      VALUES(?,?,?,?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(company_id) DO UPDATE SET whatsapp_number=excluded.whatsapp_number,
-      whatsapp_phone_number_id=excluded.whatsapp_phone_number_id,email_from=excluded.email_from,email_from_name=excluded.email_from_name,
-      sms_sender=excluded.sms_sender,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP`,
-      args: [req.identity.companyId, d.whatsappNumber ?? cur.whatsapp_number ?? '', d.whatsappPhoneNumberId ?? cur.whatsapp_phone_number_id ?? '',
-        d.emailFrom ?? cur.email_from ?? '', d.emailFromName ?? cur.email_from_name ?? '', d.smsSender ?? cur.sms_sender ?? '', req.identity.sub] });
-    await audit(req.identity, 'integrations_updated', 'integration_settings', req.identity.companyId, '');
-    res.json({ ok: true, providers: envStatus() });
+    const companyId = req.identity.companyId;
+    const cur = await integrationRow(companyId);
+    const nextPhoneId = d.whatsappPhoneNumberId ?? cur.whatsapp_phone_number_id ?? '';
+    if (nextPhoneId) {
+      const clash = await db.execute({ sql: 'SELECT company_id FROM integration_settings WHERE whatsapp_phone_number_id=? AND company_id!=? LIMIT 1',
+        args: [nextPhoneId, companyId] });
+      if (clash.rows.length) return res.status(409).json({ error: 'That WhatsApp phone number ID is already connected to another company.' });
+    }
+    const values = {
+      whatsapp_number: d.whatsappNumber ?? cur.whatsapp_number ?? '',
+      whatsapp_phone_number_id: nextPhoneId,
+      email_from: d.emailFrom ?? cur.email_from ?? '',
+      email_from_name: d.emailFromName ?? cur.email_from_name ?? '',
+      email_api_url: d.emailApiUrl ?? cur.email_api_url ?? '',
+      sms_sender: d.smsSender ?? cur.sms_sender ?? '',
+      sms_api_url: d.smsApiUrl ?? cur.sms_api_url ?? '',
+    };
+    const changedSecrets = [];
+    for (const [field, col] of Object.entries(SECRET_FIELDS)) {
+      // Blank/omitted secret field = keep the existing saved value.
+      if (d[field]) {
+        values[`${col}_enc`] = encryptSecret(companyId, col, d[field]);
+        values[`${col}_hint`] = secretHint(d[field]);
+        changedSecrets.push(col);
+      } else {
+        values[`${col}_enc`] = cur[`${col}_enc`] || '';
+        values[`${col}_hint`] = cur[`${col}_hint`] || '';
+      }
+    }
+    const cols = Object.keys(values);
+    await db.execute({ sql: `INSERT INTO integration_settings(company_id,${cols.join(',')},credentials_updated_at,updated_by,updated_at)
+      VALUES(${['?', ...cols.map(() => '?')].join(',')},${changedSecrets.length ? 'CURRENT_TIMESTAMP' : '?'},?,CURRENT_TIMESTAMP)
+      ON CONFLICT(company_id) DO UPDATE SET ${cols.map(c => `${c}=excluded.${c}`).join(',')},
+      credentials_updated_at=${changedSecrets.length ? 'CURRENT_TIMESTAMP' : 'integration_settings.credentials_updated_at'},
+      updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP`,
+      args: [companyId, ...cols.map(c => values[c]),
+        ...(changedSecrets.length ? [] : [cur.credentials_updated_at || null]), req.identity.sub] });
+    // Audit names the fields changed, never their values.
+    await audit(req.identity, changedSecrets.length ? 'integrations_credentials_updated' : 'integrations_updated',
+      'integration_settings', companyId, changedSecrets.length ? `fields=${changedSecrets.join(',')}` : '');
+    const row = await integrationRow(companyId);
+    res.json({ ok: true, ...publicIntegrations(row, { includeCredentials: true }) });
   }));
+  app.delete('/api/integrations/:channel/credentials', auth, guard('integrations'), permit('owner', 'admin'), credRateLimit(30), wrap(async (req, res) => {
+    const channel = req.params.channel;
+    if (!CHANNEL_SECRETS[channel]) return res.status(404).json({ error: 'Unknown channel.' });
+    const companyId = req.identity.companyId;
+    const sets = CHANNEL_SECRETS[channel].flatMap(col => [`${col}_enc=''`, `${col}_hint=''`]);
+    if (channel === 'email') sets.push("email_api_url=''");
+    if (channel === 'sms') sets.push("sms_api_url=''");
+    await db.execute({ sql: `INSERT INTO integration_settings(company_id) VALUES(?) ON CONFLICT(company_id) DO NOTHING`, args: [companyId] });
+    await db.execute({ sql: `UPDATE integration_settings SET ${sets.join(',')},credentials_updated_at=CURRENT_TIMESTAMP,updated_by=?,updated_at=CURRENT_TIMESTAMP WHERE company_id=?`,
+      args: [req.identity.sub, companyId] });
+    await audit(req.identity, 'integrations_credentials_cleared', 'integration_settings', companyId, `channel=${channel}`);
+    const row = await integrationRow(companyId);
+    res.json({ ok: true, ...publicIntegrations(row, { includeCredentials: true }) });
+  }));
+  // Resolve the credentials a send for this company+channel should use.
+  // Company credentials first; env only when the company saved none.
+  function resolveChannel(row, channel) {
+    const decryptOr = col => decryptSecret(row.company_id, col, row[`${col}_enc`]);
+    const reentry = { pending: true, reason: 'Saved credentials could not be decrypted (encryption key changed?). Re-enter them in Settings → Integrations.' };
+    if (channel === 'whatsapp') {
+      if (row.whatsapp_access_token_enc) {
+        const token = decryptOr('whatsapp_access_token');
+        if (!token) return reentry;
+        if (!row.whatsapp_phone_number_id) return { pending: true, reason: 'WhatsApp access token saved, but the phone number ID is missing in Settings → Integrations.' };
+        return { source: 'company', token, phoneNumberId: row.whatsapp_phone_number_id };
+      }
+      if (process.env.WHATSAPP_ACCESS_TOKEN && row.whatsapp_phone_number_id)
+        return { source: 'env', token: process.env.WHATSAPP_ACCESS_TOKEN, phoneNumberId: row.whatsapp_phone_number_id };
+      return { pending: true, reason: 'WhatsApp not connected. Add your company WhatsApp number, phone number ID and access token in Settings → Integrations.' };
+    }
+    const isEmail = channel === 'email';
+    const keyCol = isEmail ? 'email_api_key' : 'sms_api_key';
+    const url = isEmail ? row.email_api_url : row.sms_api_url;
+    const label = isEmail ? 'Email' : 'SMS';
+    if (row[`${keyCol}_enc`]) {
+      const apiKey = decryptOr(keyCol);
+      if (!apiKey) return reentry;
+      if (!url) return { pending: true, reason: `${label} API key saved, but the provider API URL is missing in Settings → Integrations.` };
+      return { source: 'company', apiKey, apiUrl: url };
+    }
+    const envKey = isEmail ? process.env.EMAIL_API_KEY : process.env.SMS_API_KEY;
+    const envUrl = isEmail ? process.env.EMAIL_API_URL : process.env.SMS_API_URL;
+    if (envKey && envUrl) return { source: 'env', apiKey: envKey, apiUrl: envUrl };
+    return { pending: true, reason: `${label} not connected. Add your company ${label.toLowerCase()} provider API URL and key in Settings → Integrations.` };
+  }
+  const scrub = (text, secret) => String(text || '').split(secret || '\0').join('[redacted]').slice(0, 500);
   async function sendViaProvider(companyId, row) {
-    const cfg = (await db.execute({ sql: 'SELECT * FROM integration_settings WHERE company_id=?', args: [companyId] })).rows[0] || {};
+    const cfg = { company_id: companyId, ...(await integrationRow(companyId)) };
+    const cred = resolveChannel(cfg, row.channel);
+    if (cred.pending) return cred;
     if (row.channel === 'whatsapp') {
-      if (!process.env.WHATSAPP_ACCESS_TOKEN || !cfg.whatsapp_phone_number_id) return { pending: true, reason: 'WhatsApp not connected (set WHATSAPP_ACCESS_TOKEN in Vercel and the phone number ID in Settings).' };
-      const r = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(cfg.whatsapp_phone_number_id)}/messages`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.WHATSAPP_ACCESS_TOKEN}` },
+      const base = (process.env.WHATSAPP_GRAPH_BASE_URL || 'https://graph.facebook.com').replace(/\/$/, '');
+      const r = await fetch(`${base}/v21.0/${encodeURIComponent(cred.phoneNumberId)}/messages`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cred.token}` },
         body: JSON.stringify({ messaging_product: 'whatsapp', to: String(row.recipient).replace(/[^0-9]/g, ''), type: 'text', text: { body: row.body } }) });
       const data = await r.json().catch(() => ({}));
-      if (!r.ok) return { failed: true, error: data?.error?.message || `WhatsApp API ${r.status}` };
+      if (!r.ok) return { failed: true, error: scrub(data?.error?.message || `WhatsApp API ${r.status}`, cred.token) };
       return { sent: true, providerMessageId: data?.messages?.[0]?.id || '' };
     }
     if (row.channel === 'email') {
-      if (!process.env.EMAIL_API_KEY || !process.env.EMAIL_API_URL) return { pending: true, reason: 'Email provider not connected (set EMAIL_API_KEY and EMAIL_API_URL in Vercel).' };
-      const r = await fetch(process.env.EMAIL_API_URL, { method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.EMAIL_API_KEY}` },
+      const r = await fetch(cred.apiUrl, { method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cred.apiKey}` },
         body: JSON.stringify({ from: cfg.email_from || undefined, fromName: cfg.email_from_name || undefined, to: row.recipient, subject: row.subject, text: row.body }) });
       const data = await r.json().catch(() => ({}));
-      if (!r.ok) return { failed: true, error: data?.message || data?.error || `Email API ${r.status}` };
+      if (!r.ok) return { failed: true, error: scrub(data?.message || data?.error || `Email API ${r.status}`, cred.apiKey) };
       return { sent: true, providerMessageId: data?.id || data?.messageId || '' };
     }
     if (row.channel === 'sms') {
-      if (!process.env.SMS_API_KEY || !process.env.SMS_API_URL) return { pending: true, reason: 'SMS provider not connected (set SMS_API_KEY and SMS_API_URL in Vercel).' };
-      const r = await fetch(process.env.SMS_API_URL, { method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.SMS_API_KEY}` },
+      const r = await fetch(cred.apiUrl, { method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cred.apiKey}` },
         body: JSON.stringify({ from: cfg.sms_sender || undefined, to: row.recipient, text: row.body }) });
       const data = await r.json().catch(() => ({}));
-      if (!r.ok) return { failed: true, error: data?.message || data?.error || `SMS API ${r.status}` };
+      if (!r.ok) return { failed: true, error: scrub(data?.message || data?.error || `SMS API ${r.status}`, cred.apiKey) };
       return { sent: true, providerMessageId: data?.id || data?.messageId || '' };
     }
     return { failed: true, error: `Unknown channel ${row.channel}` };
   }
-  async function processQueue(companyId = null, limit = 100) {
-    const rows = await db.execute({ sql: `SELECT * FROM delivery_queue WHERE status='pending_provider'${companyId ? ' AND company_id=?' : ''} ORDER BY created_at LIMIT ?`,
-      args: [...(companyId ? [companyId] : []), limit] });
-    const result = { examined: rows.rows.length, sent: 0, failed: 0, pending: 0, reasons: {} };
+  async function processQueue(companyId = null, limit = 100, onlyId = null) {
+    const rows = await db.execute({ sql: `SELECT * FROM delivery_queue WHERE status='pending_provider'${companyId ? ' AND company_id=?' : ''}${onlyId ? ' AND id=?' : ''} ORDER BY created_at LIMIT ?`,
+      args: [...(companyId ? [companyId] : []), ...(onlyId ? [onlyId] : []), limit] });
+    const result = { examined: rows.rows.length, sent: 0, failed: 0, pending: 0, reasons: {}, outcomes: {} };
     for (const row of rows.rows) {
       if (!row.recipient) {
         await db.execute({ sql: "UPDATE delivery_queue SET status='failed',attempts=attempts+1,last_error='No recipient' WHERE id=?", args: [row.id] });
-        result.failed++; continue;
+        result.failed++; result.outcomes[row.id] = { status: 'failed', error: 'No recipient' }; continue;
       }
       let outcome;
       try { outcome = await sendViaProvider(row.company_id, row); }
@@ -924,46 +1069,130 @@ export function registerPhaseC(app, H) {
       if (outcome.sent) {
         await db.execute({ sql: "UPDATE delivery_queue SET status='sent',attempts=attempts+1,sent_at=CURRENT_TIMESTAMP,provider_message_id=?,last_error='' WHERE id=?",
           args: [outcome.providerMessageId || '', row.id] });
-        result.sent++;
+        result.sent++; result.outcomes[row.id] = { status: 'sent', providerMessageId: outcome.providerMessageId || '' };
       } else if (outcome.pending) {
+        await db.execute({ sql: 'UPDATE delivery_queue SET last_error=? WHERE id=?', args: [String(outcome.reason || '').slice(0, 500), row.id] });
         result.pending++; result.reasons[row.channel] = outcome.reason;
+        result.outcomes[row.id] = { status: 'pending_provider', error: outcome.reason };
       } else {
         await db.execute({ sql: "UPDATE delivery_queue SET status='failed',attempts=attempts+1,last_error=? WHERE id=?",
           args: [String(outcome.error || 'Send failed').slice(0, 500), row.id] });
-        result.failed++;
+        result.failed++; result.outcomes[row.id] = { status: 'failed', error: outcome.error || 'Send failed' };
       }
     }
     return result;
   }
   app.post('/api/integrations/process-queue', auth, guard('integrations'), permit('owner', 'admin', 'manager'), wrap(async (req, res) => {
-    const result = await processQueue(req.identity.companyId);
+    const { outcomes, ...result } = await processQueue(req.identity.companyId);
     await audit(req.identity, 'delivery_queue_processed', 'delivery_queue', req.identity.companyId, JSON.stringify(result));
     res.json({ ok: true, ...result, providers: envStatus() });
   }));
-  // WhatsApp Cloud API webhook: verification challenge + incoming messages.
-  app.get('/api/webhooks/whatsapp', (req, res) => {
-    const mode = req.query['hub.mode'], token = req.query['hub.verify_token'], challenge = req.query['hub.challenge'];
-    if (mode === 'subscribe' && process.env.WHATSAPP_VERIFY_TOKEN && token === process.env.WHATSAPP_VERIFY_TOKEN)
-      return res.status(200).send(String(challenge || ''));
+  // Test connection per channel (owner/admin). WhatsApp does a read-only
+  // phone-number lookup; email/SMS validate completeness. A test message is
+  // sent only when the admin explicitly enters a recipient, queued through
+  // the same delivery worker as real messages.
+  app.post('/api/integrations/:channel/test', auth, guard('integrations'), permit('owner', 'admin'), credRateLimit(20), wrap(async (req, res) => {
+    const channel = req.params.channel;
+    if (!CHANNEL_SECRETS[channel]) return res.status(404).json({ error: 'Unknown channel.' });
+    const d = parse(z.object({ recipient: z.string().trim().max(254).optional() }), req.body || {}, res);
+    if (!d) return;
+    const companyId = req.identity.companyId;
+    const cfg = { company_id: companyId, ...(await integrationRow(companyId)) };
+    const cred = resolveChannel(cfg, channel);
+    const checks = [];
+    if (channel === 'whatsapp') {
+      checks.push({ name: 'WhatsApp number', ok: !!cfg.whatsapp_number, detail: cfg.whatsapp_number || 'not set' });
+      checks.push({ name: 'Phone number ID', ok: !!cfg.whatsapp_phone_number_id, detail: cfg.whatsapp_phone_number_id || 'not set' });
+    } else if (channel === 'email') {
+      checks.push({ name: 'From address', ok: !!cfg.email_from, detail: cfg.email_from || 'not set' });
+      checks.push({ name: 'Provider API URL', ok: !!(cred.apiUrl || cfg.email_api_url), detail: cred.apiUrl || cfg.email_api_url || 'not set' });
+    } else {
+      checks.push({ name: 'SMS sender', ok: !!cfg.sms_sender, detail: cfg.sms_sender || 'not set' });
+      checks.push({ name: 'Provider API URL', ok: !!(cred.apiUrl || cfg.sms_api_url), detail: cred.apiUrl || cfg.sms_api_url || 'not set' });
+    }
+    if (cred.pending) return res.json({ ok: false, channel, source: 'none', checks, message: cred.reason });
+    checks.push({ name: 'Credentials', ok: true, detail: cred.source === 'company' ? 'your company credentials' : 'shared server (env) credentials' });
+    let message = `${channel === 'whatsapp' ? 'WhatsApp' : channel === 'email' ? 'Email' : 'SMS'} configuration looks complete (${cred.source} credentials).`;
+    if (channel === 'whatsapp' && !d.recipient) {
+      try {
+        const base = (process.env.WHATSAPP_GRAPH_BASE_URL || 'https://graph.facebook.com').replace(/\/$/, '');
+        const r = await fetch(`${base}/v21.0/${encodeURIComponent(cred.phoneNumberId)}?fields=display_phone_number,verified_name`,
+          { headers: { Authorization: `Bearer ${cred.token}` } });
+        const data = await r.json().catch(() => ({}));
+        if (r.ok) { checks.push({ name: 'Meta phone-number lookup', ok: true, detail: data.display_phone_number || data.verified_name || 'verified' });
+          message = `WhatsApp connected: Meta verified ${data.display_phone_number || 'your number'}${data.verified_name ? ` (${data.verified_name})` : ''}.`; }
+        else { checks.push({ name: 'Meta phone-number lookup', ok: false, detail: scrub(data?.error?.message || `WhatsApp API ${r.status}`, cred.token) });
+          return res.json({ ok: false, channel, source: cred.source, checks, message: 'Meta rejected the saved WhatsApp token / phone number ID. Check both and try again.' }); }
+      } catch (e) {
+        checks.push({ name: 'Meta phone-number lookup', ok: false, detail: 'could not reach Meta' });
+        return res.json({ ok: false, channel, source: cred.source, checks, message: 'Could not reach Meta to verify. Try again in a moment.' });
+      }
+    }
+    let delivery = null;
+    if (d.recipient) {
+      const id = randomUUID();
+      await db.execute({ sql: `INSERT INTO delivery_queue(id,company_id,channel,recipient,subject,body,kind,status,created_by)
+        VALUES(?,?,?,?,?,?,?,'pending_provider',?)`,
+        args: [id, companyId, channel, d.recipient, 'Fieldnote test message',
+          'This is a test message from your Fieldnote workspace. Your sending setup works.', 'integration_test', req.identity.sub] });
+      const result = await processQueue(companyId, 1, id);
+      delivery = result.outcomes[id] || { status: 'pending_provider' };
+      message = delivery.status === 'sent' ? `Test ${channel} message sent to ${d.recipient}.`
+        : `Test message queued but not sent: ${delivery.error || delivery.status}`;
+      await audit(req.identity, 'integrations_test_send', 'integration_settings', companyId, `channel=${channel} status=${delivery.status}`);
+    }
+    res.json({ ok: !delivery || delivery.status === 'sent', channel, source: cred.source, checks, message, delivery });
+  }));
+  // WhatsApp Cloud API webhook. One URL serves every company: incoming
+  // messages route by metadata.phone_number_id to that company's inbox.
+  // Unknown phone_number_id is ignored with 200 (no cross-tenant leak).
+  app.get('/api/webhooks/whatsapp', wrap(async (req, res) => {
+    const mode = req.query['hub.mode'], token = String(req.query['hub.verify_token'] || ''), challenge = req.query['hub.challenge'];
+    if (mode === 'subscribe' && token) {
+      if (process.env.WHATSAPP_VERIFY_TOKEN && safeEqual(token, process.env.WHATSAPP_VERIFY_TOKEN))
+        return res.status(200).send(String(challenge || ''));
+      const rows = await db.execute({ sql: `SELECT company_id,whatsapp_verify_token_enc FROM integration_settings WHERE whatsapp_verify_token_enc!=''` });
+      for (const row of rows.rows) {
+        const companyToken = decryptSecret(row.company_id, 'whatsapp_verify_token', row.whatsapp_verify_token_enc);
+        if (companyToken && safeEqual(token, companyToken)) return res.status(200).send(String(challenge || ''));
+      }
+    }
     return res.status(403).json({ error: 'Webhook verification failed.' });
-  });
+  }));
   app.post('/api/webhooks/whatsapp', wrap(async (req, res) => {
-    if (process.env.WHATSAPP_APP_SECRET) {
+    const changes = [];
+    for (const entry of req.body?.entry || []) for (const change of entry.changes || [])
+      changes.push(change.value || {});
+    // Resolve owning companies first so HMAC can use that company's app
+    // secret (falling back to the global env secret).
+    const owners = new Map();
+    for (const value of changes) {
+      const phoneNumberId = value.metadata?.phone_number_id || '';
+      if (!phoneNumberId || owners.has(phoneNumberId)) continue;
+      const row = (await db.execute({ sql: `SELECT * FROM integration_settings WHERE whatsapp_phone_number_id=? LIMIT 1`,
+        args: [phoneNumberId] })).rows[0];
+      owners.set(phoneNumberId, row || null);
+    }
+    const secrets = [];
+    for (const row of owners.values()) {
+      if (row?.whatsapp_app_secret_enc) {
+        const s = decryptSecret(row.company_id, 'whatsapp_app_secret', row.whatsapp_app_secret_enc);
+        if (s) secrets.push(s);
+      }
+    }
+    if (process.env.WHATSAPP_APP_SECRET) secrets.push(process.env.WHATSAPP_APP_SECRET);
+    if (secrets.length) {
       const sig = String(req.headers['x-hub-signature-256'] || '');
-      const expected = 'sha256=' + createHmac('sha256', process.env.WHATSAPP_APP_SECRET).update(JSON.stringify(req.body || {})).digest('hex');
-      const a = Buffer.from(sig), b = Buffer.from(expected);
-      if (a.length !== b.length || !timingSafeEqual(a, b)) return res.status(403).json({ error: 'Invalid webhook signature.' });
+      const raw = req.rawBody?.length ? req.rawBody : Buffer.from(JSON.stringify(req.body || {}));
+      const valid = secrets.some(secret =>
+        safeEqual(sig, 'sha256=' + createHmac('sha256', secret).update(raw).digest('hex')));
+      if (!valid) return res.status(403).json({ error: 'Invalid webhook signature.' });
     }
     let received = 0;
-    for (const entry of req.body?.entry || []) for (const change of entry.changes || []) {
-      const value = change.value || {};
-      const phoneNumberId = value.metadata?.phone_number_id || '';
-      const displayNumber = value.metadata?.display_phone_number || '';
-      const company = (await db.execute({ sql: `SELECT company_id FROM integration_settings
-        WHERE (whatsapp_phone_number_id!='' AND whatsapp_phone_number_id=?) OR (whatsapp_number!='' AND whatsapp_number=?) LIMIT 1`,
-        args: [phoneNumberId, displayNumber] })).rows[0];
-      if (!company) continue;
-      const companyId = company.company_id;
+    for (const value of changes) {
+      const owner = owners.get(value.metadata?.phone_number_id || '');
+      if (!owner) continue; // unknown number: ignore, never guess a tenant
+      const companyId = owner.company_id;
       for (const msg of value.messages || []) {
         const from = String(msg.from || '');
         const body = msg.text?.body || `[${msg.type || 'message'}]`;

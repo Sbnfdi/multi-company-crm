@@ -403,8 +403,11 @@ export function PermissionsMatrix({ req, canEdit, t = x => x }) {
 }
 
 /* ---------------- Integrations ---------------- */
+// Phase D: each company connects its OWN WhatsApp number, email address and
+// SMS sender with its own provider credentials. Secrets are write-only here:
+// the API returns masked hints, blank fields keep the saved value.
 export function Integrations({ req, refresh, t = x => x }) {
-  const { msg, form, set, post, put, act } = useOps(req, refresh);
+  const { msg, setMsg, form, set, post, put, act } = useOps(req, refresh);
   const [info, setInfo] = useState(null);
   const load = useCallback(async () => {
     const d = await req('/api/integrations').catch(() => null);
@@ -412,28 +415,91 @@ export function Integrations({ req, refresh, t = x => x }) {
     if (d) for (const [k, v] of Object.entries(d.config)) set(k, v);
   }, [req]);
   useEffect(() => { load(); }, [load]);
-  const p = info?.providers || {};
-  const status = on => on ? 'Connected (server key set)' : 'Not connected — add the server key in Vercel';
+  const cred = info?.credentials || null;
+  const secretField = (key, status, placeholder) => (
+    <input type="password" autoComplete="new-password" value={form[key] || ''}
+      placeholder={status?.set ? `${placeholder} — saved ${status.hint}, leave blank to keep` : placeholder}
+      onChange={e => set(key, e.target.value)} />);
+  const sourceLabel = s => s === 'company' ? 'Using your company credentials'
+    : s === 'env' ? 'Using shared server credentials (add your own to send as your company)'
+    : 'Not connected yet';
+  const statusLine = (labelText, status) => status?.needsReentry
+    ? `${labelText}: saved value can no longer be decrypted — please re-enter it.`
+    : `${labelText}: ${status?.set ? `saved (${status.hint})` : 'not set'}`;
+  const save = () => act('Save integrations', () => put('/api/integrations', {
+    whatsappNumber: form.whatsappNumber, whatsappPhoneNumberId: form.whatsappPhoneNumberId,
+    whatsappAccessToken: form.whatsappAccessToken || undefined,
+    whatsappVerifyToken: form.whatsappVerifyToken || undefined,
+    whatsappAppSecret: form.whatsappAppSecret || undefined,
+    emailFrom: form.emailFrom, emailFromName: form.emailFromName, emailApiUrl: form.emailApiUrl,
+    emailApiKey: form.emailApiKey || undefined,
+    smsSender: form.smsSender, smsApiUrl: form.smsApiUrl,
+    smsApiKey: form.smsApiKey || undefined,
+  }).then(() => {
+    for (const k of ['whatsappAccessToken', 'whatsappVerifyToken', 'whatsappAppSecret', 'emailApiKey', 'smsApiKey']) set(k, '');
+    return 'Integration settings saved. Secret keys are encrypted and never shown again.';
+  }), load);
+  const test = channel => act(`Test ${channel}`, () => post(`/api/integrations/${channel}/test`,
+    { recipient: form[`test_${channel}`] || undefined }).then(r => r.message), load);
+  const clear = channel => act(`Remove ${channel} credentials`, () =>
+    req(`/api/integrations/${channel}/credentials`, { method: 'DELETE' })
+      .then(() => `${channel} credentials removed. Your number/from/sender stay saved.`), load);
+  const channelActions = channel => <>
+    <input placeholder={channel === 'email' ? 'Test recipient email (optional)' : 'Test recipient number (optional)'}
+      value={form[`test_${channel}`] || ''} onChange={e => set(`test_${channel}`, e.target.value)} />
+    <button className="row-action" onClick={() => test(channel)}>{t('Test connection')}</button>
+    <button className="row-action" onClick={() => clear(channel)}>{t('Remove saved keys')}</button>
+  </>;
   return <div className="ops-grid">
     {msg && <p className="ops-msg">{msg}</p>}
-    <Section title={t('Integrations')} sub="Official WhatsApp, email and SMS. Secret tokens live only in Vercel environment variables — never in this app or database.">
+    <Section title={t('Integrations')}
+      sub="Connect your own WhatsApp number, email address and SMS sender. Only owners/admins can change these. Keys are encrypted, shown only as ••••last4, and a blank key field keeps the saved value.">
+      <Row main={t('Your WhatsApp number')} sub={cred ? sourceLabel(cred.whatsapp.source) : ''} />
+      <p className="modal-note">You need your own Meta WhatsApp Business account: create an app at developers.facebook.com,
+        add your business number, then paste its Phone number ID and a permanent access token here. Choose any verify
+        token and enter the same one in Meta when registering the webhook
+        {' '}<code>{`${window.location.origin}/api/webhooks/whatsapp`}</code>. The app secret (optional) lets us verify
+        incoming messages really came from Meta. Customers replying to your number land in your Inbox.</p>
       <div className="ops-form">
         <input placeholder="WhatsApp number (+92…)" value={form.whatsappNumber || ''} onChange={e => set('whatsappNumber', e.target.value)} />
         <input placeholder="WhatsApp phone number ID (Meta)" value={form.whatsappPhoneNumberId || ''} onChange={e => set('whatsappPhoneNumberId', e.target.value)} />
-        <input placeholder="Email from address" value={form.emailFrom || ''} onChange={e => set('emailFrom', e.target.value)} />
-        <input placeholder="Email from name" value={form.emailFromName || ''} onChange={e => set('emailFromName', e.target.value)} />
-        <input placeholder="SMS sender ID" value={form.smsSender || ''} onChange={e => set('smsSender', e.target.value)} />
-        <button className="primary-action" onClick={() => act('Save integrations', () => put('/api/integrations', {
-          whatsappNumber: form.whatsappNumber, whatsappPhoneNumberId: form.whatsappPhoneNumberId,
-          emailFrom: form.emailFrom, emailFromName: form.emailFromName, smsSender: form.smsSender,
-        }).then(() => 'Integration settings saved.'), load)}>Save</button>
+        {secretField('whatsappAccessToken', cred?.whatsapp.accessToken, 'WhatsApp access token')}
+        {secretField('whatsappVerifyToken', cred?.whatsapp.verifyToken, 'Webhook verify token (you choose it)')}
+        {secretField('whatsappAppSecret', cred?.whatsapp.appSecret, 'App secret (optional)')}
+        {channelActions('whatsapp')}
+      </div>
+      {cred && <p className="modal-note">{statusLine('Access token', cred.whatsapp.accessToken)} · {statusLine('Verify token', cred.whatsapp.verifyToken)} · {statusLine('App secret', cred.whatsapp.appSecret)}</p>}
+      <Row main={t('Your email address')} sub={cred ? sourceLabel(cred.email.source) : ''} />
+      <p className="modal-note">Use your own email provider (for example Resend, SendGrid or Mailgun): verify your
+        company domain with them first (SPF/DKIM records in your DNS — the provider shows you exactly what to add),
+        then paste the provider API URL and API key here. Invoices and reminders then send from your own address.</p>
+      <div className="ops-form">
+        <input placeholder="Email from address (billing@yourcompany.com)" value={form.emailFrom || ''} onChange={e => set('emailFrom', e.target.value)} />
+        <input placeholder="Email from name (your company)" value={form.emailFromName || ''} onChange={e => set('emailFromName', e.target.value)} />
+        <input placeholder="Provider API URL (https://…)" value={form.emailApiUrl || ''} onChange={e => set('emailApiUrl', e.target.value)} />
+        {secretField('emailApiKey', cred?.email.apiKey, 'Email provider API key')}
+        {channelActions('email')}
+      </div>
+      {cred && <p className="modal-note">{statusLine('API key', cred.email.apiKey)}</p>}
+      <Row main={t('Your SMS sender')} sub={cred ? sourceLabel(cred.sms.source) : ''} />
+      <p className="modal-note">Use your own SMS provider account: get your sender ID / number approved by the
+        provider (and your telecom regulator where required), then paste the provider API URL, API key and the
+        approved sender ID here. Messages then show your company name/number, billed to your provider account.</p>
+      <div className="ops-form">
+        <input placeholder="SMS sender ID / number" value={form.smsSender || ''} onChange={e => set('smsSender', e.target.value)} />
+        <input placeholder="Provider API URL (https://…)" value={form.smsApiUrl || ''} onChange={e => set('smsApiUrl', e.target.value)} />
+        {secretField('smsApiKey', cred?.sms.apiKey, 'SMS provider API key')}
+        {channelActions('sms')}
+      </div>
+      {cred && <p className="modal-note">{statusLine('API key', cred.sms.apiKey)}
+        {cred.credentialsUpdatedAt ? ` · Credentials last updated ${cred.credentialsUpdatedAt}` : ''}</p>}
+      <div className="ops-form">
+        <button className="primary-action" onClick={save}>Save</button>
         <button className="row-action" onClick={() => act('Process queue', () => post('/api/integrations/process-queue')
           .then(r => `Queue: ${r.sent} sent, ${r.failed} failed, ${r.pending} still pending provider.`), load)}>Process delivery queue</button>
       </div>
-      <Row main="WhatsApp Cloud API" sub={`WHATSAPP_ACCESS_TOKEN · WHATSAPP_VERIFY_TOKEN · WHATSAPP_APP_SECRET — ${status(p.whatsapp?.connected)}`} />
-      <Row main="Email" sub={`EMAIL_API_KEY · EMAIL_API_URL — ${status(p.email?.connected)}`} />
-      <Row main="SMS" sub={`SMS_API_KEY · SMS_API_URL — ${status(p.sms?.connected)}`} />
-      <Row main="Scheduled jobs (cron)" sub={`CRON_SECRET — ${p.cron?.configured ? 'Configured; daily billing/automation/SLA/renewal/queue run' : 'Not configured — set CRON_SECRET in Vercel'}`} />
+      <Row main="Scheduled jobs (cron)" sub={info?.providers?.cron?.configured
+        ? 'Configured; daily billing/automation/SLA/renewal/queue run' : 'Not configured — set CRON_SECRET in Vercel'} />
       {(info?.queue || []).map((q, i) => <Row key={i} main={`${q.channel} · ${label(q.status)}`} value={String(q.n)} />)}
     </Section>
   </div>;

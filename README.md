@@ -89,35 +89,66 @@ Settings → Role permissions and the Approvals screen). Module activation
 toggles now cover 24 modules. The sidebar rollout card reads
 "All 26 modules · Complete".
 
-### Provider environment variables (Vercel only — never in the database)
+### Per-company WhatsApp / email / SMS credentials (Settings → Integrations)
 
-Non-secret provider config (WhatsApp number + phone number ID, email from
-address/name, SMS sender) is per company in Settings → Integrations. Secret
-tokens are read only from server environment variables; the Integrations
-screen shows connected/not-connected without exposing values:
+Every company connects its **own** sending identity — its own WhatsApp
+number, email address and SMS sender — in Settings → Integrations
+(owner/admin only). Secret keys/tokens are encrypted at rest with
+AES-256-GCM and are never returned by the API (only `••••last4` hints);
+a blank key field on save keeps the saved value, and each channel has an
+explicit "Remove saved keys" action plus a "Test connection" action
+(WhatsApp does a read-only Meta phone-number lookup; a test message is
+sent only to a recipient the admin types in, through the same delivery
+queue). The delivery worker uses the sending company's credentials first
+and falls back to the global Vercel env credentials below only when the
+company saved none for that channel; a half-configured company channel
+reports what is missing instead of mixing with env values. One webhook
+URL (`https://<your-domain>/api/webhooks/whatsapp`) serves all companies:
+incoming messages route by `phone_number_id` to that company's inbox,
+verification accepts any company's verify token, and the HMAC signature
+is checked with that company's app secret when set (else the env secret).
 
-- `WHATSAPP_ACCESS_TOKEN` — Meta WhatsApp Cloud API access token (sending)
-- `WHATSAPP_VERIFY_TOKEN` — webhook verification token you choose in Meta
-- `WHATSAPP_APP_SECRET` — optional; enables webhook signature verification
-- `EMAIL_API_KEY` + `EMAIL_API_URL` — generic email HTTP API (Bearer auth,
-  JSON `{from, fromName, to, subject, text}`)
-- `SMS_API_KEY` + `SMS_API_URL` — generic SMS HTTP API (Bearer auth,
-  JSON `{from, to, text}`)
+What each company needs:
+
+- **WhatsApp:** its own Meta WhatsApp Business account + business number,
+  the number's Phone number ID and a permanent access token; a verify
+  token it chooses (entered identically in Meta and in Settings); app
+  secret optional but recommended.
+- **Email:** its own provider account (e.g. Resend/SendGrid/Mailgun), its
+  domain verified with the provider (SPF/DKIM DNS records — the company's
+  job), then the provider API URL + key and its from address/name.
+  Generic HTTP API: Bearer key, JSON `{from, fromName, to, subject, text}`.
+- **SMS:** its own SMS provider account with an approved sender ID/number,
+  then the provider API URL + key and sender. Generic HTTP API: Bearer
+  key, JSON `{from, to, text}`.
+
+Server environment variables (Vercel only, names only — never commit values):
+
+- `INTEGRATION_ENCRYPTION_KEY` — **recommended; set this in Vercel before
+  companies save secrets.** A long random value (32+ characters) used to
+  derive the credential-encryption key. Without it, a key derived from
+  `JWT_SECRET` is used. Rotating `INTEGRATION_ENCRYPTION_KEY` (or
+  `JWT_SECRET` when it is the fallback) makes saved company secrets
+  undecryptable until each company re-enters them — the UI flags this as
+  "re-enter credentials" instead of failing.
+- `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET` —
+  optional global fallback WhatsApp credentials.
+- `EMAIL_API_KEY` + `EMAIL_API_URL`, `SMS_API_KEY` + `SMS_API_URL` —
+  optional global fallback email/SMS provider.
 - `CRON_SECRET` — protects `POST /api/jobs/run`; Vercel Cron (daily 06:00
   UTC, see `vercel.json`) sends it automatically as a Bearer token. The job
   runs contract billing, follow-up automation, scheduled campaigns, SLA and
   renewal notifications, and the delivery-queue worker, idempotently across
   all companies. Without `CRON_SECRET` the endpoint returns 503.
 
-WhatsApp webhook URL to register in Meta:
-`https://<your-domain>/api/webhooks/whatsapp`.
-
 ## Rollout status
 
 All 26 proposal modules are implemented (see [the rollout map](docs/ROADMAP.md)
 for the per-module table). Honest limits: real WhatsApp/email/SMS delivery
-needs the provider accounts and environment variables above (code is
-complete but untested against live providers); the storefront takes order
+needs each company's provider accounts/credentials above (code is complete
+and mock-tested but untested against live providers; WhatsApp marketing
+messages outside the 24-hour window need Meta-approved templates, and
+email domain verification is each company's job); the storefront takes order
 requests without a payment gateway; e-signatures record name + drawn
 signature + timestamp and are not a qualified/legal e-signature service;
 deeper form/table text remains English (navigation, Settings, document

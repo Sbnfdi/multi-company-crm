@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createServer } from 'node:http';
 
 const port = 4100 + Math.floor(Math.random() * 800);
 const base = `http://127.0.0.1:${port}`;
@@ -26,6 +27,21 @@ async function req(path, { method = 'GET', token, body } = {}) {
   return { status: r.status, data };
 }
 
+// Local mock provider (WhatsApp Graph + generic email/SMS APIs). Captures
+// requests so tests can prove which company's credentials were used.
+const captures = [];
+const mock = createServer((req, res) => {
+  let raw = ''; req.on('data', d => { raw += d; }); req.on('end', () => {
+    let body = {}; try { body = JSON.parse(raw || '{}'); } catch {}
+    captures.push({ method: req.method, path: req.url.split('?')[0], auth: req.headers.authorization || '', body });
+    res.setHeader('Content-Type', 'application/json');
+    if (req.method === 'GET') return res.end(JSON.stringify({ display_phone_number: '+92 300 1234567', verified_name: 'Alpha Trading' }));
+    res.end(JSON.stringify({ id: 'mock-msg-1', messages: [{ id: 'wamid.mock' }] }));
+  });
+});
+await new Promise(r => mock.listen(0, '127.0.0.1', r));
+const mockBase = `http://127.0.0.1:${mock.address().port}`;
+
 const server = spawn('node', ['server/index.js'], {
   cwd: new URL('..', import.meta.url).pathname,
   env: {
@@ -39,6 +55,11 @@ const server = spawn('node', ['server/index.js'], {
     AUTH_TOKEN_ECHO: '1',
     CRON_SECRET: 'smoke-cron-secret-1234567890',
     WHATSAPP_VERIFY_TOKEN: 'smoke-verify-token',
+    INTEGRATION_ENCRYPTION_KEY: 'smoke-throwaway-encryption-key-0123456789',
+    WHATSAPP_ACCESS_TOKEN: 'env-wa-token-0000',
+    WHATSAPP_GRAPH_BASE_URL: mockBase,
+    EMAIL_API_KEY: 'env-email-key-0000', EMAIL_API_URL: `${mockBase}/email-env`,
+    SMS_API_KEY: 'env-sms-key-0000', SMS_API_URL: `${mockBase}/sms-env`,
   },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
@@ -668,16 +689,16 @@ try {
   const gatedOrder2 = await req(`/api/purchase-orders/${gatedPo.data.purchaseOrder.id}/order`, { method: 'POST', token: A });
   check('approvals: PO orders after gate approval', gatedOrder2.status === 200, JSON.stringify(gatedOrder2));
 
-  // Integrations + queue worker without credentials + webhook + cron.
+  // Integrations + queue worker (env fallback to mock) + webhook + cron.
   const integrations = await req('/api/integrations', { token: A });
-  check('integrations: status shows providers not connected (no secrets in test env)',
-    integrations.status === 200 && integrations.data.providers.whatsapp.connected === false
-    && integrations.data.providers.email.connected === false && integrations.data.providers.cron.configured === true,
+  check('integrations: env fallback providers connected (mock), cron configured',
+    integrations.status === 200 && integrations.data.providers.whatsapp.connected === true
+    && integrations.data.providers.email.connected === true && integrations.data.providers.cron.configured === true,
     JSON.stringify(integrations.data.providers));
   const intSave = await req('/api/integrations', { method: 'PUT', token: A, body: { whatsappNumber: '+923001234567', whatsappPhoneNumberId: '1234567890', emailFrom: 'billing@alpha.example', smsSender: 'ALPHA' } });
   check('integrations: non-secret config saved', intSave.status === 200, JSON.stringify(intSave));
   const queueRun = await req('/api/integrations/process-queue', { method: 'POST', token: A });
-  check('queue worker: without credentials leaves pending_provider', queueRun.status === 200 && queueRun.data.sent === 0 && queueRun.data.pending > 0, JSON.stringify(queueRun.data));
+  check('queue worker: env fallback sends queued messages via mock provider', queueRun.status === 200 && queueRun.data.sent > 0, JSON.stringify(queueRun.data));
   const webhookVerify = await fetch(`${base}/api/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=smoke-verify-token&hub.challenge=challenge-123`);
   check('webhook: WhatsApp verification challenge', webhookVerify.status === 200 && (await webhookVerify.text()) === 'challenge-123', webhookVerify.status);
   const webhookBad = await fetch(`${base}/api/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=wrong&hub.challenge=x`);
@@ -698,6 +719,154 @@ try {
   const cronAgain = await fetch(`${base}/api/jobs/run`, { method: 'POST', headers: { 'Content-Type': 'application/json', authorization: 'Bearer smoke-cron-secret-1234567890' }, body: '{}' });
   check('cron: second run also ok (Vercel Bearer style)', cronAgain.status === 200, cronAgain.status);
 
+  // --- Phase D: per-company WhatsApp/email/SMS credentials ---
+  const SECRET_A = { wa: 'wa-token-alpha-AAAA', verify: 'verify-alpha-5555', app: 'appsecret-alpha-6666', email: 'email-key-alpha-1111', sms: 'sms-key-alpha-3333' };
+  const SECRET_B = { wa: 'wa-token-beta-BBBB', email: 'email-key-beta-2222', sms: 'sms-key-beta-4444' };
+  const saveA = await req('/api/integrations', { method: 'PUT', token: A, body: {
+    whatsappAccessToken: SECRET_A.wa, whatsappVerifyToken: SECRET_A.verify, whatsappAppSecret: SECRET_A.app,
+    emailApiUrl: `${mockBase}/email-a`, emailApiKey: SECRET_A.email,
+    smsApiUrl: `${mockBase}/sms-a`, smsApiKey: SECRET_A.sms } });
+  check('phase-d: company A saves own credentials', saveA.status === 200
+    && saveA.data.credentials.whatsapp.source === 'company' && saveA.data.credentials.email.source === 'company',
+    JSON.stringify(saveA.data).slice(0, 300));
+  const saveB = await req('/api/integrations', { method: 'PUT', token: B, body: {
+    whatsappNumber: '+923009876543', whatsappPhoneNumberId: '9876543210', whatsappAccessToken: SECRET_B.wa,
+    emailFrom: 'billing@beta.example', emailApiUrl: `${mockBase}/email-b`, emailApiKey: SECRET_B.email,
+    smsSender: 'BETA', smsApiUrl: `${mockBase}/sms-b`, smsApiKey: SECRET_B.sms } });
+  check('phase-d: company B saves different credentials', saveB.status === 200, JSON.stringify(saveB).slice(0, 200));
+  const getA = await req('/api/integrations', { token: A });
+  const getB = await req('/api/integrations', { token: B });
+  check('phase-d: API returns masked hints only, never secret values',
+    getA.data.credentials.whatsapp.accessToken.hint === '••••AAAA'
+    && getA.data.credentials.email.apiKey.hint === '••••1111'
+    && getB.data.credentials.email.apiKey.hint === '••••2222'
+    && !JSON.stringify(getA.data).includes(SECRET_A.wa) && !JSON.stringify(getA.data).includes(SECRET_A.email)
+    && !JSON.stringify(getB.data).includes(SECRET_B.wa) && !JSON.stringify(getB.data).includes(SECRET_A.email),
+    JSON.stringify(getA.data.credentials));
+  check('phase-d: credentials_updated_at recorded', !!getA.data.credentials.credentialsUpdatedAt, JSON.stringify(getA.data.credentials));
+  const blankKeep = await req('/api/integrations', { method: 'PUT', token: A, body: { emailApiKey: '', emailFromName: 'Alpha Trading' } });
+  check('phase-d: blank secret field keeps existing value',
+    blankKeep.status === 200 && blankKeep.data.credentials.email.apiKey.hint === '••••1111', JSON.stringify(blankKeep.data.credentials));
+  const clash = await req('/api/integrations', { method: 'PUT', token: B, body: { whatsappPhoneNumberId: '1234567890' } });
+  check('phase-d: another company cannot claim A phone number ID', clash.status === 409, clash.status);
+  const salesPut = await req('/api/integrations', { method: 'PUT', token: sales.data.token, body: { emailApiKey: 'nope-nope-nope' } });
+  const salesTest = await req('/api/integrations/email/test', { method: 'POST', token: sales.data.token, body: {} });
+  const salesClear = await req('/api/integrations/email/credentials', { method: 'DELETE', token: sales.data.token });
+  const salesGet = await req('/api/integrations', { token: sales.data.token });
+  check('phase-d: non-admin blocked from credentials (403, no hints)',
+    salesPut.status === 403 && salesTest.status === 403 && salesClear.status === 403
+    && (salesGet.status === 403 || !salesGet.data.credentials),
+    `${salesPut.status}/${salesTest.status}/${salesClear.status}/${salesGet.status}`);
+  // Encryption at rest: ciphertext in DB, not plaintext.
+  const { createClient } = await import('@libsql/client');
+  const directDb = createClient({ url: `file:${join(dir, 'smoke.db')}` });
+  const encRow = (await directDb.execute({ sql: 'SELECT whatsapp_access_token_enc,email_api_key_enc FROM integration_settings WHERE company_id=?', args: [companyA] })).rows[0];
+  check('phase-d: secrets encrypted at rest (AES-GCM ciphertext, no plaintext)',
+    String(encRow.whatsapp_access_token_enc).startsWith('v1.')
+    && !String(encRow.whatsapp_access_token_enc).includes(SECRET_A.wa)
+    && !String(encRow.email_api_key_enc).includes(SECRET_A.email), 'ciphertext check');
+  // Worker uses each company's own token/from/sender (mock provider capture).
+  captures.length = 0;
+  const testEmailA = await req('/api/integrations/email/test', { method: 'POST', token: A, body: { recipient: 'buyer@example.test' } });
+  const capEmailA = captures.find(c => c.path === '/email-a');
+  check('phase-d: worker sends A email with A key + A from address',
+    testEmailA.data.ok === true && testEmailA.data.source === 'company'
+    && capEmailA?.auth === `Bearer ${SECRET_A.email}` && capEmailA?.body.from === 'billing@alpha.example',
+    JSON.stringify(testEmailA.data).slice(0, 250));
+  const testEmailB = await req('/api/integrations/email/test', { method: 'POST', token: B, body: { recipient: 'buyer@example.test' } });
+  const capEmailB = captures.find(c => c.path === '/email-b');
+  check('phase-d: worker sends B email with B key + B from address',
+    testEmailB.data.ok === true && capEmailB?.auth === `Bearer ${SECRET_B.email}` && capEmailB?.body.from === 'billing@beta.example',
+    JSON.stringify(testEmailB.data).slice(0, 250));
+  const testSmsA = await req('/api/integrations/sms/test', { method: 'POST', token: A, body: { recipient: '+923001111111' } });
+  const testSmsB = await req('/api/integrations/sms/test', { method: 'POST', token: B, body: { recipient: '+923002222222' } });
+  const capSmsA = captures.find(c => c.path === '/sms-a'), capSmsB = captures.find(c => c.path === '/sms-b');
+  check('phase-d: worker sends SMS with each company sender + key',
+    testSmsA.data.ok && testSmsB.data.ok && capSmsA?.body.from === 'ALPHA' && capSmsB?.body.from === 'BETA'
+    && capSmsA?.auth === `Bearer ${SECRET_A.sms}` && capSmsB?.auth === `Bearer ${SECRET_B.sms}`,
+    JSON.stringify([testSmsA.data, testSmsB.data]).slice(0, 250));
+  const testWaA = await req('/api/integrations/whatsapp/test', { method: 'POST', token: A, body: { recipient: '+923001111111' } });
+  const testWaB = await req('/api/integrations/whatsapp/test', { method: 'POST', token: B, body: { recipient: '+923002222222' } });
+  const capWaA = captures.find(c => c.path === '/v21.0/1234567890/messages');
+  const capWaB = captures.find(c => c.path === '/v21.0/9876543210/messages');
+  check('phase-d: worker sends WhatsApp via each company number ID + token',
+    testWaA.data.ok && testWaB.data.ok && capWaA?.auth === `Bearer ${SECRET_A.wa}` && capWaB?.auth === `Bearer ${SECRET_B.wa}`,
+    JSON.stringify([testWaA.data, testWaB.data]).slice(0, 250));
+  const lookupA = await req('/api/integrations/whatsapp/test', { method: 'POST', token: A, body: {} });
+  check('phase-d: WhatsApp test-connection does Meta phone-number lookup',
+    lookupA.data.ok === true && captures.some(c => c.method === 'GET' && c.path.startsWith('/v21.0/1234567890')),
+    JSON.stringify(lookupA.data).slice(0, 250));
+  // Env fallback only when a company saved no credentials for the channel.
+  const cSignup = await req('/api/auth/signup', { method: 'POST', body: { email: `owner-c-${stamp}@example.test`, password: 'smoke-password-1', name: 'Owner C', companyName: 'Gamma Trading' } });
+  const C = cSignup.data.token;
+  await req('/api/integrations', { method: 'PUT', token: C, body: { emailFrom: 'hello@gamma.example' } });
+  captures.length = 0;
+  const testEmailC = await req('/api/integrations/email/test', { method: 'POST', token: C, body: { recipient: 'buyer@example.test' } });
+  const capEmailC = captures.find(c => c.path === '/email-env');
+  check('phase-d: company without credentials falls back to env provider, keeps own from',
+    testEmailC.data.ok === true && testEmailC.data.source === 'env'
+    && capEmailC?.auth === 'Bearer env-email-key-0000' && capEmailC?.body.from === 'hello@gamma.example',
+    JSON.stringify(testEmailC.data).slice(0, 250));
+  // Webhook: company verify token, routing by phone_number_id, HMAC, unknown id.
+  const verifyA = await fetch(`${base}/api/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=${SECRET_A.verify}&hub.challenge=chal-a`);
+  check('phase-d: webhook verification accepts a company verify token',
+    verifyA.status === 200 && (await verifyA.text()) === 'chal-a', verifyA.status);
+  const aInboxBefore = (await req('/api/inbox', { token: A })).data.threads.length;
+  const webhookB = await req('/api/webhooks/whatsapp', { method: 'POST', body: { entry: [{ changes: [{ value: {
+    metadata: { phone_number_id: '9876543210', display_phone_number: '+923009876543' },
+    contacts: [{ wa_id: '923003333333', profile: { name: 'Beta Buyer' } }],
+    messages: [{ id: `wamid.b-${stamp}`, from: '923003333333', type: 'text', text: { body: 'Beta ke liye message' } }],
+  } }] }] } });
+  const bInbox = await req('/api/inbox', { token: B });
+  const aInboxAfter = (await req('/api/inbox', { token: A })).data.threads.length;
+  check('phase-d: webhook routes by phone_number_id to the owning company only',
+    webhookB.data.received === 1 && bInbox.data.threads.some(t => t.contact_name === 'Beta Buyer')
+    && aInboxAfter === aInboxBefore, JSON.stringify(webhookB.data));
+  const webhookUnknown = await req('/api/webhooks/whatsapp', { method: 'POST', body: { entry: [{ changes: [{ value: {
+    metadata: { phone_number_id: '0000000000' },
+    messages: [{ id: `wamid.x-${stamp}`, from: '923004444444', type: 'text', text: { body: 'nobody' } }],
+  } }] }] } });
+  check('phase-d: unknown phone_number_id ignored with 200, no tenant leak',
+    webhookUnknown.status === 200 && webhookUnknown.data.received === 0, JSON.stringify(webhookUnknown));
+  const { createHmac } = await import('node:crypto');
+  const signedPayload = JSON.stringify({ entry: [{ changes: [{ value: {
+    metadata: { phone_number_id: '1234567890', display_phone_number: '+923001234567' },
+    contacts: [{ wa_id: '923005555555', profile: { name: 'Signed Buyer' } }],
+    messages: [{ id: `wamid.s-${stamp}`, from: '923005555555', type: 'text', text: { body: 'signed hello' } }],
+  } }] }] });
+  const sig = 'sha256=' + createHmac('sha256', SECRET_A.app).update(signedPayload).digest('hex');
+  const webhookSigned = await fetch(`${base}/api/webhooks/whatsapp`, { method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-hub-signature-256': sig }, body: signedPayload });
+  const webhookUnsigned = await fetch(`${base}/api/webhooks/whatsapp`, { method: 'POST',
+    headers: { 'Content-Type': 'application/json' }, body: signedPayload });
+  check('phase-d: webhook HMAC uses company app secret (signed ok, unsigned 403)',
+    webhookSigned.status === 200 && webhookUnsigned.status === 403,
+    `${webhookSigned.status}/${webhookUnsigned.status}`);
+  // Clear per channel + tenant isolation of clear.
+  const clearSmsA = await req('/api/integrations/sms/credentials', { method: 'DELETE', token: A });
+  const getBAfterClear = await req('/api/integrations', { token: B });
+  check('phase-d: clear removes only that company channel credentials',
+    clearSmsA.data.credentials.sms.apiKey.set === false && clearSmsA.data.credentials.sms.source === 'env'
+    && getBAfterClear.data.credentials.sms.apiKey.hint === '••••4444',
+    JSON.stringify(clearSmsA.data.credentials?.sms));
+  // Decrypt failure is graceful: status flags re-entry, test explains, no crash.
+  await directDb.execute({ sql: "UPDATE integration_settings SET email_api_key_enc='v1.invalid.invalid.invalid' WHERE company_id=?", args: [companyA] });
+  const getABroken = await req('/api/integrations', { token: A });
+  const testBroken = await req('/api/integrations/email/test', { method: 'POST', token: A, body: {} });
+  check('phase-d: decrypt failure graceful (needsReentry + clear message, no 500)',
+    getABroken.data.credentials.email.apiKey.needsReentry === true
+    && testBroken.status === 200 && testBroken.data.ok === false && /re-enter/i.test(testBroken.data.message),
+    JSON.stringify(testBroken.data).slice(0, 250));
+  const restoreA = await req('/api/integrations', { method: 'PUT', token: A, body: { emailApiKey: SECRET_A.email } });
+  check('phase-d: re-entering credentials restores the channel',
+    restoreA.data.credentials.email.apiKey.needsReentry === false, JSON.stringify(restoreA.data.credentials?.email));
+  const auditLogD = await req('/api/audit-log', { token: A });
+  check('phase-d: credential changes audit-logged without values',
+    JSON.stringify(auditLogD.data).includes('integrations_credentials_updated')
+    && !JSON.stringify(auditLogD.data).includes(SECRET_A.wa) && !JSON.stringify(auditLogD.data).includes(SECRET_A.email),
+    JSON.stringify(auditLogD.data).slice(0, 200));
+  directDb.close();
+
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }
   check('auth rate limiting returns 429', rateLimited, 'no 429 within 40 attempts');
@@ -706,6 +875,7 @@ try {
   check('smoke run completed without exception', false, e.message + '\n' + serverLog.slice(-3000));
 } finally {
   server.kill('SIGTERM');
+  mock.close();
   rmSync(dir, { recursive: true, force: true });
 }
 const failed = results.filter(r => !r.ok);

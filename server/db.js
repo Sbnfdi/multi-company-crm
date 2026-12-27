@@ -154,4 +154,21 @@ export async function initializeDatabase() {
   for (const [table,name,type] of phaseCColumns){const info=new Set((await db.execute(`PRAGMA table_info(${table})`)).rows.map(r=>r.name));if(!info.has(name))await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);}
   await db.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_storefront_slug ON company_settings(storefront_slug) WHERE storefront_slug IS NOT NULL`);
   await db.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_delivery_dedupe ON delivery_queue(company_id,dedupe_key) WHERE dedupe_key IS NOT NULL`);
+
+  // Phase D: per-company provider credentials. Secret values are stored only
+  // as AES-256-GCM ciphertext (*_enc, see integration-crypto.js); *_hint is
+  // the last 4 characters for display. Idempotent ADD COLUMN-if-missing.
+  const phaseDColumns=[['integration_settings','email_api_url',"TEXT NOT NULL DEFAULT ''"],['integration_settings','sms_api_url',"TEXT NOT NULL DEFAULT ''"],
+    ['integration_settings','whatsapp_access_token_enc',"TEXT NOT NULL DEFAULT ''"],['integration_settings','whatsapp_access_token_hint',"TEXT NOT NULL DEFAULT ''"],
+    ['integration_settings','whatsapp_verify_token_enc',"TEXT NOT NULL DEFAULT ''"],['integration_settings','whatsapp_verify_token_hint',"TEXT NOT NULL DEFAULT ''"],
+    ['integration_settings','whatsapp_app_secret_enc',"TEXT NOT NULL DEFAULT ''"],['integration_settings','whatsapp_app_secret_hint',"TEXT NOT NULL DEFAULT ''"],
+    ['integration_settings','email_api_key_enc',"TEXT NOT NULL DEFAULT ''"],['integration_settings','email_api_key_hint',"TEXT NOT NULL DEFAULT ''"],
+    ['integration_settings','sms_api_key_enc',"TEXT NOT NULL DEFAULT ''"],['integration_settings','sms_api_key_hint',"TEXT NOT NULL DEFAULT ''"],
+    ['integration_settings','credentials_updated_at','TEXT']];
+  for (const [table,name,type] of phaseDColumns){const info=new Set((await db.execute(`PRAGMA table_info(${table})`)).rows.map(r=>r.name));if(!info.has(name))await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);}
+  // One WhatsApp phone_number_id routes to exactly one company. Guarded: if
+  // legacy rows already duplicate an id, index creation is skipped (the API
+  // still rejects new duplicates) instead of crashing startup.
+  try { await db.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_integration_wa_phone_id ON integration_settings(whatsapp_phone_number_id) WHERE whatsapp_phone_number_id!=''`); }
+  catch { console.error('integration_settings: duplicate whatsapp_phone_number_id rows exist; unique index skipped'); }
 }
