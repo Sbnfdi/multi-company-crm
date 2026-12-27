@@ -7,7 +7,7 @@ The pasted proposal is the product brief. Module status here describes the repos
 | # | Proposal module | State in this build |
 |---:|---|---|
 | 1 | Customer & lead management | Initial contact records, a lead-stage board, company separation, search, stage tracking and scheduled follow-ups are implemented. Follow-up notifications and assignment remain. |
-| 2 | Sales & quotations | Quote creation, status changes and accepted-quote invoice conversion are implemented. Branded PDF, tax policy controls, email delivery and customer acceptance links remain. |
+| 2 | Sales & quotations | Quote creation, status changes, accepted-quote invoice conversion and a branded printable quote view (company logo/colours/details from Settings) are implemented. PDF generation, tax policy controls, email delivery and customer acceptance links remain. |
 | 3 | Recurring contracts & renewals | Stage 3 |
 | 4 | Point of sale | Product-linked counter sale, paid invoice and stock deduction are implemented. Split tender, refunds, receipt printing and cash drawer reconciliation remain. |
 | 5 | Rentals & bookings | Stage 3 |
@@ -15,7 +15,7 @@ The pasted proposal is the product brief. Module status here describes the repos
 | 7 | Live chat & shared team inbox | Internal conversation records are implemented. Website live chat and connected external channels remain. |
 | 8 | Email & SMS campaigns | Stage 3 |
 | 9 | Social media & follow-up automation | Stage 3 |
-| 10 | Invoicing & client billing | Basic invoices and partial/full payment recording are implemented. Tax rules, credit notes, PDF/QR, branded layouts and reminders remain. |
+| 10 | Invoicing & client billing | Invoices, partial/full payment recording and a branded printable invoice view (company logo/colours/details from Settings) are implemented. Tax rules, credit notes, PDF/QR and reminders remain. |
 | 11 | Full double-entry accounting | Core chart, balanced manual journals, invoice/bill/expense/POS COGS postings, reversals and enforceable period close are implemented. Tax accounts, atomic subledger reconciliation, close checklists and audit export remain. |
 | 12 | Supplier bills & accounts payable | Supplier directory, bills, partial/full bill payments, received-quantity PO matching and AP journal entries are implemented. Credit notes, payment reconciliation and aging views remain. |
 | 13 | Employee expenses & reimbursements | Expense claims, approval/rejection and paid-state journal entries are implemented. Receipt attachments, policy rules and multi-step approvals remain. |
@@ -31,7 +31,7 @@ The pasted proposal is the product brief. Module status here describes the repos
 | 23 | Payroll, hiring & performance reviews | Stage 3 |
 | 24 | Documents, e-signatures & company wiki | Stage 3 |
 | 25 | Online storefront & customer portal | Stage 3 |
-| 26 | Approvals, dashboards & permissions | Basic roles and branch boundaries are implemented. Configurable per-action approval rules and granular permission policies remain. |
+| 26 | Approvals, dashboards & permissions | Basic roles, branch boundaries and per-company branding/language/currency Settings are implemented. Configurable per-action approval rules and granular permission policies remain. |
 
 ## Tenant boundaries
 
