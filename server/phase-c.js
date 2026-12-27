@@ -9,7 +9,7 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import { z } from 'zod';
 import { db } from './db.js';
 import { notify, notifyRoles, audit, validImage, buildDocumentPdf } from './phase-a.js';
-import { moduleEnabled, permissionFor, MODULE_KEYS } from './permissions.js';
+import { moduleEnabled, permissionFor, MODULE_KEYS, effectiveModules, invalidatePermissions } from './permissions.js';
 export { permissionFor };
 import { encryptSecret, decryptSecret, secretHint, safeEqual, encryptionKeySource } from './integration-crypto.js';
 import { zatcaQrDataUrl } from './zatca.js';
@@ -821,11 +821,23 @@ export function registerPhaseC(app, H) {
     const roles = ['manager', 'hr', 'sales', 'cashier', 'accountant', 'viewer', 'member'];
     const saved = await db.execute({ sql: 'SELECT * FROM role_permissions WHERE company_id=?', args: [req.identity.companyId] });
     const savedMap = Object.fromEntries(saved.rows.map(r => [`${r.role}:${r.module_key}`, { view: Number(r.can_view) === 1, edit: Number(r.can_edit) === 1 }]));
+    // Phase J: 7 parallel effective-module reads instead of 168 sequential
+    // permissionFor queries. Matrix shows role permission (toggle-independent):
+    // recompute view/edit from saved/default via effectiveModules with enabled
+    // forced on is wrong, so derive from savedMap + defaults through
+    // permissionFor only for unsaved entries in parallel batches.
     const matrix = [];
-    for (const role of roles) for (const moduleKey of MODULE_KEYS) {
-      const p = savedMap[`${role}:${moduleKey}`] || await permissionFor(req.identity.companyId, role, moduleKey);
-      matrix.push({ role, moduleKey, view: p.view, edit: p.edit, custom: !!savedMap[`${role}:${moduleKey}`] });
-    }
+    await Promise.all(roles.map(async role => {
+      const eff = await effectiveModules(req.identity.companyId, role);
+      for (const m of eff) {
+        const savedEntry = savedMap[`${role}:${m.key}`];
+        matrix.push({ role, moduleKey: m.key,
+          view: savedEntry ? savedEntry.view : (m.enabled ? m.view : await permissionFor(req.identity.companyId, role, m.key).then(p => p.view)),
+          edit: savedEntry ? savedEntry.edit : (m.enabled ? m.edit : await permissionFor(req.identity.companyId, role, m.key).then(p => p.edit)),
+          custom: !!savedEntry });
+      }
+    }));
+    matrix.sort((a, b) => roles.indexOf(a.role) - roles.indexOf(b.role) || MODULE_KEYS.indexOf(a.moduleKey) - MODULE_KEYS.indexOf(b.moduleKey));
     res.json({ roles, modules: MODULE_KEYS, matrix });
   }));
   app.put('/api/permissions', auth, permit('owner', 'admin'), wrap(async (req, res) => {
@@ -838,6 +850,7 @@ export function registerPhaseC(app, H) {
       can_view=excluded.can_view,can_edit=excluded.can_edit,updated_at=CURRENT_TIMESTAMP`,
       args: [req.identity.companyId, m.role, m.moduleKey, m.view ? 1 : 0, m.edit && m.view ? 1 : 0] }));
     if (ops.length) await db.batch(ops, 'write');
+    invalidatePermissions(req.identity.companyId);
     await audit(req.identity, 'permissions_updated', 'role_permissions', req.identity.companyId, `${ops.length} entries`);
     res.json({ ok: true, updated: ops.length });
   }));

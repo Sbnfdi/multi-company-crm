@@ -663,3 +663,11 @@ export function SignPublic({ token }) {
           </section>}
   </main>;
 }
+
+// Phase J: single lazy entry for public pages (storefront/portal/e-sign).
+export function PublicPages({ store, portal, sign }) {
+  if (store) return <StorefrontPublic slug={store} />;
+  if (portal) return <PortalPublic token={portal} />;
+  if (sign) return <SignPublic token={sign} />;
+  return null;
+}

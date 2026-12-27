@@ -202,6 +202,27 @@ export async function initializeDatabase() {
     ['users','is_active','INTEGER NOT NULL DEFAULT 1'],['users','token_version','INTEGER NOT NULL DEFAULT 0'],
     ['users','last_login_at','TEXT'],['memberships','is_active','INTEGER NOT NULL DEFAULT 1']];
   for (const [table,name,type] of phaseFColumns){const info=new Set((await db.execute(`PRAGMA table_info(${table})`)).rows.map(r=>r.name));if(!info.has(name))await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);}
+  // Phase J: hot-path indexes for list screens (company + recency/status).
+  await db.batch([
+    `CREATE INDEX IF NOT EXISTS idx_invoices_company_created ON invoices(company_id,created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_invoices_company_status ON invoices(company_id,status)`,
+    `CREATE INDEX IF NOT EXISTS idx_quotes_company_created ON quotes(company_id,created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_expenses_company_created ON expenses(company_id,created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_threads_company_created ON inbox_threads(company_id,created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_messages_thread ON inbox_messages(thread_id,created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_activities_company_created ON activities(company_id,created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_po_company_created ON purchase_orders(company_id,created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_bills_company_created ON supplier_bills(company_id,created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_employees_company ON employees(company_id,status,name)`,
+    `CREATE INDEX IF NOT EXISTS idx_tickets_company_created ON helpdesk_tickets(company_id,created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_tasks_project ON project_tasks(company_id,project_id,status)`,
+    `CREATE INDEX IF NOT EXISTS idx_payments_invoice ON payments(invoice_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_journal_lines_entry ON journal_lines(journal_entry_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_memberships_user ON memberships(user_id,is_active)`,
+    `CREATE INDEX IF NOT EXISTS idx_delivery_company_status ON delivery_queue(company_id,status,created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_documents_company_created ON documents(company_id,created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_workorders_company_created ON work_orders(company_id,created_at DESC)`,
+  ]);
   await db.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username COLLATE NOCASE) WHERE username IS NOT NULL`);
   // Invitations gain the hr/member roles: rebuild (no inbound FKs reference
   // this table), preserving every existing row.

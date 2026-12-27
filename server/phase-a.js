@@ -1,7 +1,7 @@
 // Phase A: Stage 1/2 controls. All routes tenant-scoped; branch-scoped where
 // the record carries a branch. Migrations live in db.js (idempotent).
 import express from 'express';
-import bcrypt from 'bcryptjs';
+import { hashPassword } from './passwords.js';
 import { createHash, randomUUID, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import QRCode from 'qrcode';
@@ -636,7 +636,7 @@ export function registerPhaseA(app, H) {
     const row = (await db.execute({ sql: "SELECT id,user_id FROM auth_tokens WHERE token_hash=? AND kind='password_reset' AND used_at IS NULL AND expires_at>datetime('now')", args: [hash] })).rows[0];
     if (!row) return res.status(400).json({ error: 'This reset link is invalid or has expired.' });
     await db.batch([
-      { sql: 'UPDATE users SET password_hash=?,must_change_password=0,token_version=token_version+1 WHERE id=?', args: [await bcrypt.hash(p.data.password, 12), row.user_id] },
+      { sql: 'UPDATE users SET password_hash=?,must_change_password=0,token_version=token_version+1 WHERE id=?', args: [await hashPassword(p.data.password), row.user_id] },
       { sql: 'UPDATE auth_tokens SET used_at=CURRENT_TIMESTAMP WHERE id=?', args: [row.id] }], 'write');
     res.json({ ok: true });
   }));

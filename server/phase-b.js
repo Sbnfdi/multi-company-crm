@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { db } from './db.js';
 import { notify, notifyRoles, audit } from './phase-a.js';
-import { MODULES, moduleEnabled, effectiveModules, LANDING_VIEW } from './permissions.js';
+import { MODULES, moduleEnabled, effectiveModules, LANDING_VIEW, invalidatePermissions } from './permissions.js';
 export { MODULES, moduleEnabled };
 
 const cents = n => Math.round(Number(n) * 100);
@@ -68,6 +68,7 @@ export function registerPhaseB(app, H) {
             ON CONFLICT(company_id,module_key) DO UPDATE SET enabled=excluded.enabled,updated_at=CURRENT_TIMESTAMP`,
       args: [req.identity.companyId, m.key, m.enabled ? 1 : 0] }));
     if (ops.length) await db.batch(ops, 'write');
+    invalidatePermissions(req.identity.companyId);
     await audit(req.identity, 'modules_updated', 'company_modules', req.identity.companyId,
       p.data.modules.filter(m => known.has(m.key)).map(m => `${m.key}=${m.enabled ? 'on' : 'off'}`).join(' '));
     const r = await db.execute({ sql: 'SELECT module_key,enabled FROM company_modules WHERE company_id=?', args: [req.identity.companyId] });

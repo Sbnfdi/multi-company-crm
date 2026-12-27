@@ -7,7 +7,7 @@
 // temporary password before any workspace API opens (enforced in auth
 // middleware, server/index.js). Email invitations keep working unchanged.
 import { randomBytes, randomUUID } from 'node:crypto';
-import bcrypt from 'bcryptjs';
+import { hashPassword } from './passwords.js';
 import { z } from 'zod';
 import { db } from './db.js';
 import { audit } from './phase-a.js';
@@ -174,7 +174,7 @@ export function registerPhaseF(app, H) {
     const userId = randomUUID();
     const ops = [
       { sql: 'INSERT INTO users(id,email,username,password_hash,name,must_change_password) VALUES(?,?,?,?,?,1)',
-        args: [userId, email || `${username}${PLACEHOLDER_DOMAIN}`, username, await bcrypt.hash(temporaryPassword, 12), d.name] },
+        args: [userId, email || `${username}${PLACEHOLDER_DOMAIN}`, username, await hashPassword(temporaryPassword), d.name] },
       { sql: 'INSERT INTO memberships(company_id,user_id,role) VALUES(?,?,?)', args: [cid, userId, role] },
       ...branchOps(userId, branchIds),
     ];
@@ -229,7 +229,7 @@ export function registerPhaseF(app, H) {
     if (blocked) throw err(403, blocked);
     const temporaryPassword = d.password || generateTempPassword();
     await db.execute({ sql: 'UPDATE users SET password_hash=?,must_change_password=1,token_version=token_version+1 WHERE id=?',
-      args: [await bcrypt.hash(temporaryPassword, 12), target.id] });
+      args: [await hashPassword(temporaryPassword), target.id] });
     await audit(req.identity, 'staff_password_reset', 'users', target.id, `username=${target.username || ''}`);
     res.json({ ok: true, username: target.username || '', email: publicEmail(target.email), temporaryPassword });
   }));

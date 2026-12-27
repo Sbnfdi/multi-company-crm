@@ -1152,6 +1152,72 @@ try {
     salesQuotesOff.status === 403 && !salesModsOff.view.includes('quotes'),
     `${salesQuotesOff.status}/${JSON.stringify(salesModsOff.view)}`);
 
+
+  // --- Phase J: performance ---
+  const loginJ = await req('/api/auth/me', { token: A });
+  check('phase-j: session returns bootstrap (modules+workspaces+branches) in one round trip',
+    loginJ.status === 200 && Array.isArray(loginJ.data.bootstrap?.modules)
+    && loginJ.data.bootstrap.modules.length === 24
+    && Array.isArray(loginJ.data.bootstrap.workspaces)
+    && Array.isArray(loginJ.data.bootstrap.branches)
+    && !!loginJ.data.bootstrap.landingView,
+    JSON.stringify(loginJ.data.bootstrap || null).slice(0, 200));
+  // gzip + ETag/304 on a list endpoint
+  const gz = await fetch(base + '/api/inventory/products?limit=200', { headers: { Authorization: `Bearer ${A}`, 'Accept-Encoding': 'gzip' } });
+  const gzBuf = Buffer.from(await gz.arrayBuffer());
+  check('phase-j: gzip compression on JSON lists', gz.headers.get('content-encoding') === 'gzip' && gzBuf.length > 0,
+    gz.headers.get('content-encoding'));
+  const et1 = await fetch(base + '/api/modules', { headers: { Authorization: `Bearer ${A}` } });
+  const etag = et1.headers.get('etag'); await et1.text();
+  const et2 = await fetch(base + '/api/modules', { headers: { Authorization: `Bearer ${A}`, 'If-None-Match': etag || '' } });
+  check('phase-j: ETag revalidation returns 304', !!etag && et2.status === 304, `${etag}/${et2.status}`);
+  // pagination + server search
+  const page1 = await req('/api/inventory/products?limit=2&offset=0', { token: A });
+  const page2 = await req('/api/inventory/products?limit=2&offset=2', { token: A });
+  const searchNone = await req('/api/inventory/products?q=zzz-no-such-product-zzz', { token: A });
+  const contactSearch = await req('/api/contacts?limit=5&q=a', { token: A });
+  check('phase-j: pagination limit/offset + server-side search q',
+    page1.data.products.length <= 2 && page1.data.limit === 2
+    && JSON.stringify(page1.data.products.map(x => x.id)) !== JSON.stringify(page2.data.products.map(x => x.id))
+    && searchNone.data.products.length === 0 && contactSearch.status === 200,
+    `${page1.data.products.length}/${page2.data.products.length}/${searchNone.data.products.length}`);
+  // permission cache invalidation: grant then immediately allowed, revoke then blocked
+  await req('/api/permissions', { method: 'PUT', token: A, body: { matrix: [{ role: 'cashier', moduleKey: 'quotes', view: true, edit: false }] } });
+  const grantNow = await req('/api/quotes', { token: iCashier });
+  await req('/api/permissions', { method: 'PUT', token: A, body: { matrix: [{ role: 'cashier', moduleKey: 'quotes', view: false, edit: false }] } });
+  const revokeNow = await req('/api/quotes', { token: iCashier });
+  check('phase-j: permission cache invalidates on matrix change (no stale grants)',
+    grantNow.status === 200 && revokeNow.status === 403, `${grantNow.status}/${revokeNow.status}`);
+  // client cache + optimistic helpers (pure logic, imported directly)
+  const cache = await import('../src/cache.js');
+  const kA = cache.cacheKey('user1', 'companyA', '/api/contacts');
+  const kB = cache.cacheKey('user1', 'companyB', '/api/contacts');
+  cache.cacheSet(kA, { contacts: [{ id: 'a1' }] });
+  let list = [{ id: 'p1', name: 'Old' }];
+  list = cache.optimisticInsert(list, { id: 'temp-1', name: 'New product' });
+  const appearsInstantly = list[0].name === 'New product';
+  list = cache.optimisticReplace(list, 'temp-1', { id: 'real-1', name: 'New product' });
+  const reconciled = list[0].id === 'real-1';
+  list = cache.optimisticRemove(cache.optimisticInsert(list, { id: 'temp-2', name: 'Bad' }), 'temp-2');
+  check('phase-j: optimistic insert/reconcile/rollback + cache keyed by company (no cross-tenant leak)',
+    appearsInstantly && reconciled && !list.some(x => x.id === 'temp-2')
+    && cache.cacheGet(kA)?.value.contacts[0].id === 'a1' && cache.cacheGet(kB) === null,
+    JSON.stringify(list));
+  let dedupeCalls = 0;
+  await Promise.all([cache.dedupe('k', async () => { dedupeCalls++; return 1; }),
+                     cache.dedupe('k', async () => { dedupeCalls++; return 2; })]);
+  check('phase-j: in-flight GET dedupe', dedupeCalls === 1, String(dedupeCalls));
+  // scrypt passwords + legacy bcrypt verify/upgrade path
+  const pw = await import('../server/passwords.js');
+  const bcrypt = (await import('bcryptjs')).default;
+  const legacy = await bcrypt.hash('legacy-password-1', 12);
+  const fresh = await pw.hashPassword('fresh-password-1');
+  check('phase-j: scrypt hash/verify + legacy bcrypt still verifies (upgrade on login)',
+    fresh.startsWith('scrypt$') && await pw.verifyPassword('fresh-password-1', fresh)
+    && !await pw.verifyPassword('wrong-password', fresh)
+    && pw.isLegacyHash(legacy) && await pw.verifyPassword('legacy-password-1', legacy),
+    fresh.slice(0, 20));
+
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }
   check('auth rate limiting returns 429', rateLimited, 'no 429 within 40 attempts');

@@ -78,8 +78,24 @@ export async function permissionFor(companyId, role, moduleKey) {
   return d ? { view: d[0], edit: d[0] && d[1] } : { view: false, edit: false };
 }
 
+// Phase J: brief in-memory cache (15s) — the API guard runs on every request.
+// Matrix/toggle writes call invalidatePermissions() so changes apply at once;
+// TTL bounds staleness across serverless instances.
+const permCache = new Map();
+export function invalidatePermissions(companyId) {
+  for (const k of permCache.keys()) if (!companyId || k.startsWith(companyId + ':')) permCache.delete(k);
+}
+
 // Full effective list for one user: company toggle AND role permission.
 export async function effectiveModules(companyId, role) {
+  const cacheKey = companyId + ':' + role, hit = permCache.get(cacheKey);
+  if (hit && hit.exp > Date.now()) return hit.value;
+  const value = await computeEffectiveModules(companyId, role);
+  permCache.set(cacheKey, { value, exp: Date.now() + 15000 });
+  return value;
+}
+
+async function computeEffectiveModules(companyId, role) {
   const [toggles, saved] = await Promise.all([
     db.execute({ sql: 'SELECT module_key,enabled FROM company_modules WHERE company_id=?', args: [companyId] }),
     db.execute({ sql: 'SELECT module_key,can_view,can_edit FROM role_permissions WHERE company_id=? AND role=?', args: [companyId, role] }),
