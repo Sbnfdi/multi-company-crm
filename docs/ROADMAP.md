@@ -16,15 +16,15 @@ The pasted proposal is the product brief. Module status here describes the repos
 | 8 | Email & SMS campaigns | Stage 3 |
 | 9 | Social media & follow-up automation | Stage 3 |
 | 10 | Invoicing & client billing | Basic invoices and partial/full payment recording are implemented. Tax rules, credit notes, PDF/QR, branded layouts and reminders remain. |
-| 11 | Full double-entry accounting | Stage 2; not implemented. |
-| 12 | Supplier bills & accounts payable | Stage 2 |
-| 13 | Employee expenses & reimbursements | Stage 2 |
-| 14 | Financial reports, budgets & cash flow | Stage 2 |
-| 15 | Inventory & multi-warehouse tracking | Stage 2 started: company-scoped product catalog, warehouse balances and append-only opening/count adjustments are implemented. Purchasing receipts, transfers and POS deduction remain. |
-| 16 | Barcode & quick scan operations | Stage 2; barcode values can be stored on products. Camera/scanner workflows and barcode lookup remain. |
-| 17 | Purchasing & supplier orders | Stage 2 |
-| 18 | Manufacturing & assembly tracking | Stage 2 |
-| 19 | Quality checks & equipment maintenance | Stage 2 |
+| 11 | Full double-entry accounting | Core chart, balanced manual journals, invoice/bill/expense postings and immutable journal history are implemented. Period close, reversals, tax accounts, subledger reconciliation and complete inventory cost posting remain. |
+| 12 | Supplier bills & accounts payable | Supplier directory, bills, partial/full bill payments and AP journal entries are implemented. Credit notes, bill matching and aging controls remain. |
+| 13 | Employee expenses & reimbursements | Expense claims, approval/rejection and paid-state journal entries are implemented. Receipt attachments, policy rules and multi-step approvals remain. |
+| 14 | Financial reports, budgets & cash flow | Trial balance, posted revenue/expense totals, cash movement by month, inventory-at-cost estimate and monthly expense budgets are implemented. Forecasts, full P&L/balance sheet and budget variance views remain. |
+| 15 | Inventory & multi-warehouse tracking | Company products, branch-aware warehouse balances, transfers, opening quantities, append-only adjustments, reorder indicators and product-linked POS deduction are implemented. Cost layers, reservations, returns and complete GL integration remain. |
+| 16 | Barcode & quick scan operations | Barcode/SKU lookup and keyboard scanner entry are implemented. Camera scanning, label generation and scan-based receiving remain. |
+| 17 | Purchasing & supplier orders | Suppliers, purchase orders, order status and stock receipt into warehouses are implemented. Partial receipts, purchase approvals and PO-to-bill matching remain. |
+| 18 | Manufacturing & assembly tracking | One-version bills of materials, work orders and component/output stock movements are implemented. Routings, capacity planning, production costing and work-in-progress reconciliation remain. |
+| 19 | Quality checks & equipment maintenance | Inspection results, equipment records and scheduled maintenance tasks are implemented. Sampling plans, corrective actions, service history and preventive schedules remain. |
 | 20 | Projects, tasks & timesheets | Stage 3 |
 | 21 | Customer support & helpdesk | Stage 3 |
 | 22 | Employees, attendance & leave | Stage 3 |
@@ -40,5 +40,5 @@ Companies are separate tenants. A signed session carries the selected company an
 ## Sequence
 
 1. Finish Stage 1: lead board and activity follow-ups, quote-to-order flow, invoice presentation, staff invitation UX, and official WhatsApp integration after provider configuration is available.
-2. Build Stage 2: the product catalog and stock movement foundation is in place. Next: product-linked POS deduction and scanning, then purchase orders and supplier bills, expense capture, ledger postings, close controls and reports. Treat stock and money movements as append-only, auditable operations.
+2. Stage 2 is implemented as a usable first operational slice across inventory, purchasing, AP, expenses, ledger, reports, manufacturing and maintenance. Remaining controls include period close, comprehensive inventory costing and reconciliations, supplier matching, approvals and production accounting. Treat stock and money movements as append-only, auditable operations.
 3. Build Stage 3 modules on the same customer, company, branch, user and audit foundations.
