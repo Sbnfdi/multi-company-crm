@@ -13,7 +13,7 @@ For Turso, set `TURSO_DATABASE_URL` to your `libsql://` database URL and `TURSO_
 
 ## Vercel deployment
 
-The root Express entry point serves the API through Vercel Functions; Vite builds the client to `dist`. In the Vercel project, use the repository root as the Root Directory and set these environment variables for the deployment environment:
+The `api/[...path].js` catch-all function forwards `/api/*` requests to the existing Express API; Vite builds the client to `dist`. In the Vercel project, use the repository root as the Root Directory and set these environment variables for the deployment environment:
 
 - `TURSO_DATABASE_URL` — the persistent Turso database URL (not `file:`)
 - `TURSO_AUTH_TOKEN` — the matching database token
