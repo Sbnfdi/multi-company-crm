@@ -2,11 +2,12 @@ import { useEffect, useState } from 'react';
 import { ArrowRight, Building2, LockKeyhole, Mail, ShieldCheck, Sparkles, Users, X } from 'lucide-react';
 import OrbitalScene from './OrbitalScene.jsx';
 import CRMWorkspace from './CRMWorkspace.jsx';
+import { readJsonResponse } from './api.js';
 
 export default function App(){
  const [token,setToken]=useState(()=>localStorage.getItem('fieldnote-token')),[user,setUser]=useState(null),[mode,setMode]=useState('login'),[email,setEmail]=useState(''),[password,setPassword]=useState(''),[name,setName]=useState(''),[company,setCompany]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
  useEffect(()=>{if(!token)return;fetch('/api/auth/me',{headers:{Authorization:`Bearer ${token}`}}).then(r=>r.ok?r.json():Promise.reject()).then(d=>setUser(d.user)).catch(()=>{localStorage.removeItem('fieldnote-token');setToken(null)})},[token]);
- async function submit(e){e.preventDefault();setBusy(true);setError('');try{const r=await fetch(`/api/auth/${mode==='login'?'login':'signup'}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password,name,companyName:company})});const d=await r.json();if(!r.ok)throw new Error(d.error||'Please check your details and try again.');localStorage.setItem('fieldnote-token',d.token);setToken(d.token);setUser(d.user)}catch(e){setError(e.message)}finally{setBusy(false)}}
+ async function submit(e){e.preventDefault();setBusy(true);setError('');try{const r=await fetch(`/api/auth/${mode==='login'?'login':'signup'}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password,name,companyName:company})});const d=await readJsonResponse(r);if(!r.ok)throw new Error(d.error||'Please check your details and try again.');localStorage.setItem('fieldnote-token',d.token);setToken(d.token);setUser(d.user)}catch(e){setError(e.message)}finally{setBusy(false)}}
  function acceptSession(nextToken,nextUser){localStorage.setItem('fieldnote-token',nextToken);setToken(nextToken);setUser(nextUser)}
  function logout(){localStorage.removeItem('fieldnote-token');setToken(null);setUser(null)}
  if(token&&user)return <CRMWorkspace token={token} user={user} onSession={acceptSession} logout={logout}/>;

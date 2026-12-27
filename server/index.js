@@ -79,5 +79,7 @@ app.get('/api/crm/overview',auth,async(req,res)=>{try{const cid=req.identity.com
 
 app.use((err,req,res,next)=>{console.error('unhandled API error',err);res.status(500).json({error:'Something went wrong. Please try again.'})});
 await initializeDatabase();
-if(process.env.NODE_ENV==='production'){const {fileURLToPath}=await import('node:url');const {join}=await import('node:path');const root=fileURLToPath(new URL('../dist/',import.meta.url));app.use(express.static(root));app.get('*',(req,res)=>res.sendFile(join(root,'index.html')))}
-app.listen(port,()=>console.log(`Fieldnote API listening on :${port}`));
+if(process.env.NODE_ENV==='production'&&!process.env.VERCEL){const {fileURLToPath}=await import('node:url');const {join}=await import('node:path');const root=fileURLToPath(new URL('../dist/',import.meta.url));app.use(express.static(root));app.get('*',(req,res)=>res.sendFile(join(root,'index.html')))}
+export { app };
+export default app;
+if(!process.env.VERCEL)app.listen(port,()=>console.log(`Fieldnote API listening on :${port}`));

@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const url = process.env.TURSO_DATABASE_URL || 'file:./data/crm.db';
+if (process.env.VERCEL && url.startsWith('file:')) throw new Error('Vercel requires TURSO_DATABASE_URL and TURSO_AUTH_TOKEN for persistent data.');
+if (process.env.VERCEL && !process.env.TURSO_AUTH_TOKEN) throw new Error('TURSO_AUTH_TOKEN is required on Vercel.');
 if (url.startsWith('file:')) fs.mkdirSync(path.dirname(path.resolve(url.slice(5))), { recursive: true });
 export const db = createClient({ url, authToken: process.env.TURSO_AUTH_TOKEN || undefined });
 

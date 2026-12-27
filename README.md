@@ -11,6 +11,16 @@ React and Vite client, Express API and SQLite/Turso storage using `@libsql/clien
 
 For Turso, set `TURSO_DATABASE_URL` to your `libsql://` database URL and `TURSO_AUTH_TOKEN` to its token. Keep credentials in the server environment.
 
+## Vercel deployment
+
+The root Express entry point serves the API through Vercel Functions; Vite builds the client to `dist`. In the Vercel project, use the repository root as the Root Directory and set these environment variables for the deployment environment:
+
+- `TURSO_DATABASE_URL` — the persistent Turso database URL (not `file:`)
+- `TURSO_AUTH_TOKEN` — the matching database token
+- `JWT_SECRET` — a random value of at least 32 characters
+
+Then redeploy. The API now returns a clear JSON deployment message in the sign-in screen if Vercel serves an HTML error page in place of the API response.
+
 ## Current implementation
 
 - Email/password account creation and sign-in; account creation also creates a private company workspace.
