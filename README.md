@@ -78,10 +78,15 @@ from salary minus absent/half-day/unpaid-leave deductions plus approved
 expense reimbursements, branded payslip PDFs, payroll + payment journals,
 performance reviews), documents/e-sign/wiki (folders, validated uploads up to
 512 KB or links, searchable markdown-lite wiki, token signing links capturing
-typed name + drawn signature + timestamp), online storefront + customer
-portal (public branded catalog at `/?store=<slug>`, order requests become
-leads/opportunities, customer magic links at `/?portal=<token>` scoped to one
-customer with invoice PDFs and ticket raising), and configurable approvals +
+typed name + drawn signature + timestamp), storefront websites + customer
+portal (every company adds its own storefront — more than one per company —
+each with a separate public link at `/store/<slug>`: editable hero/reach/
+why-us/offers/order-steps/partners/about sections, catalogue with categories,
+pack sizes and specifications, quantity order requests without an account
+becoming leads/opportunities tagged with the storefront, QR/share links and
+visit/order stats; legacy `/?store=<slug>` links still work; customer magic
+links at `/?portal=<token>` scoped to one customer with invoice PDFs and
+ticket raising), and configurable approvals +
 granular permissions (threshold rules for quote discount %, purchase orders,
 expenses and payroll enforced in those flows, approval inbox with
 no-self-approval, per-role view/edit matrix for all 24 modules in
@@ -147,8 +152,9 @@ for the per-module table). Honest limits: real WhatsApp/email/SMS delivery
 needs each company's provider accounts/credentials above (code is complete
 and mock-tested but untested against live providers; WhatsApp marketing
 messages outside the 24-hour window need Meta-approved templates, and
-email domain verification is each company's job); the storefront takes order
-requests without a payment gateway; e-signatures record name + drawn
+email domain verification is each company's job); storefronts take order
+requests without a payment gateway and use `/store/<slug>` links (a custom
+domain per company still needs DNS/Vercel domain setup); e-signatures record name + drawn
 signature + timestamp and are not a qualified/legal e-signature service;
 deeper form/table text remains English (navigation, Settings, document
 labels and Phase B/C headings are translated to Urdu/Arabic with RTL).

@@ -226,6 +226,40 @@ export async function initializeDatabase() {
   await db.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username COLLATE NOCASE) WHERE username IS NOT NULL`);
   // Invitations gain the hr/member roles: rebuild (no inbound FKs reference
   // this table), preserving every existing row.
+  // Phase K: multiple storefronts per company, each with its own separate
+  // public link (/store/<slug>). CREATE TABLE IF NOT EXISTS + ADD COLUMN-if-
+  // missing keep this idempotent on production Turso. The legacy single
+  // storefront (company_settings.storefront_slug) is migrated once into a
+  // primary storefront row (guarded by schema_migrations so a deleted
+  // storefront is never resurrected on restart); the legacy settings
+  // endpoint keeps syncing to that primary row for backwards compatibility.
+  await db.batch([
+    `CREATE TABLE IF NOT EXISTS schema_migrations (key TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+    `CREATE TABLE IF NOT EXISTS storefronts (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, branch_id TEXT REFERENCES branches(id) ON DELETE SET NULL, name TEXT NOT NULL, slug TEXT NOT NULL COLLATE NOCASE, is_primary INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1, sector_label TEXT NOT NULL DEFAULT '', headline TEXT NOT NULL DEFAULT '', subcopy TEXT NOT NULL DEFAULT '', audience TEXT NOT NULL DEFAULT '', logo_data_url TEXT, primary_color TEXT, accent_color TEXT, contact_whatsapp TEXT NOT NULL DEFAULT '', contact_email TEXT NOT NULL DEFAULT '', contact_phone TEXT NOT NULL DEFAULT '', contact_address TEXT NOT NULL DEFAULT '', language TEXT CHECK(language IN ('en','ur','ar')), product_mode TEXT NOT NULL DEFAULT 'all' CHECK(product_mode IN ('all','selected')), show_prices INTEGER NOT NULL DEFAULT 1, show_stock INTEGER NOT NULL DEFAULT 1, sections_json TEXT NOT NULL DEFAULT '{}', visit_count INTEGER NOT NULL DEFAULT 0, created_by TEXT REFERENCES users(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_storefronts_slug ON storefronts(slug COLLATE NOCASE)`,
+    `CREATE INDEX IF NOT EXISTS idx_storefronts_company ON storefronts(company_id,is_primary DESC,created_at)`,
+    `CREATE TABLE IF NOT EXISTS storefront_products (storefront_id TEXT NOT NULL REFERENCES storefronts(id) ON DELETE CASCADE, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, product_id TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE, featured INTEGER NOT NULL DEFAULT 0, sort_order INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(storefront_id,product_id))`,
+    `CREATE TABLE IF NOT EXISTS storefront_slug_redirects (slug TEXT PRIMARY KEY COLLATE NOCASE, storefront_id TEXT NOT NULL REFERENCES storefronts(id) ON DELETE CASCADE, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+  ], 'write');
+  const phaseKColumns=[['products','pack_size',"TEXT NOT NULL DEFAULT ''"],['products','specification',"TEXT NOT NULL DEFAULT ''"],
+    ['storefront_orders','storefront_id','TEXT'],['storefront_orders','storefront_name',"TEXT NOT NULL DEFAULT ''"],
+    ['storefront_orders','city',"TEXT NOT NULL DEFAULT ''"],['storefront_orders','address',"TEXT NOT NULL DEFAULT ''"],
+    ['storefront_orders','note',"TEXT NOT NULL DEFAULT ''"]];
+  for (const [table,name,type] of phaseKColumns){const info=new Set((await db.execute(`PRAGMA table_info(${table})`)).rows.map(r=>r.name));if(!info.has(name))await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);}
+  const phaseKDone = await db.execute(`SELECT key FROM schema_migrations WHERE key='phase_k_storefronts'`);
+  if (!phaseKDone.rows.length) {
+    // One-time legacy migration: every company that had a storefront slug
+    // (or an enabled storefront falling back to the company slug) gets a
+    // primary storefront row so its existing public link keeps working.
+    // INSERT OR IGNORE: if two legacy links somehow collide, the first wins
+    // (the old lookup was equally ambiguous).
+    await db.execute(`INSERT OR IGNORE INTO storefronts(id,company_id,name,slug,is_primary,enabled,created_at,updated_at)
+      SELECT lower(substr(hex(randomblob(16)),1,8)||'-'||substr(hex(randomblob(16)),1,4)||'-4'||substr(hex(randomblob(16)),1,3)||'-a'||substr(hex(randomblob(16)),1,3)||'-'||substr(hex(randomblob(16)),1,12)), c.id, COALESCE(NULLIF(s.display_name,''),c.name),
+        COALESCE(s.storefront_slug,c.slug), 1, COALESCE(s.storefront_enabled,0), CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+      FROM companies c LEFT JOIN company_settings s ON s.company_id=c.id
+      WHERE s.storefront_slug IS NOT NULL OR COALESCE(s.storefront_enabled,0)=1`);
+    await db.execute(`INSERT OR IGNORE INTO schema_migrations(key) VALUES('phase_k_storefronts')`);
+  }
   const inviteSql = await db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='workspace_invitations'");
   if (inviteSql.rows[0]?.sql && !inviteSql.rows[0].sql.includes("'hr'")) {
     await db.batch([

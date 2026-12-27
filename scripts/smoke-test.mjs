@@ -1278,6 +1278,114 @@ try {
     cashierInv.status === 200 && Array.isArray(cashierInv.data.products) && cashierCreate.status === 403,
     `${cashierInv.status}/${cashierCreate.status}`);
 
+
+  // --- Phase K: storefronts, separate link per company/storefront ---
+  const kList = await req('/api/storefronts', { token: A });
+  const kPrimary = (kList.data.storefronts || []).find(x => x.slug === storeSlug);
+  check('phase-k: legacy single slug migrated to primary storefront with /store/ link',
+    kList.status === 200 && !!kPrimary && kPrimary.isPrimary && kPrimary.url === `/store/${storeSlug}` && kList.data.canManage === true,
+    JSON.stringify(kList.data).slice(0, 250));
+  const kProduct = await req('/api/inventory/products', { method: 'POST', token: A,
+    body: { name: 'Basmati Rice', category: 'Rice', packSize: '40 kg bag', specification: 'Long grain, aged',
+      unit: 'bag', salePrice: 180, openingQuantity: 25 } });
+  const kProductId = kProduct.data.product.id;
+  const kInventory = await req('/api/inventory/products?limit=200&q=Basmati', { token: A });
+  check('phase-k: product pack size + specification saved and listed',
+    kInventory.data.products.some(p => p.id === kProductId && p.pack_size === '40 kg bag' && p.specification === 'Long grain, aged'),
+    JSON.stringify(kInventory.data).slice(0, 200));
+  const kSlug2 = `alpha-wholesale-${stamp}`;
+  const kCreate = await req('/api/storefronts', { method: 'POST', token: A, body: {
+    name: 'Alpha Wholesale', slug: kSlug2, sectorLabel: 'Wholesale supply', headline: 'Wholesale supply for retailers',
+    subcopy: 'Rice and essentials for businesses.', audience: 'Retailers · Restaurants',
+    contactWhatsapp: '+966500000000', productMode: 'selected',
+    sections: { reachTitle: 'From our city to yours', whyTitle: 'Why Alpha?',
+      whyPoints: [{ title: 'Clear specs', text: 'Pack sizes up front.' }],
+      partners: ['Client One', 'Client Two'], aboutText: 'Alpha supplies businesses.' },
+    products: [{ productId: kProductId, featured: true, sortOrder: 0 }] } });
+  const kStore2Id = kCreate.data.storefront?.id;
+  check('phase-k: company adds second storefront with separate link',
+    kCreate.status === 201 && kCreate.data.storefront.url === `/store/${kSlug2}` && !kCreate.data.storefront.isPrimary,
+    JSON.stringify(kCreate.data).slice(0, 250));
+  const kPublic = await req(`/api/store/${kSlug2}`);
+  check('phase-k: public website payload has sections + only selected products + pack/spec',
+    kPublic.status === 200 && kPublic.data.products.length === 1 && kPublic.data.products[0].id === kProductId
+    && kPublic.data.products[0].packSize === '40 kg bag' && kPublic.data.products[0].featured === true
+    && kPublic.data.store.sections.whyTitle === 'Why Alpha?' && kPublic.data.store.sections.partners.includes('Client One')
+    && kPublic.data.store.headline === 'Wholesale supply for retailers' && kPublic.data.store.canonicalSlug === kSlug2,
+    JSON.stringify(kPublic.data).slice(0, 300));
+  const kUnselected = await req(`/api/store/${kSlug2}/order`, { method: 'POST',
+    body: { name: 'Buyer Two', phone: '+966511111111', items: [{ productId, quantity: 1 }] } });
+  check('phase-k: ordering an unselected product is rejected', kUnselected.status === 400, kUnselected.status);
+  const kHoneypotBefore = (await req('/api/storefront/orders', { token: A })).data.orders.length;
+  const kHoneypot = await req(`/api/store/${kSlug2}/order`, { method: 'POST',
+    body: { name: 'Spam Bot', phone: '1', website: 'http://spam.example', items: [{ productId: kProductId, quantity: 1 }] } });
+  const kHoneypotAfter = (await req('/api/storefront/orders', { token: A })).data.orders.length;
+  check('phase-k: honeypot order silently dropped', kHoneypot.status === 201 && kHoneypotAfter === kHoneypotBefore,
+    `${kHoneypot.status}/${kHoneypotBefore}->${kHoneypotAfter}`);
+  const kOrder = await req(`/api/store/${kSlug2}/order`, { method: 'POST',
+    body: { name: 'Retail Buyer', phone: '+966522222222', city: 'Jeddah', items: [{ productId: kProductId, quantity: 3 }] } });
+  const kOrdersA = await req('/api/storefront/orders', { token: A });
+  check('phase-k: order request tagged with storefront, lands in owning company',
+    kOrder.status === 201 && kOrdersA.data.orders.some(o => o.id === kOrder.data.orderId
+      && o.storefront_name === 'Alpha Wholesale' && o.city === 'Jeddah'),
+    JSON.stringify(kOrder.data).slice(0, 200));
+  // Company B gets its own separate link; catalogues never mix.
+  const kBProduct = await req('/api/inventory/products', { method: 'POST', token: B,
+    body: { name: 'Beta Salt', category: 'Salt', packSize: '25 kg bag', unit: 'bag', salePrice: 40, openingQuantity: 10 } });
+  const kSlugB = `beta-store-${stamp}`;
+  const kCreateB = await req('/api/storefronts', { method: 'POST', token: B,
+    body: { name: 'Beta Store', slug: kSlugB } });
+  const kPublicB = await req(`/api/store/${kSlugB}`);
+  check('phase-k: second company separate link, only its own products',
+    kCreateB.status === 201 && kPublicB.status === 200
+    && kPublicB.data.products.some(p => p.id === kBProduct.data.product.id)
+    && !kPublicB.data.products.some(p => p.id === kProductId),
+    JSON.stringify(kPublicB.data).slice(0, 250));
+  const kClash = await req('/api/storefronts', { method: 'POST', token: B, body: { name: 'Copycat', slug: kSlug2 } });
+  const kReserved = await req('/api/storefronts', { method: 'POST', token: B, body: { name: 'Reserved', slug: 'admin' } });
+  const kCheck = await req(`/api/storefronts/slug-check?slug=${kSlug2}`, { token: B });
+  check('phase-k: slug clash + reserved blocked, availability check agrees',
+    kClash.status === 409 && kReserved.status === 409 && kCheck.data.available === false && !!kCheck.data.suggestion,
+    `${kClash.status}/${kReserved.status}/${JSON.stringify(kCheck.data)}`);
+  const kOrderB = await req(`/api/store/${kSlugB}/order`, { method: 'POST',
+    body: { name: 'Beta Buyer', phone: '+966533333333', items: [{ productId: kBProduct.data.product.id, quantity: 1 }] } });
+  const kOrdersB = await req('/api/storefront/orders', { token: B });
+  const kOrdersAAfter = await req('/api/storefront/orders', { token: A });
+  check('phase-k: tenant isolation — B order only in B',
+    kOrderB.status === 201 && kOrdersB.data.orders.some(o => o.id === kOrderB.data.orderId)
+    && !kOrdersAAfter.data.orders.some(o => o.id === kOrderB.data.orderId),
+    `${kOrderB.status}/${kOrdersB.data.orders.length}`);
+  // Rename keeps the old link as a redirect to the canonical slug.
+  const kSlug2b = `alpha-wholesale-new-${stamp}`;
+  const kRename = await req(`/api/storefronts/${kStore2Id}`, { method: 'PUT', token: A, body: { slug: kSlug2b } });
+  const kOldLink = await req(`/api/store/${kSlug2}`);
+  check('phase-k: rename keeps old link redirecting to canonical slug',
+    kRename.status === 200 && kOldLink.status === 200 && kOldLink.data.store.canonicalSlug === kSlug2b
+    && kOldLink.data.store.redirectedFrom === kSlug2,
+    `${kRename.status}/${JSON.stringify(kOldLink.data.store || {}).slice(0, 200)}`);
+  const kQr = await req(`/api/storefronts/${kStore2Id}/qr`, { token: A });
+  const kOverview = await req('/api/crm/overview', { token: A });
+  check('phase-k: QR for link + dashboard primary storefront link',
+    kQr.status === 200 && String(kQr.data.qrDataUrl).startsWith('data:image/png')
+    && kQr.data.url.endsWith(`/store/${kSlug2b}`)
+    && kOverview.data.storefront?.slug === storeSlug,
+    `${kQr.status}/${JSON.stringify(kOverview.data.storefront)}`);
+  const kSalesList = await req('/api/storefronts', { token: iSales });
+  const kSalesCreate = await req('/api/storefronts', { method: 'POST', token: iSales, body: { name: 'Sales Store' } });
+  const kCashierList = await req('/api/storefronts', { token: iCashier });
+  check('phase-k: role gating — sales view-only, cashier no access, only owner/admin manage',
+    kSalesList.status === 200 && kSalesList.data.canManage === false && kSalesCreate.status === 403
+    && kCashierList.status === 403,
+    `${kSalesList.status}/${kSalesCreate.status}/${kCashierList.status}`);
+  await req(`/api/storefronts/${kStore2Id}`, { method: 'PUT', token: A, body: { enabled: false } });
+  const kDisabled = await req(`/api/store/${kSlug2b}`);
+  const kDeleted = await req(`/api/storefronts/${kStore2Id}`, { method: 'DELETE', token: A });
+  const kGone = await req(`/api/store/${kSlug2b}`);
+  const kPrimaryStill = await req(`/api/store/${storeSlug}`);
+  check('phase-k: disabled + deleted storefront 404, primary link unaffected',
+    kDisabled.status === 404 && kDeleted.status === 200 && kGone.status === 404 && kPrimaryStill.status === 200,
+    `${kDisabled.status}/${kDeleted.status}/${kGone.status}/${kPrimaryStill.status}`);
+
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }
   check('auth rate limiting returns 429', rateLimited, 'no 429 within 40 attempts');

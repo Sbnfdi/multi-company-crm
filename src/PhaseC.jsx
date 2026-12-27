@@ -291,55 +291,7 @@ function renderMarkdownLite(body) {
   });
 }
 
-/* ---------------- Storefront & portal admin (25) ---------------- */
-export function Storefront({ req, data, money, refresh, t = x => x }) {
-  const { msg, form, set, post, put, patch, act } = useOps(req, refresh);
-  const [settings, setSettings] = useState(null), [orders, setOrders] = useState([]), [links, setLinks] = useState([]);
-  const load = useCallback(async () => {
-    const [s, o, l] = await Promise.all([
-      req('/api/storefront/settings').catch(() => null), req('/api/storefront/orders').catch(() => ({})),
-      req('/api/portal/links').catch(() => ({}))]);
-    setSettings(s); setOrders(o.orders || []); setLinks(l.links || []);
-    if (s) { set('slug', s.slug); set('enabled', s.enabled); set('portalEnabled', s.portalEnabled); }
-  }, [req]);
-  useEffect(() => { load(); }, [load]);
-  return <div className="ops-grid">
-    {msg && <p className="ops-msg">{msg}</p>}
-    <Section title={t('Online storefront')} sub="Public branded catalog page. Order requests become leads — no payment gateway.">
-      <div className="ops-form">
-        <input placeholder="store-address" value={form.slug || ''} onChange={e => set('slug', e.target.value)} />
-        <label><input type="checkbox" checked={!!form.enabled} onChange={e => set('enabled', e.target.checked)} /> Storefront on</label>
-        <label><input type="checkbox" checked={form.portalEnabled !== false} onChange={e => set('portalEnabled', e.target.checked)} /> Customer portal on</label>
-        <button className="primary-action" onClick={() => act('Save storefront', () => put('/api/storefront/settings',
-          { slug: form.slug, enabled: !!form.enabled, portalEnabled: form.portalEnabled !== false }).then(() => 'Storefront settings saved.'), load)}>Save</button>
-      </div>
-      {settings && <p className="ops-empty">Public address: <b>{window.location.origin}/?store={form.slug || settings.slug}</b>{settings.enabled ? '' : ' (currently off)'}</p>}
-      {orders.map(o => <Row key={o.id} main={`${o.customer_name} · ${label(o.status)}`}
-        sub={`${o.items.map(i => `${i.name} × ${i.quantity}`).join(', ')} · ${o.email || o.phone || ''}`}
-        value={money(o.total)}
-        actions={o.status === 'new' && <span>
-          <button className="row-action" onClick={() => act('Confirm order', () => patch(`/api/storefront/orders/${o.id}`, { status: 'confirmed' }).then(() => 'Order confirmed.'), load)}>Confirm</button>
-          <button className="row-action" onClick={() => act('Cancel order', () => patch(`/api/storefront/orders/${o.id}`, { status: 'cancelled' }).then(() => 'Order cancelled.'), load)}>Cancel</button>
-        </span>} />)}
-      {!orders.length && <p className="ops-empty">No storefront order requests yet.</p>}
-    </Section>
-    <Section title={t('Customer portal')} sub="Secure magic links: each customer sees only their own invoices, quotes, bookings and tickets.">
-      <div className="ops-form">
-        <select value={form.contactId || ''} onChange={e => set('contactId', e.target.value)}>
-          <option value="">Choose customer…</option>{(data.contacts || []).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select>
-        <button className="primary-action" onClick={() => act('Create portal link', async () => {
-          const r = await post('/api/portal/links', { contactId: form.contactId });
-          const url = window.location.origin + r.portalUrl;
-          try { await navigator.clipboard.writeText(url); return 'Portal link copied — share it with the customer.'; }
-          catch { return `Portal link: ${url}`; }
-        }, load)}>Create portal link</button>
-      </div>
-      {links.map(l => <Row key={l.id} main={l.contact_name}
-        sub={`Expires ${String(l.expires_at).slice(0, 10)}${l.revoked_at ? ' · revoked' : ''}${l.last_used_at ? ` · last used ${String(l.last_used_at).slice(0, 10)}` : ''}`}
-        actions={!l.revoked_at && <button className="row-action" onClick={() => act('Revoke link', () => post(`/api/portal/links/${l.id}/revoke`).then(() => 'Portal link revoked.'), load)}>Revoke</button>} />)}
-    </Section>
-  </div>;
-}
+/* Storefront manager lives in Storefronts.jsx (Phase K). */
 
 /* ---------------- Approvals & permissions (26) ---------------- */
 const RULE_ENTITIES = [
@@ -527,52 +479,6 @@ const publicFetch = async (path, options = {}) => {
 };
 const moneyFmt = (centsValue, code) => { try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: code || 'USD' }).format((Number(centsValue) || 0) / 100); } catch { return `${code || ''} ${((Number(centsValue) || 0) / 100).toFixed(2)}`; } };
 
-export function StorefrontPublic({ slug }) {
-  const [store, setStore] = useState(null), [products, setProducts] = useState([]),
-    [cart, setCart] = useState({}), [form, setForm] = useState({}), [msg, setMsg] = useState(''), [error, setError] = useState('');
-  useEffect(() => { publicFetch(`/api/store/${encodeURIComponent(slug)}`)
-    .then(d => { setStore(d.store); setProducts(d.products || []); }).catch(e => setError(e.message)); }, [slug]);
-  if (error) return <main className="public-shell"><h1>Store not found</h1><p>{error}</p></main>;
-  if (!store) return <main className="public-shell"><p>Loading store…</p></main>;
-  const items = Object.entries(cart).filter(([, q]) => q > 0);
-  const total = items.reduce((n, [id, q]) => n + (products.find(p => p.id === id)?.sale_price || 0) * q, 0);
-  async function order() {
-    try {
-      const r = await publicFetch(`/api/store/${encodeURIComponent(slug)}/order`, { method: 'POST', body: JSON.stringify({
-        name: form.name, email: form.email, phone: form.phone, note: form.note,
-        items: items.map(([productId, quantity]) => ({ productId, quantity })) }) });
-      setMsg(r.message); setCart({});
-    } catch (e) { setMsg(e.message); }
-  }
-  return <main className="public-shell" style={{ '--brand': store.primaryColor }}>
-    <header className="public-head">
-      {store.logoDataUrl && <img src={store.logoDataUrl} alt="" className="public-logo" />}
-      <div><h1>{store.name}</h1><p>{[store.address, store.phone, store.email].filter(Boolean).join(' · ')}</p></div>
-    </header>
-    {msg && <p className="ops-msg">{msg}</p>}
-    <div className="store-grid">
-      {products.map(p => <article key={p.id} className="store-card">
-        <b>{p.name}</b><small>{p.category || p.unit}</small>
-        <span>{moneyFmt(p.sale_price, store.currencyCode)}</span>
-        <small>{p.inStock ? 'In stock' : 'Ask for availability'}</small>
-        <label>Qty <input type="number" min="0" value={cart[p.id] || 0}
-          onChange={e => setCart({ ...cart, [p.id]: Math.max(0, Number(e.target.value) || 0) })} /></label>
-      </article>)}
-    </div>
-    <section className="panel ops-panel">
-      <h2>Request this order</h2>
-      <p>No payment now — the team confirms availability and payment details with you. Total: <b>{moneyFmt(total, store.currencyCode)}</b></p>
-      <div className="ops-form">
-        <input placeholder="Your name" value={form.name || ''} onChange={e => setForm({ ...form, name: e.target.value })} />
-        <input placeholder="Email" value={form.email || ''} onChange={e => setForm({ ...form, email: e.target.value })} />
-        <input placeholder="Phone / WhatsApp" value={form.phone || ''} onChange={e => setForm({ ...form, phone: e.target.value })} />
-        <input placeholder="Note (optional)" value={form.note || ''} onChange={e => setForm({ ...form, note: e.target.value })} />
-        <button className="primary-action" disabled={!items.length || !form.name} onClick={order}>Send order request</button>
-      </div>
-    </section>
-  </main>;
-}
-
 export function PortalPublic({ token }) {
   const [data, setData] = useState(null), [error, setError] = useState(''), [msg, setMsg] = useState(''), [form, setForm] = useState({});
   const load = useCallback(() => publicFetch(`/api/portal/${encodeURIComponent(token)}`)
@@ -664,9 +570,9 @@ export function SignPublic({ token }) {
   </main>;
 }
 
-// Phase J: single lazy entry for public pages (storefront/portal/e-sign).
-export function PublicPages({ store, portal, sign }) {
-  if (store) return <StorefrontPublic slug={store} />;
+// Phase J: single lazy entry for public pages (portal/e-sign).
+// Public storefronts live in Storefronts.jsx (Phase K).
+export function PublicPages({ portal, sign }) {
   if (portal) return <PortalPublic token={portal} />;
   if (sign) return <SignPublic token={sign} />;
   return null;
