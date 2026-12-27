@@ -10,7 +10,35 @@ const CURRENCIES = [
 ];
 const DATE_FORMATS = ['DD MMM YYYY', 'DD/MM/YYYY', 'MM/DD/YYYY', 'YYYY-MM-DD'];
 
-export default function CompanySettings({ settings, user, t, money, date, onSave }) {
+
+function ModuleToggles({ req, canEdit, onModules }) {
+  const [modules, setModules] = useState([]);
+  const [msg, setMsg] = useState('');
+  useEffect(() => { if (req) req('/api/modules').then(d => setModules(d.modules || [])).catch(() => {}); }, [req]);
+  async function flip(m) {
+    if (!canEdit) return;
+    const next = modules.map(x => x.key === m.key ? { ...x, enabled: !x.enabled } : x);
+    setModules(next);
+    try {
+      const d = await req('/api/modules', { method: 'PUT', body: JSON.stringify({ modules: next.map(x => ({ key: x.key, enabled: x.enabled })) }) });
+      setModules(d.modules || next); onModules?.(d.modules || next);
+      setMsg(`${m.label} ${m.enabled ? 'turned off — hidden from navigation and blocked in the API.' : 'turned on.'}`);
+    } catch (e) { setMsg(e.message); setModules(modules); }
+  }
+  if (!modules.length) return null;
+  return <section className="panel ops-panel" style={{ marginTop: 18 }}>
+    <div className="panel-heading"><div><h2>Modules</h2>
+    <p>Turn on only what your company uses. Disabled modules disappear from navigation and their API is blocked. Settings always stays available.</p></div></div>
+    {msg && <p className="ops-msg">{msg}</p>}
+    <div className="ops-form">
+      {modules.map(m => <label key={m.key} style={{ display: 'flex', gap: 8, alignItems: 'center', minWidth: 220 }}>
+        <input type="checkbox" checked={m.enabled} disabled={!canEdit} onChange={() => flip(m)} /> {m.label}
+      </label>)}
+    </div>
+  </section>;
+}
+
+export default function CompanySettings({ settings, user, t, money, date, onSave, req, onModules }) {
   const canEdit = ['owner', 'admin'].includes(user.role);
   const [form, setForm] = useState(settings);
   const [busy, setBusy] = useState(false);
@@ -192,6 +220,7 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
         )}
       </form>
 
+      <ModuleToggles req={req} canEdit={canEdit} onModules={onModules} />
       <aside className="settings-preview">
         <div className="section-overline">{t('Live preview')}</div>
         <DocumentSheet kind="invoice" doc={previewDoc} settings={form} t={t} money={money} date={date} />

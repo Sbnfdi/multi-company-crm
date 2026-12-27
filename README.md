@@ -51,13 +51,31 @@ limiting, security headers, and password-reset + email-verification token
 flows. Email/WhatsApp *delivery* is queued as `pending_provider` until a
 provider is connected; the records, endpoints and UI are complete.
 
+## Phase B: Stage 3 modules 3/5/8/9/20/21 (complete)
+
+Recurring contracts with idempotent billing runs (catch-up periods bill once,
+invoices carry tax, renewal reminders queue + notify), rentals & bookings
+(resources, overlap prevention, deposits refund/forfeit, check-out/return,
+booking-to-invoice), email/SMS/WhatsApp campaigns (audience by stage/tag,
+merge fields, per-channel contact opt-outs respected, per-recipient queue
+with dedupe, scheduled campaigns processed by the automation run),
+follow-up automation rules (quote unanswered, invoice overdue, sale
+completed, lead idle — idempotent actions creating follow-ups,
+notifications and queued messages), projects/tasks/timesheets (assignees,
+status board, time entries, hours + labour-cost summary), and helpdesk
+(tickets with priority SLA deadlines, public/internal replies, overdue-SLA
+notifications, inbox-thread linking). Per-company module activation in
+Settings: disabled modules hide from navigation and their API returns 403;
+Settings itself always stays available. All sending remains
+`pending_provider` in the delivery queue until a provider is connected.
+
 ## Rollout still to build
 
-The proposal covers 26 modules. Stage 1 and Stage 2 are complete. Stage 3
-remains: contracts, rentals, campaigns/automation, projects, helpdesk,
-HR/payroll, documents/e-signatures, storefront/customer portal and
-configurable approval rules. WhatsApp and email delivery need provider
-credentials and verified domain setup. See [the rollout map](docs/ROADMAP.md).
+The proposal covers 26 modules. Stage 1, Stage 2 and Stage 3 modules
+3/5/8/9/20/21 are complete. Remaining: HR/attendance, payroll/hiring,
+documents/e-signatures/wiki, storefront/customer portal and configurable
+approval rules. WhatsApp and email delivery need provider credentials and
+verified domain setup. See [the rollout map](docs/ROADMAP.md).
 
 Run the API smoke suite with `npm run test:smoke` (isolated temp SQLite,
 throwaway accounts). Before treating the ledger as production accounting, add

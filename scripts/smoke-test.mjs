@@ -373,6 +373,114 @@ try {
   check('login with reset password', relogin.status === 200, relogin.status);
   const reuseReset = await req('/api/auth/password-reset/confirm', { method: 'POST', body: { token: resetReq.data.token, password: 'smoke-password-3' } });
   check('reset token cannot be reused', reuseReset.status === 400, reuseReset.status);
+
+  // --- Phase B: Stage 3 modules 3/5/8/9/20/21 + module toggles ---
+  const modulesList = await req('/api/modules', { token: A });
+  check('module list defaults all enabled', modulesList.status === 200 && modulesList.data.modules.length >= 18 && modulesList.data.modules.every(m => m.enabled), JSON.stringify(modulesList.data).slice(0, 200));
+
+  const contract = await req('/api/contracts', { method: 'POST', token: A, body: { contactId, title: 'Monthly retainer', cycle: 'monthly', amount: 200, taxRateBps: 1000, startDate: '2026-01-01', nextBillingDate: '2026-01-01', renewalDate: '2026-12-20' } });
+  check('contract created', contract.status === 201 && contract.data.contract.number.startsWith('CON-'), JSON.stringify(contract));
+  const contractId = contract.data.contract.id;
+  const bill1 = await req('/api/contracts/run-billing', { method: 'POST', token: A, body: { asOf: '2026-02-15' } });
+  check('contract billing catches up 2 periods', bill1.status === 200 && bill1.data.billed.length === 2, JSON.stringify(bill1.data));
+  const bill2 = await req('/api/contracts/run-billing', { method: 'POST', token: A, body: { asOf: '2026-02-15' } });
+  check('contract billing idempotent (no double-bill)', bill2.status === 200 && bill2.data.billed.length === 0, JSON.stringify(bill2.data));
+  const contractInvoice = await req(`/api/invoices/${bill1.data.billed[0].invoiceId}`, { token: A });
+  check('contract invoice has tax', contractInvoice.data.invoice.total === 22000 && contractInvoice.data.invoice.tax === 2000, JSON.stringify(contractInvoice.data.invoice).slice(0, 200));
+  const renewals = await req('/api/contracts/renewals', { token: B });
+  check('contracts tenant-isolated', renewals.data.renewals.length === 0, JSON.stringify(renewals.data));
+  const pause = await req(`/api/contracts/${contractId}/pause`, { method: 'POST', token: A, body: {} });
+  const billPaused = await req('/api/contracts/run-billing', { method: 'POST', token: A, body: { asOf: '2026-06-01' } });
+  check('paused contract does not bill', pause.data.contract.status === 'paused' && billPaused.data.billed.length === 0, JSON.stringify(billPaused.data));
+  await req(`/api/contracts/${contractId}/resume`, { method: 'POST', token: A, body: {} });
+  const renewed = await req(`/api/contracts/${contractId}/renew`, { method: 'POST', token: A, body: {} });
+  check('contract renewed a year out', renewed.data.contract.renewal_date === '2027-12-20', JSON.stringify(renewed.data.contract));
+
+  const resource = await req('/api/rentals/resources', { method: 'POST', token: A, body: { name: 'Projector', kind: 'equipment', ratePerDay: 50, depositAmount: 100 } });
+  check('rentable resource created', resource.status === 201, JSON.stringify(resource));
+  const resourceId = resource.data.resource.id;
+  const booking = await req('/api/rentals/bookings', { method: 'POST', token: A, body: { resourceId, contactId, startAt: '2027-01-10T09:00:00Z', endAt: '2027-01-12T09:00:00Z' } });
+  check('booking created with deposit + total', booking.status === 201 && booking.data.booking.total === 10000 && booking.data.booking.deposit_status === 'held', JSON.stringify(booking));
+  const bookingId = booking.data.booking.id;
+  const overlap = await req('/api/rentals/bookings', { method: 'POST', token: A, body: { resourceId, contactId, startAt: '2027-01-11T09:00:00Z', endAt: '2027-01-13T09:00:00Z' } });
+  check('overlapping booking rejected 409', overlap.status === 409, overlap.status);
+  const checkout = await req(`/api/rentals/bookings/${bookingId}/check-out`, { method: 'POST', token: A, body: {} });
+  const returned = await req(`/api/rentals/bookings/${bookingId}/return`, { method: 'POST', token: A, body: {} });
+  check('booking check-out and return', checkout.data.booking.status === 'checked_out' && returned.data.booking.status === 'returned', JSON.stringify(returned.data.booking));
+  const deposit = await req(`/api/rentals/bookings/${bookingId}/deposit`, { method: 'POST', token: A, body: { action: 'refund', amount: 60 } });
+  check('partial deposit refund', deposit.data.booking.deposit_status === 'partial' && deposit.data.booking.deposit_settled === 6000, JSON.stringify(deposit.data.booking));
+  const bookingInvoice = await req(`/api/rentals/bookings/${bookingId}/invoice`, { method: 'POST', token: A, body: {} });
+  check('booking converted to invoice', bookingInvoice.status === 201 && bookingInvoice.data.invoice.total >= 10000, JSON.stringify(bookingInvoice.data).slice(0, 200));
+  const bookingInvoice2 = await req(`/api/rentals/bookings/${bookingId}/invoice`, { method: 'POST', token: A, body: {} });
+  check('booking cannot be invoiced twice', bookingInvoice2.status === 409, bookingInvoice2.status);
+  const bookingsB = await req('/api/rentals/bookings', { token: B });
+  check('bookings tenant-isolated', bookingsB.data.bookings.length === 0, JSON.stringify(bookingsB.data));
+
+  const vip = await req('/api/contacts', { method: 'POST', token: A, body: { name: 'VIP Customer', email: 'vip@example.test', phone: '+10000000001', stage: 'customer', tags: 'vip, launch' } });
+  const opted = await req('/api/contacts', { method: 'POST', token: A, body: { name: 'Opted Out', email: 'out@example.test', stage: 'customer', tags: 'vip' } });
+  await req(`/api/contacts/${opted.data.contact.id}/opt-out`, { method: 'PATCH', token: A, body: { channel: 'email', optedOut: true } });
+  const campaign = await req('/api/campaigns', { method: 'POST', token: A, body: { name: 'Launch offer', channel: 'email', subject: 'Hello {{name}}', body: 'Dear {{name}}, our launch offer is live.', audienceTag: 'vip' } });
+  check('campaign created', campaign.status === 201, JSON.stringify(campaign));
+  const campaignId = campaign.data.campaign.id;
+  const send1 = await req(`/api/campaigns/${campaignId}/send`, { method: 'POST', token: A, body: {} });
+  check('campaign queues opted-in only', send1.status === 200 && send1.data.queued === 1 && send1.data.optedOut === 1, JSON.stringify(send1.data));
+  const send2 = await req(`/api/campaigns/${campaignId}/send`, { method: 'POST', token: A, body: {} });
+  check('campaign resend does not duplicate queue', send2.data.queued === 0, JSON.stringify(send2.data));
+  const campaignList = await req('/api/campaigns', { token: A });
+  check('campaign stats from queue', campaignList.data.campaigns[0].stats.pending_provider === 1, JSON.stringify(campaignList.data.campaigns[0].stats));
+
+  const rule = await req('/api/automation/rules', { method: 'POST', token: A, body: { name: 'Idle leads', trigger: 'lead_idle', days: 0, channel: 'email', template: 'Hello {{name}}, still interested?' } });
+  check('automation rule created', rule.status === 201, JSON.stringify(rule));
+  const auto1 = await req('/api/automation/run', { method: 'POST', token: A, body: {} });
+  check('automation creates follow-up actions', auto1.status === 200 && auto1.data.created >= 1, JSON.stringify(auto1.data));
+  const auto2 = await req('/api/automation/run', { method: 'POST', token: A, body: {} });
+  check('automation idempotent', auto2.data.created === 0, JSON.stringify(auto2.data));
+  const ruleOff = await req(`/api/automation/rules/${rule.data.rule.id}`, { method: 'PATCH', token: A, body: { enabled: false } });
+  check('automation rule disabled', ruleOff.data.enabled === false, JSON.stringify(ruleOff.data));
+
+  const project = await req('/api/projects', { method: 'POST', token: A, body: { name: 'Website rebuild', contactId, budget: 5000, hourlyRate: 50 } });
+  check('project created', project.status === 201, JSON.stringify(project));
+  const projectId = project.data.project.id;
+  const members = await req('/api/members', { token: A });
+  const task = await req(`/api/projects/${projectId}/tasks`, { method: 'POST', token: A, body: { title: 'Design homepage', assigneeId: members.data.members[0].id, dueOn: '2027-01-20' } });
+  check('project task created', task.status === 201, JSON.stringify(task));
+  const taskId = task.data.task.id;
+  await req(`/api/projects/tasks/${taskId}`, { method: 'PATCH', token: A, body: { status: 'in_progress' } });
+  const time = await req(`/api/projects/tasks/${taskId}/time`, { method: 'POST', token: A, body: { minutes: 120, note: 'Wireframes' } });
+  check('time entry logged', time.status === 201, JSON.stringify(time));
+  const projectList = await req('/api/projects', { token: A });
+  const proj = projectList.data.projects.find(x => x.id === projectId);
+  check('project hours + labour cost summary', proj && proj.hours === 2 && proj.labour_cost === 10000 && proj.task_counts.in_progress === 1, JSON.stringify(proj));
+  const projectsB = await req('/api/projects', { token: B });
+  check('projects tenant-isolated', projectsB.data.projects.length === 0, JSON.stringify(projectsB.data));
+
+  const ticket = await req('/api/helpdesk/tickets', { method: 'POST', token: A, body: { contactId, subject: 'Login problem', description: 'Cannot sign in', priority: 'urgent', category: 'account' } });
+  check('helpdesk ticket with SLA', ticket.status === 201 && ticket.data.ticket.number.startsWith('TKT-') && !!ticket.data.ticket.sla_due_at, JSON.stringify(ticket));
+  const ticketId = ticket.data.ticket.id;
+  const reply = await req(`/api/helpdesk/tickets/${ticketId}/replies`, { method: 'POST', token: A, body: { body: 'We are looking into it.', visibility: 'public' } });
+  const internal = await req(`/api/helpdesk/tickets/${ticketId}/replies`, { method: 'POST', token: A, body: { body: 'Check auth logs.', visibility: 'internal' } });
+  check('ticket public + internal replies', reply.status === 201 && internal.status === 201, JSON.stringify(reply));
+  const ticketDetail = await req(`/api/helpdesk/tickets/${ticketId}`, { token: A });
+  check('ticket detail has replies', ticketDetail.data.ticket.replies.length === 2, JSON.stringify(ticketDetail.data.ticket.replies.length));
+  const resolved = await req(`/api/helpdesk/tickets/${ticketId}`, { method: 'PATCH', token: A, body: { status: 'resolved' } });
+  check('ticket resolved', resolved.data.ticket.status === 'resolved' && !!resolved.data.ticket.resolved_at, JSON.stringify(resolved.data.ticket));
+  const ticketB = await req(`/api/helpdesk/tickets/${ticketId}`, { token: B });
+  check('ticket tenant-isolated', ticketB.status === 404, ticketB.status);
+
+  const disable = await req('/api/modules', { method: 'PUT', token: A, body: { modules: [{ key: 'helpdesk', enabled: false }, { key: 'inventory', enabled: false }] } });
+  check('module toggles saved', disable.status === 200 && disable.data.modules.find(m => m.key === 'helpdesk').enabled === false, JSON.stringify(disable.data).slice(0, 200));
+  const blockedNew = await req('/api/helpdesk/tickets', { token: A });
+  check('disabled new module API-blocked 403', blockedNew.status === 403, blockedNew.status);
+  const blockedOld = await req('/api/inventory/products', { token: A });
+  check('disabled existing module API-blocked 403', blockedOld.status === 403, blockedOld.status);
+  const settingsStill = await req('/api/company-settings', { token: A });
+  check('settings stays available when modules off', settingsStill.status === 200, settingsStill.status);
+  const enable = await req('/api/modules', { method: 'PUT', token: A, body: { modules: [{ key: 'helpdesk', enabled: true }, { key: 'inventory', enabled: true }] } });
+  const unblocked = await req('/api/helpdesk/tickets', { token: A });
+  check('re-enabled module works again', enable.status === 200 && unblocked.status === 200, unblocked.status);
+  const modulesB = await req('/api/modules', { token: B });
+  check('module toggles tenant-isolated', modulesB.data.modules.every(m => m.enabled), JSON.stringify(modulesB.data).slice(0, 150));
+
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }
   check('auth rate limiting returns 429', rateLimited, 'no 429 within 40 attempts');
