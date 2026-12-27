@@ -6,10 +6,10 @@ The pasted proposal is the product brief. Module status here describes the repos
 
 | # | Proposal module | State in this build |
 |---:|---|---|
-| 1 | Customer & lead management | Initial contact records, company separation, search and stage tracking are implemented. Lead board visual and follow-up timeline remain. |
-| 2 | Sales & quotations | Quote creation and status changes are implemented. Branded PDF, discount rules, quote-to-order conversion and email/WhatsApp sending remain. |
+| 1 | Customer & lead management | Initial contact records, company separation, search and stage tracking are implemented. A visual lead board and scheduled follow-up workflow remain. |
+| 2 | Sales & quotations | Quote creation, status changes and accepted-quote invoice conversion are implemented. Branded PDF, tax/discount policy controls and email/WhatsApp delivery remain. |
 | 3 | Recurring contracts & renewals | Stage 3 |
-| 4 | Point of sale | A counter sale can create a paid receipt. Product catalog, split tender, printer support and stock deduction remain. |
+| 4 | Point of sale | Product-linked counter sale, paid invoice and stock deduction are implemented. Split tender, refunds, receipt printing and cash drawer reconciliation remain. |
 | 5 | Rentals & bookings | Stage 3 |
 | 6 | WhatsApp Business hub | Inbox data foundation only. Official WhatsApp connection, templates, verified webhook and sending are not implemented. |
 | 7 | Live chat & shared team inbox | Internal conversation records are implemented. Website live chat and connected external channels remain. |
@@ -19,10 +19,10 @@ The pasted proposal is the product brief. Module status here describes the repos
 | 11 | Full double-entry accounting | Core chart, balanced manual journals, invoice/bill/expense postings and immutable journal history are implemented. Period close, reversals, tax accounts, subledger reconciliation and complete inventory cost posting remain. |
 | 12 | Supplier bills & accounts payable | Supplier directory, bills, partial/full bill payments and AP journal entries are implemented. Credit notes, bill matching and aging controls remain. |
 | 13 | Employee expenses & reimbursements | Expense claims, approval/rejection and paid-state journal entries are implemented. Receipt attachments, policy rules and multi-step approvals remain. |
-| 14 | Financial reports, budgets & cash flow | Trial balance, posted revenue/expense totals, cash movement by month, inventory-at-cost estimate and monthly expense budgets are implemented. Forecasts, full P&L/balance sheet and budget variance views remain. |
+| 14 | Financial reports, budgets & cash flow | Trial balance, posted revenue/expense totals, year-to-date P&L and balance-sheet summaries, cash movement by month, inventory-at-cost estimate and monthly expense budgets are implemented. Forecasts, formal close, statement exports and budget variance controls remain. |
 | 15 | Inventory & multi-warehouse tracking | Company products, branch-aware warehouse balances, transfers, opening quantities, append-only adjustments, reorder indicators and product-linked POS deduction are implemented. Cost layers, reservations, returns and complete GL integration remain. |
 | 16 | Barcode & quick scan operations | Barcode/SKU lookup and keyboard scanner entry are implemented. Camera scanning, label generation and scan-based receiving remain. |
-| 17 | Purchasing & supplier orders | Suppliers, purchase orders, order status and stock receipt into warehouses are implemented. Partial receipts, purchase approvals and PO-to-bill matching remain. |
+| 17 | Purchasing & supplier orders | Suppliers, purchase orders, order status, partial/full receipts and stock receipt into warehouses are implemented. Purchase approvals and PO-to-bill matching remain. |
 | 18 | Manufacturing & assembly tracking | One-version bills of materials, work orders and component/output stock movements are implemented. Routings, capacity planning, production costing and work-in-progress reconciliation remain. |
 | 19 | Quality checks & equipment maintenance | Inspection results, equipment records and scheduled maintenance tasks are implemented. Sampling plans, corrective actions, service history and preventive schedules remain. |
 | 20 | Projects, tasks & timesheets | Stage 3 |
@@ -39,6 +39,6 @@ Companies are separate tenants. A signed session carries the selected company an
 
 ## Sequence
 
-1. Finish Stage 1: lead board and activity follow-ups, quote-to-order flow, invoice presentation, staff invitation UX, and official WhatsApp integration after provider configuration is available.
-2. Stage 2 is implemented as a usable first operational slice across inventory, purchasing, AP, expenses, ledger, reports, manufacturing and maintenance. Remaining controls include period close, comprehensive inventory costing and reconciliations, supplier matching, approvals and production accounting. Treat stock and money movements as append-only, auditable operations.
+1. Finish Stage 1: visual lead board and scheduled follow-ups, quote tax/discount and printable invoice presentation, staff invitation delivery, and official WhatsApp integration after provider configuration is available.
+2. Stage 2 has operational slices across inventory, purchasing, AP, expenses, ledger, reports, manufacturing and maintenance. Remaining controls include period close, comprehensive inventory costing and reconciliations, supplier matching, approvals, split tender/refunds, and production accounting. Treat stock and money movements as append-only, auditable operations.
 3. Build Stage 3 modules on the same customer, company, branch, user and audit foundations.
