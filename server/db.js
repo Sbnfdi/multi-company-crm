@@ -172,6 +172,26 @@ export async function initializeDatabase() {
   try { await db.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_integration_wa_phone_id ON integration_settings(whatsapp_phone_number_id) WHERE whatsapp_phone_number_id!=''`); }
   catch { console.error('integration_settings: duplicate whatsapp_phone_number_id rows exist; unique index skipped'); }
 
+  // Phase G: ZATCA VAT. Enabled by default at 15% on every invoice
+  // (Abdullah's direction); a company that is not Saudi/VAT-registered can
+  // turn it off in Settings. Invoice snapshot columns freeze the seller /
+  // buyer VAT details and QR payload as issued, so later settings changes
+  // never rewrite a historical invoice. Idempotent ADD COLUMN-if-missing.
+  const phaseGColumns=[['company_settings','zatca_enabled','INTEGER NOT NULL DEFAULT 1'],
+    ['company_settings','vat_number',"TEXT NOT NULL DEFAULT ''"],
+    ['company_settings','seller_legal_name',"TEXT NOT NULL DEFAULT ''"],
+    ['company_settings','zatca_rate_bps','INTEGER NOT NULL DEFAULT 1500'],
+    ['company_settings','prices_include_vat','INTEGER NOT NULL DEFAULT 0'],
+    ['contacts','vat_number',"TEXT NOT NULL DEFAULT ''"],
+    ['invoices','seller_name',"TEXT NOT NULL DEFAULT ''"],
+    ['invoices','seller_vat_number',"TEXT NOT NULL DEFAULT ''"],
+    ['invoices','buyer_vat_number',"TEXT NOT NULL DEFAULT ''"],
+    ['invoices','prices_include_vat','INTEGER NOT NULL DEFAULT 0'],
+    ['invoices','zatca_qr','TEXT']];
+  for (const [table,name,type] of phaseGColumns){const info=new Set((await db.execute(`PRAGMA table_info(${table})`)).rows.map(r=>r.name));if(!info.has(name))await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);}
+  // Ledger account 2100 now carries ZATCA VAT payable.
+  try { await db.execute(`UPDATE accounts SET name='Tax payable (ZATCA VAT)' WHERE code='2100' AND name='Tax payable'`); } catch {}
+
   // Phase F: staff login accounts. Username is globally unique
   // (case-insensitive); email stays NOT NULL in the schema, so username-only
   // staff get an internal non-deliverable placeholder address

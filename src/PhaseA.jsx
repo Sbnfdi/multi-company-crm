@@ -70,7 +70,7 @@ export function Operations({ req, data, money, token, user, refresh }) {
   const load = useCallback(async () => {
     const paths = { notifications: '/api/notifications', members: '/api/members', creditNotes: '/api/credit-notes',
       reminders: '/api/invoices/reminders/list', reservations: '/api/inventory/reservations', lowStock: '/api/inventory/low-stock',
-      drawer: '/api/pos/drawer/current', audit: '/api/audit-log', qualityActions: '/api/quality/actions',
+      drawer: '/api/pos/drawer/current', audit: '/api/audit-log', vatSummary: '/api/reports/vat-summary', qualityActions: '/api/quality/actions',
       maintenanceHistory: '/api/maintenance/history', queue: '/api/delivery-queue', costLayers: '/api/inventory/cost-layers' };
     const out = {};
     await Promise.all(Object.entries(paths).map(async ([k, p]) => { try { out[k] = await req(p); } catch { out[k] = {}; } }));
@@ -82,6 +82,7 @@ export function Operations({ req, data, money, token, user, refresh }) {
   const invoices = data.invoices || [], products = data.products || [], pos = data.purchaseOrders || [], expenses = data.expenses || [];
   const month = new Date().toISOString().slice(0, 7);
   const [checklist, setChecklist] = useState(null);
+  const [receipt, setReceipt] = useState(null);
   return <div className="ops-grid">
     {msg && <p className="ops-msg">{msg}</p>}
     <Section title="Notifications" sub="Assignments, follow-ups due and approval requests for you.">
@@ -126,8 +127,32 @@ export function Operations({ req, data, money, token, user, refresh }) {
           {invoices.map(i => <option key={i.id} value={i.id}>{i.number} · paid {money(i.paid)}</option>)}</select>
         <input type="number" min="0" step="0.01" placeholder="Refund amount" value={form.refundAmount || ''} onChange={e => set('refundAmount', e.target.value)} />
         <button className="primary-action" onClick={() => act('Refund', () => post('/api/pos/refunds', { invoiceId: form.refundInvoice, amount: Number(form.refundAmount), method: 'cash' }))}>Refund cash</button>
-        <button className="row-action" onClick={() => act('Receipt', async () => { const r = await req(`/api/pos/sales/${form.refundInvoice}/receipt`); setMsg(`Receipt ${r.receipt.invoice.number}: ${r.receipt.lines.length} lines, tenders ${r.receipt.payments.map(p => `${p.method} ${money(p.amount)}`).join(' + ') || 'none'}`); window.print(); })}><Printer size={13} /> Receipt</button>
+        <button className="row-action" onClick={() => act('Receipt', async () => { const r = await req(`/api/pos/sales/${form.refundInvoice}/receipt`); setReceipt(r.receipt); setMsg(`Receipt ${r.receipt.invoice.number}: total ${money(r.receipt.invoice.total)} incl. VAT ${money(r.receipt.invoice.tax)}`); })}><Printer size={13} /> Receipt</button>
       </div>
+      {receipt && <div className="print-area" style={{ marginTop: 12 }}>
+        <b>{receipt.settings.sellerLegalName || receipt.settings.displayName}</b>
+        {receipt.invoice.seller_vat_number && <div><small>VAT No. / الرقم الضريبي: {receipt.invoice.seller_vat_number}</small></div>}
+        <div><small>{receipt.invoice.number} · {String(receipt.invoice.created_at || '').replace('T', ' ').slice(0, 19)}</small></div>
+        {receipt.lines.map((l, i) => <Row key={i} main={`${l.description} × ${Number(l.quantity)}`}
+          sub={`net ${money(l.line_total)} · VAT ${money(l.tax_amount || 0)}`} value={money(Number(l.line_total) + Number(l.tax_amount || 0))} />)}
+        <Row main="Subtotal (net)" value={money(receipt.invoice.subtotal)} />
+        <Row main={`VAT (${(Number(receipt.invoice.tax_rate_bps || 0) / 100).toFixed(2).replace(/\.00$/, '')}%) / ضريبة القيمة المضافة`} value={money(receipt.invoice.tax)} />
+        <Row main="Total" value={money(receipt.invoice.total)} />
+        {receipt.invoice.zatca_qr_image && <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+          <img src={receipt.invoice.zatca_qr_image} alt="ZATCA QR code" width="110" height="110" />
+          <small>ZATCA QR code / رمز الاستجابة السريعة — scan to verify. VAT payable to ZATCA: {money(receipt.invoice.tax)} (filed via ZATCA portal).</small>
+        </div>}
+        <button className="row-action" onClick={() => window.print()}><Printer size={13} /> Print receipt</button>
+      </div>}
+    </Section>
+    <Section title="ZATCA VAT summary" sub="Output VAT collected on invoices less credit-note VAT = amount payable to ZATCA. File and pay through the ZATCA portal; nothing is sent automatically.">
+      {state.vatSummary?.vatSummary ? <>
+        <Row main="Net sales (excl. VAT)" value={money(state.vatSummary.vatSummary.netSales)} />
+        <Row main={`Output VAT collected (${state.vatSummary.vatSummary.invoiceCount} invoices)`} value={money(state.vatSummary.vatSummary.outputVat)} />
+        <Row main={`Less credit-note VAT (${state.vatSummary.vatSummary.creditNoteCount})`} value={`−${money(state.vatSummary.vatSummary.creditVat)}`} />
+        <Row main="VAT payable to ZATCA" sub={state.vatSummary.vatSummary.vatNumber ? `VAT No. ${state.vatSummary.vatSummary.vatNumber}` : 'Add your VAT registration number in Settings'} value={money(state.vatSummary.vatSummary.vatPayable)} />
+        {(state.vatSummary.vatSummary.byBranch || []).map(b => <Row key={b.branchId || 'main'} main={b.branchName} sub={`${b.invoiceCount} invoices`} value={money(b.outputVat)} />)}
+      </> : <p className="bell-empty">VAT summary unavailable for your role.</p>}
     </Section>
     <Section title="Stock reservations, returns & low stock" sub="Reserve stock for a quote/order, restock customer returns, watch reorder points.">
       <div className="ops-form">

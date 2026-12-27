@@ -79,12 +79,20 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
     } finally { setBusy(false); }
   }
 
+  const previewRateBps = form.zatcaEnabled !== false ? Number(form.zatcaRateBps ?? 1500) : Number(form.taxRateBps || 0);
+  const previewNet = form.zatcaEnabled !== false && form.pricesIncludeVat
+    ? Math.round(25000 * 10000 / (10000 + previewRateBps)) : 25000;
+  const previewTax = form.zatcaEnabled !== false && form.pricesIncludeVat
+    ? 25000 - previewNet : Math.round(previewNet * previewRateBps / 10000);
   const previewDoc = {
     number: 'INV-00001', status: 'unpaid', currency: form.currencyCode,
     contact_name: 'Sample Customer', created_at: new Date().toISOString(),
     due_date: new Date(Date.now() + 14 * 864e5).toISOString().slice(0, 10),
-    subtotal: 25000, discount: 0, tax: Math.round(25000 * Number(form.taxRateBps || 0) / 10000), tax_rate_bps: Number(form.taxRateBps || 0), total: 25000 + Math.round(25000 * Number(form.taxRateBps || 0) / 10000), paid: 0,
-    lines: [{ description: 'Sample service', quantity: 1, unit_price: 25000, line_total: 25000 }],
+    subtotal: previewNet, discount: 0, tax: previewTax, tax_rate_bps: previewRateBps,
+    total: previewNet + previewTax, paid: 0,
+    seller_name: form.sellerLegalName || form.displayName, seller_vat_number: form.vatNumber || '',
+    prices_include_vat: form.pricesIncludeVat ? 1 : 0,
+    lines: [{ description: 'Sample service', quantity: 1, unit_price: 25000, line_total: previewNet, tax_rate_bps: previewRateBps, tax_amount: previewTax }],
   };
 
   return (
@@ -201,6 +209,40 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
                 onChange={e => set('poApprovalThresholdCents', Math.round(Number(e.target.value || 0) * 100))} placeholder="0 = no approval needed" />
             </label>
           </div>
+          <div className="settings-subhead">Tax / ZATCA VAT (Saudi Arabia)</div>
+          <label className="work-field" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <input type="checkbox" checked={form.zatcaEnabled !== false}
+              onChange={e => set('zatcaEnabled', e.target.checked)} />
+            <span>ZATCA VAT on every invoice (15% default) with ZATCA QR code</span>
+          </label>
+          {form.zatcaEnabled !== false && <>
+            <div className="form-two">
+              <label className="work-field"><span>VAT registration number (15 digits) *</span>
+                <input value={form.vatNumber || ''} inputMode="numeric" maxLength={15}
+                  onChange={e => set('vatNumber', e.target.value.replace(/[^0-9]/g, ''))}
+                  placeholder="300000000000003" />
+              </label>
+              <label className="work-field"><span>Seller legal name (on invoice &amp; QR)</span>
+                <input value={form.sellerLegalName || ''} onChange={e => set('sellerLegalName', e.target.value)}
+                  placeholder={form.displayName || 'Registered company name'} />
+              </label>
+            </div>
+            {(!form.vatNumber || form.vatNumber.length !== 15) && (
+              <div className="form-error">Add your 15-digit VAT registration number — ZATCA requires it on every tax invoice and inside the QR code. Invoices will still be created, but the QR will be incomplete until it is added.</div>
+            )}
+            <div className="form-two">
+              <label className="work-field"><span>VAT rate %</span>
+                <input type="number" min="0" max="100" step="0.01" value={Number(form.zatcaRateBps ?? 1500) / 100}
+                  onChange={e => set('zatcaRateBps', Math.round(Number(e.target.value || 0) * 100))} placeholder="15" />
+              </label>
+              <label className="work-field" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <input type="checkbox" checked={!!form.pricesIncludeVat}
+                  onChange={e => set('pricesIncludeVat', e.target.checked)} />
+                <span>Prices already include VAT (extract VAT from totals)</span>
+              </label>
+            </div>
+            <p className="ops-msg">Every new invoice (manual, POS, contract, rental, quote conversion) automatically adds VAT and prints the ZATCA QR code. VAT collected is tracked as payable in the ledger (account 2100) and in the VAT summary — it is not sent to ZATCA automatically; your company files and pays it through the ZATCA portal. This is ZATCA Phase 1 (QR generation); Phase 2 Fatoora clearance/reporting is not included. Turn this off only if the company is not Saudi VAT-registered.</p>
+          </>}
           <label className="work-field"><span>Expense policy limits (JSON, category: amount in cents)</span>
             <textarea rows="2" value={typeof form.expensePolicy === 'string' ? form.expensePolicy : JSON.stringify(form.expensePolicy || {})}
               onChange={e => { try { set('expensePolicy', JSON.parse(e.target.value || '{}')); } catch { set('expensePolicy', e.target.value); } }}
@@ -244,9 +286,11 @@ export function DocumentSheet({ kind, doc, settings, t, money, date }) {
             ? <img className="doc-logo" src={settings.logoDataUrl} alt={settings.displayName} />
             : <span className="doc-logo-fallback">{(settings.displayName || '?').slice(0, 1).toUpperCase()}</span>}
           <div>
-            <b>{settings.displayName}</b>
+            <b>{doc.seller_name || settings.sellerLegalName || settings.displayName}</b>
             {settings.address && <small>{settings.address}</small>}
             <small>{[settings.phone, settings.email, settings.website].filter(Boolean).join(' · ')}</small>
+            {(doc.seller_vat_number || settings.vatNumber) && kind === 'invoice' &&
+              <small>VAT No. / الرقم الضريبي: {doc.seller_vat_number || settings.vatNumber}</small>}
           </div>
         </div>
         <div className="doc-title">
@@ -257,15 +301,18 @@ export function DocumentSheet({ kind, doc, settings, t, money, date }) {
       </header>
       <div className="doc-meta">
         <span><small>{kind === 'quote' ? t('Prepared for') : t('Billed to')}</small><b>{contact}</b>
-          {doc.contact_organization && <small>{doc.contact_organization}</small>}</span>
-        <span><small>{t('Date')}</small><b>{fmtDate(doc.created_at?.slice(0, 10))}</b></span>
+          {doc.contact_organization && <small>{doc.contact_organization}</small>}
+          {(doc.buyer_vat_number || doc.contact_vat_number) &&
+            <small>Buyer VAT No. / الرقم الضريبي للمشتري: {doc.buyer_vat_number || doc.contact_vat_number}</small>}</span>
+        <span><small>{t('Date')}</small><b>{fmtDate(doc.created_at?.slice(0, 10))}</b>
+          {doc.created_at && <small>{String(doc.created_at).replace('T', ' ').slice(11, 19)}</small>}</span>
         {kind === 'quote'
           ? doc.valid_until && <span><small>{t('Valid until')}</small><b>{fmtDate(doc.valid_until)}</b></span>
           : doc.due_date && <span><small>{t('Due date')}</small><b>{fmtDate(doc.due_date)}</b></span>}
       </div>
       <table className="doc-lines">
         <thead><tr>
-          <th>{t('Description')}</th><th>{t('Quantity')}</th><th>{t('Unit price')}</th><th>{t('Amount')}</th>
+          <th>{t('Description')}</th><th>{t('Quantity')}</th><th>{t('Unit price')}</th><th>VAT / الضريبة</th><th>{t('Amount')} (net)</th>
         </tr></thead>
         <tbody>
           {(doc.lines || []).map((line, i) => (
@@ -273,6 +320,7 @@ export function DocumentSheet({ kind, doc, settings, t, money, date }) {
               <td>{line.description}</td>
               <td>{Number(line.quantity)}</td>
               <td>{money(line.unit_price, doc.currency)}</td>
+              <td>{money(line.tax_amount || 0, doc.currency)}</td>
               <td>{money(line.line_total, doc.currency)}</td>
             </tr>
           ))}
@@ -281,16 +329,29 @@ export function DocumentSheet({ kind, doc, settings, t, money, date }) {
       <div className="doc-totals">
         <span><small>{t('Subtotal')}</small><b>{money(doc.subtotal, doc.currency)}</b></span>
         {Number(doc.discount) > 0 && <span><small>{t('Discount')}</small><b>−{money(doc.discount, doc.currency)}</b></span>}
-        {Number(doc.tax) > 0 && <span><small>{settings.taxLabel || 'Tax'} ({(Number(doc.tax_rate_bps || 0) / 100).toFixed(2)}%)</small><b>{money(doc.tax, doc.currency)}</b></span>}
+        {(Number(doc.tax) > 0 || (kind === 'invoice' && settings.zatcaEnabled !== false)) &&
+          <span><small>{settings.zatcaEnabled !== false ? `VAT (${(Number(doc.tax_rate_bps || 0) / 100).toFixed(2).replace(/\.00$/, '')}%) / ضريبة القيمة المضافة` : `${settings.taxLabel || 'Tax'} (${(Number(doc.tax_rate_bps || 0) / 100).toFixed(2)}%)`}</small><b>{money(doc.tax, doc.currency)}</b></span>}
         <span className="doc-total"><small>{t('Total')} ({doc.currency})</small><b>{money(doc.total, doc.currency)}</b></span>
         {kind === 'invoice' && Number(doc.paid) > 0 && <>
           <span><small>{t('Paid')}</small><b>{money(doc.paid, doc.currency)}</b></span>
           <span><small>{t('Balance due')}</small><b>{money(Math.max(0, Number(doc.total) - Number(doc.paid) - Number(doc.credited || 0)), doc.currency)}</b></span>
         </>}
       </div>
+      {kind === 'invoice' && settings.zatcaEnabled !== false && (
+        <div className="doc-zatca" style={{ display: 'flex', gap: 14, alignItems: 'center', marginTop: 14 }}>
+          {doc.zatca_qr_image
+            ? <img src={doc.zatca_qr_image} alt="ZATCA QR code" width="110" height="110" />
+            : <span style={{ width: 110, height: 110, border: '1px dashed #999', display: 'grid', placeItems: 'center', fontSize: 11, textAlign: 'center' }}>ZATCA QR</span>}
+          <span>
+            <b>ZATCA QR code / رمز الاستجابة السريعة</b>
+            <small style={{ display: 'block' }}>Scan to verify seller, VAT number, total and VAT amount. / امسح للتحقق من البائع والرقم الضريبي والإجمالي وقيمة الضريبة.</small>
+            <small style={{ display: 'block' }}>VAT payable to ZATCA: {money(doc.tax, doc.currency)} — filed and paid via the ZATCA portal.</small>
+            {Number(doc.prices_include_vat) === 1 && <small style={{ display: 'block' }}>Prices include VAT. / الأسعار شاملة ضريبة القيمة المضافة.</small>}
+          </span>
+        </div>
+      )}
       {(settings.taxLabel || settings.invoiceFooter) && (
         <footer className="doc-foot">
-          {settings.taxLabel && <span>{settings.taxLabel}</span>}
           {settings.invoiceFooter && <p>{settings.invoiceFooter}</p>}
         </footer>
       )}

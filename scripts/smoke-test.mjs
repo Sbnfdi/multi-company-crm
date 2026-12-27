@@ -81,6 +81,14 @@ try {
   const b = await req('/api/auth/signup', { method: 'POST', body: { email: `owner-b-${stamp}@example.test`, password: 'smoke-password-1', name: 'Owner B', companyName: 'Beta Trading' } });
   check('signup company B (owner)', b.status === 201 && b.data.token, JSON.stringify(b));
   let A = a.data.token; const B = b.data.token, companyA = a.data.user.companyId;
+  // Phase G: ZATCA VAT is ON by default for new companies; legacy smoke
+  // companies A/B turn it off so pre-Phase-G expectations stay unchanged.
+  const defaultSettingsA = await req('/api/company-settings', { token: A });
+  check('phase-g: ZATCA VAT on by default at 15% for new company',
+    defaultSettingsA.data.settings.zatcaEnabled === true && defaultSettingsA.data.settings.zatcaRateBps === 1500,
+    JSON.stringify(defaultSettingsA.data.settings).slice(0, 200));
+  await req('/api/company-settings', { method: 'PUT', token: A, body: { zatcaEnabled: false } });
+  await req('/api/company-settings', { method: 'PUT', token: B, body: { zatcaEnabled: false } });
   const login = await req('/api/auth/login', { method: 'POST', body: { email: `owner-a-${stamp}@example.test`, password: 'smoke-password-1' } });
   check('login company A', login.status === 200 && login.data.user.companyId === companyA, JSON.stringify(login));
   const badLogin = await req('/api/auth/login', { method: 'POST', body: { email: `owner-a-${stamp}@example.test`, password: 'wrong-password' } });
@@ -972,6 +980,105 @@ try {
   const emailLoginAgain = await req('/api/auth/login', { method: 'POST', body: { email: `owner-a-${stamp}@example.test`, password: 'smoke-password-2' } });
   check('phase-f: existing email login still works (legacy field + identifier)',
     emailLoginAgain.status === 200 && emailLoginAgain.data.user.companyId === companyA, emailLoginAgain.status);
+
+  // --- Phase G: ZATCA VAT 15% + QR on every invoice (fresh company C) ---
+  const decodeTlv = payload => { const buf = Buffer.from(payload || '', 'base64'); const tags = {}; let i = 0;
+    while (i + 2 <= buf.length) { const tag = buf[i], len = buf[i + 1]; tags[tag] = buf.subarray(i + 2, i + 2 + len).toString('utf8'); i += 2 + len; } return tags; };
+  const gSignup = await req('/api/auth/signup', { method: 'POST', body: { email: `owner-g-${stamp}@example.test`, password: 'smoke-password-1', name: 'Owner G', companyName: 'Riyadh Trading' } });
+  const G = gSignup.data.token;
+  check('phase-g: company C signup (ZATCA default on)', gSignup.status === 201 && !!G, JSON.stringify(gSignup).slice(0, 200));
+  const invNoVatNo = await req('/api/invoices', { method: 'POST', token: G, body: { lines: [{ description: 'Consulting', quantity: 1, unitPrice: 1000 }] } });
+  const tags1 = decodeTlv(invNoVatNo.data.invoice.zatcaQr);
+  check('phase-g: invoice 1000 -> VAT 150, total 1150 automatically',
+    invNoVatNo.status === 201 && invNoVatNo.data.invoice.tax === 15000 && invNoVatNo.data.invoice.total === 115000
+    && invNoVatNo.data.invoice.zatcaVatNumberMissing === true, JSON.stringify(invNoVatNo.data).slice(0, 250));
+  check('phase-g: QR TLV tags (seller, empty VAT no, timestamp, total, VAT)',
+    tags1[1] === 'Riyadh Trading' && tags1[2] === '' && /T.*Z$/.test(tags1[3]) && tags1[4] === '1150.00' && tags1[5] === '150.00',
+    JSON.stringify(tags1));
+  const badVatNo = await req('/api/company-settings', { method: 'PUT', token: G, body: { vatNumber: '123' } });
+  check('phase-g: invalid VAT number rejected', badVatNo.status === 400, badVatNo.status);
+  const zatcaSettings = await req('/api/company-settings', { method: 'PUT', token: G,
+    body: { vatNumber: '300000000000003', sellerLegalName: 'Riyadh Trading Co', currencyCode: 'SAR', currencySymbol: 'SAR' } });
+  check('phase-g: VAT number + seller legal name saved',
+    zatcaSettings.status === 200 && zatcaSettings.data.settings.vatNumber === '300000000000003'
+    && zatcaSettings.data.settings.sellerLegalName === 'Riyadh Trading Co', JSON.stringify(zatcaSettings.data).slice(0, 200));
+  const buyer = await req('/api/contacts', { method: 'POST', token: G, body: { name: 'Buyer Co', organization: 'Buyer Co', vatNumber: '310000000000003', stage: 'customer' } });
+  const buyerId = buyer.data.contact.id;
+  const invVat = await req('/api/invoices', { method: 'POST', token: G, body: { contactId: buyerId, lines: [{ description: 'Goods', quantity: 1, unitPrice: 1000 }] } });
+  const tags2 = decodeTlv(invVat.data.invoice.zatcaQr);
+  const invVatDetail = await req(`/api/invoices/${invVat.data.invoice.id}`, { token: G });
+  check('phase-g: QR carries seller VAT number; buyer VAT snapshot + QR image on detail',
+    tags2[1] === 'Riyadh Trading Co' && tags2[2] === '300000000000003' && tags2[4] === '1150.00' && tags2[5] === '150.00'
+    && invVatDetail.data.invoice.buyer_vat_number === '310000000000003'
+    && String(invVatDetail.data.invoice.zatca_qr_image || '').startsWith('data:image/png'),
+    JSON.stringify({ tags2, buyer: invVatDetail.data.invoice.buyer_vat_number }).slice(0, 250));
+  await req('/api/company-settings', { method: 'PUT', token: G, body: { pricesIncludeVat: true } });
+  const invInclusive = await req('/api/invoices', { method: 'POST', token: G, body: { contactId: buyerId, lines: [{ description: 'Inclusive price', quantity: 1, unitPrice: 1150 }] } });
+  check('phase-g: prices-include-VAT extracts net 1000 + VAT 150 from 1150',
+    invInclusive.data.invoice.subtotal === 100000 && invInclusive.data.invoice.tax === 15000 && invInclusive.data.invoice.total === 115000,
+    JSON.stringify(invInclusive.data.invoice).slice(0, 200));
+  await req('/api/company-settings', { method: 'PUT', token: G, body: { pricesIncludeVat: false } });
+  const invDiscount = await req('/api/invoices', { method: 'POST', token: G, body: { contactId: buyerId, discount: 100, lines: [{ description: 'Discounted', quantity: 1, unitPrice: 1000 }] } });
+  check('phase-g: VAT on discounted amount (900 -> VAT 135, total 1035)',
+    invDiscount.data.invoice.tax === 13500 && invDiscount.data.invoice.total === 103500, JSON.stringify(invDiscount.data.invoice).slice(0, 200));
+  const invZero = await req('/api/invoices', { method: 'POST', token: G, body: { contactId: buyerId, lines: [
+    { description: 'Zero-rated', quantity: 1, unitPrice: 100, taxRateBps: 0 },
+    { description: 'Standard', quantity: 1, unitPrice: 100 }] } });
+  check('phase-g: zero-rated line kept, standard line 15% (tax 15, total 215)',
+    invZero.data.invoice.tax === 1500 && invZero.data.invoice.total === 21500, JSON.stringify(invZero.data.invoice).slice(0, 200));
+  const posVat = await req('/api/pos/sales', { method: 'POST', token: G, body: { method: 'cash', lines: [{ description: 'Counter item', quantity: 1, unitPrice: 200 }] } });
+  const posReceipt = await req(`/api/pos/sales/${posVat.data.sale.id}/receipt`, { token: G });
+  check('phase-g: POS sale VAT 30/total 230 + receipt carries ZATCA QR',
+    posVat.status === 201 && posVat.data.sale.tax === 3000 && posVat.data.sale.total === 23000
+    && String(posReceipt.data.receipt.invoice.zatca_qr_image || '').startsWith('data:image/png'),
+    JSON.stringify(posVat.data).slice(0, 200));
+  const contractC = await req('/api/contracts', { method: 'POST', token: G, body: { contactId: buyerId, title: 'Monthly service', cycle: 'monthly', amount: 200, startDate: '2026-01-01', nextBillingDate: '2026-01-01' } });
+  const billC = await req('/api/contracts/run-billing', { method: 'POST', token: G, body: { asOf: '2026-01-01' } });
+  const contractInvC = billC.data.billed?.[0] ? await req(`/api/invoices/${billC.data.billed[0].invoiceId}`, { token: G }) : null;
+  check('phase-g: contract billing (no contract tax rate) uses ZATCA 15% (30/230)',
+    contractC.status === 201 && contractInvC?.data.invoice.tax === 3000 && contractInvC?.data.invoice.total === 23000
+    && !!contractInvC?.data.invoice.zatca_qr, JSON.stringify(contractInvC?.data).slice(0, 200));
+  const resourceC = await req('/api/rentals/resources', { method: 'POST', token: G, body: { name: 'Generator', kind: 'equipment', ratePerDay: 50, depositAmount: 0 } });
+  const bookingC = await req('/api/rentals/bookings', { method: 'POST', token: G, body: { resourceId: resourceC.data.resource.id, contactId: buyerId, startAt: '2027-02-01T09:00:00Z', endAt: '2027-02-03T09:00:00Z' } });
+  const rentalInvC = await req(`/api/rentals/bookings/${bookingC.data.booking.id}/invoice`, { method: 'POST', token: G, body: {} });
+  check('phase-g: rental invoice VAT 15/total 115 with QR',
+    rentalInvC.status === 201 && rentalInvC.data.invoice.tax === 1500 && rentalInvC.data.invoice.total === 11500 && !!rentalInvC.data.invoice.zatcaQr,
+    JSON.stringify(rentalInvC.data).slice(0, 200));
+  const quoteC = await req('/api/quotes', { method: 'POST', token: G, body: { contactId: buyerId, lines: [{ description: 'Quoted work', quantity: 1, unitPrice: 100 }] } });
+  await req(`/api/quotes/${quoteC.data.quote.id}/status`, { method: 'PATCH', token: G, body: { status: 'accepted' } });
+  const convertedC = await req(`/api/quotes/${quoteC.data.quote.id}/convert`, { method: 'POST', token: G, body: {} });
+  check('phase-g: quote carries VAT and conversion invoice has QR (15/115)',
+    quoteC.data.quote.tax === 1500 && quoteC.data.quote.total === 11500
+    && convertedC.data.invoice.tax === 1500 && !!convertedC.data.invoice.zatcaQr,
+    JSON.stringify(convertedC.data).slice(0, 200));
+  const creditC = await req(`/api/invoices/${invVat.data.invoice.id}/credit-notes`, { method: 'POST', token: G, body: { amount: 115, reason: 'Return', apply: true } });
+  check('phase-g: credit note reverses VAT proportionally (115 -> VAT 15)',
+    creditC.status === 201 && creditC.data.creditNote.taxAmount === 1500, JSON.stringify(creditC.data).slice(0, 200));
+  const zatcaPdf = await raw(`/api/invoices/${invVat.data.invoice.id}/pdf`, G);
+  check('phase-g: invoice PDF has ZATCA QR caption, VAT line and seller VAT number',
+    zatcaPdf.status === 200 && zatcaPdf.buf.includes('ZATCA QR') && zatcaPdf.buf.includes('VAT') && zatcaPdf.buf.includes('15%')
+    && zatcaPdf.buf.includes('300000000000003') && zatcaPdf.buf.includes('310000000000003'),
+    `${zatcaPdf.status} ${zatcaPdf.buf.length}`);
+  const vatSummary = await req('/api/reports/vat-summary', { token: G });
+  check('phase-g: VAT summary output 690 - credit 15 = payable 675 (9 invoices)',
+    vatSummary.data.vatSummary.outputVat === 69000 && vatSummary.data.vatSummary.creditVat === 1500
+    && vatSummary.data.vatSummary.vatPayable === 67500 && vatSummary.data.vatSummary.invoiceCount === 9,
+    JSON.stringify(vatSummary.data.vatSummary).slice(0, 250));
+  const accountsC = await req('/api/accounting/accounts', { token: G });
+  check('phase-g: ledger 2100 ZATCA VAT payable carries collected VAT',
+    accountsC.data.accounts.some(x => x.code === '2100' && x.name.includes('ZATCA') && Number(x.credit) >= 69000),
+    JSON.stringify(accountsC.data.accounts.filter(x => x.code === '2100')));
+  const bVatSummary = await req('/api/reports/vat-summary', { token: B });
+  const bSettingsG = await req('/api/company-settings', { token: B });
+  check('phase-g: tenant isolation of tax settings + VAT summary',
+    bSettingsG.data.settings.zatcaEnabled === false && bSettingsG.data.settings.vatNumber === ''
+    && bVatSummary.data.vatSummary.vatPayable !== 67500, JSON.stringify(bVatSummary.data.vatSummary).slice(0, 200));
+  await req('/api/company-settings', { method: 'PUT', token: G, body: { zatcaEnabled: false, taxRateBps: 0 } });
+  const invOff = await req('/api/invoices', { method: 'POST', token: G, body: { lines: [{ description: 'No VAT', quantity: 1, unitPrice: 100 }] } });
+  check('phase-g: ZATCA toggled off -> no VAT, no QR',
+    invOff.data.invoice.tax === 0 && invOff.data.invoice.total === 10000 && !invOff.data.invoice.zatcaQr,
+    JSON.stringify(invOff.data.invoice).slice(0, 200));
+
 
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }

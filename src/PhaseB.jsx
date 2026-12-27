@@ -91,7 +91,7 @@ export function Contracts({ req, data, money, user, refresh }) {
         <select value={form.cycle || 'monthly'} onChange={e => set('cycle', e.target.value)}>
           <option value="monthly">Monthly</option><option value="quarterly">Quarterly</option><option value="yearly">Yearly</option></select>
         <input type="number" min="0" step="0.01" placeholder="Amount per cycle" value={form.amount || ''} onChange={e => set('amount', e.target.value)} />
-        <input type="number" min="0" step="0.01" placeholder="Tax %" value={form.taxPct || ''} onChange={e => set('taxPct', e.target.value)} />
+        <input type="number" min="0" step="0.01" placeholder="Tax % (blank = company VAT, 15% ZATCA)" value={form.taxPct || ''} onChange={e => set('taxPct', e.target.value)} />
         <label>Start <input type="date" value={form.startDate || today()} onChange={e => set('startDate', e.target.value)} /></label>
         <label>Next billing <input type="date" value={form.nextBillingDate || ''} onChange={e => set('nextBillingDate', e.target.value)} /></label>
         <label>Renewal <input type="date" value={form.renewalDate || ''} onChange={e => set('renewalDate', e.target.value)} /></label>

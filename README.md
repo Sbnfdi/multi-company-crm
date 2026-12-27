@@ -183,3 +183,22 @@ employee's designation. Admins can change roles/branch access, reset
 passwords (new temporary password, sessions invalidated), deactivate/reactivate
 logins, and remove members; marking an employee as *left* deactivates their
 login automatically. Email invitations still work as before.
+
+## ZATCA VAT (Phase G)
+
+ZATCA VAT is **on by default at 15%** for every company: every new invoice
+(manual, POS, contract billing, rental, quote conversion) automatically adds
+VAT and prints a **ZATCA Phase 1 QR code** (TLV-encoded seller name, VAT
+registration number, timestamp, total incl. VAT, VAT amount) on the print
+view, PDF, POS receipt and customer portal. Quotes carry the same VAT.
+Configure in **Settings → Tax / ZATCA VAT**: 15-digit VAT registration
+number, seller legal name, rate, and whether prices already include VAT
+(exclusive = VAT added on top; inclusive = VAT extracted). Zero-rated lines
+(per-line tax rate 0) are supported; discounts reduce the taxable amount.
+VAT collected posts to ledger account **2100 Tax payable (ZATCA VAT)** and
+the **ZATCA VAT summary** (Operations) shows output VAT less credit-note
+VAT = amount payable. VAT is **not** sent to ZATCA automatically — the
+company files and pays through the ZATCA portal. This is Phase 1
+(generation) only; Phase 2 Fatoora clearance/reporting is not included.
+Companies that are not Saudi VAT-registered can turn ZATCA VAT off in
+Settings and fall back to the legacy default tax rate.

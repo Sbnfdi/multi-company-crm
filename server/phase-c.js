@@ -11,6 +11,7 @@ import { db } from './db.js';
 import { notify, notifyRoles, audit, validImage, buildDocumentPdf } from './phase-a.js';
 import { moduleEnabled } from './phase-b.js';
 import { encryptSecret, decryptSecret, secretHint, safeEqual, encryptionKeySource } from './integration-crypto.js';
+import { zatcaQrDataUrl } from './zatca.js';
 
 const cents = n => Math.round(Number(n) * 100);
 const today = () => new Date().toISOString().slice(0, 10);
@@ -743,7 +744,7 @@ export function registerPhaseC(app, H) {
     if (!p) return res.status(404).json({ error: 'Portal link not found or expired.' });
     const settings = await getCompanySettings(p.company_id);
     const [invoices, quotes, bookings, tickets] = await Promise.all([
-      db.execute({ sql: `SELECT id,number,status,currency,subtotal,discount,tax,total,paid,credited,due_date,created_at FROM invoices
+      db.execute({ sql: `SELECT id,number,status,currency,subtotal,discount,tax,tax_rate_bps,total,paid,credited,due_date,created_at,seller_name,seller_vat_number,buyer_vat_number,zatca_qr FROM invoices
         WHERE company_id=? AND contact_id=? ORDER BY created_at DESC LIMIT 100`, args: [p.company_id, p.contact_id] }),
       db.execute({ sql: `SELECT id,number,status,currency,subtotal,discount,tax,total,valid_until,created_at FROM quotes
         WHERE company_id=? AND contact_id=? ORDER BY created_at DESC LIMIT 100`, args: [p.company_id, p.contact_id] }),
@@ -752,9 +753,13 @@ export function registerPhaseC(app, H) {
       db.execute({ sql: `SELECT id,number,subject,priority,status,created_at FROM helpdesk_tickets
         WHERE company_id=? AND contact_id=? ORDER BY created_at DESC LIMIT 50`, args: [p.company_id, p.contact_id] }),
     ]);
-    res.json({ portal: { companyName: settings.displayName, logoDataUrl: settings.logoDataUrl, primaryColor: settings.primaryColor,
-      accentColor: settings.accentColor, currencyCode: settings.currencyCode, customerName: p.contact_name },
-      invoices: invoices.rows, quotes: quotes.rows, bookings: bookings.rows, tickets: tickets.rows });
+    const portalInvoices = [];
+    for (const inv of invoices.rows)
+      portalInvoices.push({ ...inv, zatca_qr_image: inv.zatca_qr ? await zatcaQrDataUrl(inv.zatca_qr) : null });
+    res.json({ portal: { companyName: settings.sellerLegalName || settings.displayName, logoDataUrl: settings.logoDataUrl, primaryColor: settings.primaryColor,
+      accentColor: settings.accentColor, currencyCode: settings.currencyCode, customerName: p.contact_name,
+      zatcaEnabled: settings.zatcaEnabled, vatNumber: settings.vatNumber },
+      invoices: portalInvoices, quotes: quotes.rows, bookings: bookings.rows, tickets: tickets.rows });
   }));
   app.get('/api/portal/:token/invoices/:id/pdf', wrap(async (req, res) => {
     const p = await portalIdentity(req.params.token);
@@ -762,7 +767,7 @@ export function registerPhaseC(app, H) {
     const doc = (await db.execute({ sql: `SELECT i.*,c.name AS contact_name FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id
       WHERE i.id=? AND i.company_id=? AND i.contact_id=?`, args: [req.params.id, p.company_id, p.contact_id] })).rows[0];
     if (!doc) return res.status(404).json({ error: 'Invoice not found.' });
-    const lines = await db.execute({ sql: 'SELECT description,quantity,unit_price,line_total FROM invoice_lines WHERE invoice_id=?', args: [doc.id] });
+    const lines = await db.execute({ sql: 'SELECT description,quantity,unit_price,line_total,tax_rate_bps,tax_amount FROM invoice_lines WHERE invoice_id=?', args: [doc.id] });
     const settings = await getCompanySettings(p.company_id);
     const pdf = await buildDocumentPdf({ settings, doc: { ...doc, kindLabel: 'Invoice' }, lines: lines.rows, contactName: doc.contact_name });
     res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${doc.number}.pdf"` }).send(pdf);

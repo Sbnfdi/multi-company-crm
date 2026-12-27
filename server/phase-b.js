@@ -167,8 +167,10 @@ export function registerPhaseB(app, H) {
           args: [randomUUID(), req.identity.companyId, c.id, period] });
         if (!claim.rowsAffected) { skipped++; }
         else {
+          // Contract tax rate 0 = use the company default (ZATCA 15% when
+          // enabled); an explicit contract rate overrides it per line.
           const lines = JSON.parse(c.lines_json || '[]').map(l => ({ description: l.description, quantity: l.quantity,
-            unitPrice: l.unitPrice, taxRateBps: Number(c.tax_rate_bps) }));
+            unitPrice: l.unitPrice, ...(Number(c.tax_rate_bps) > 0 ? { taxRateBps: Number(c.tax_rate_bps) } : {}) }));
           const invoice = await createDocument('invoice', { ...req.identity, branchId: c.branch_id || req.identity.branchId || null },
             { contactId: c.contact_id, discount: 0, dueDate: addDays(periodStart, 14), lines });
           await db.execute({ sql: 'UPDATE contract_billing_runs SET invoice_id=? WHERE company_id=? AND contract_id=? AND period=?',

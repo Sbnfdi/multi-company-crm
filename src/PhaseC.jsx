@@ -584,10 +584,16 @@ export function PortalPublic({ token }) {
     </header>
     {msg && <p className="ops-msg">{msg}</p>}
     <Section title="Your invoices" sub="Download a PDF copy of any invoice.">
-      {data.invoices.map(i => <Row key={i.id} main={`${i.number} · ${label(i.status)}`}
-        sub={`Balance ${moneyFmt(Math.max(0, i.total - i.paid - (i.credited || 0)), i.currency)}${i.due_date ? ` · due ${i.due_date}` : ''}`}
-        value={moneyFmt(i.total, i.currency)}
-        actions={<a className="row-action" href={`/api/portal/${encodeURIComponent(token)}/invoices/${i.id}/pdf`}>PDF</a>} />)}
+      {data.invoices.map(i => <div key={i.id}>
+        <Row main={`${i.number} · ${label(i.status)}`}
+          sub={`Net ${moneyFmt(Number(i.subtotal) - Number(i.discount), i.currency)} · VAT (${(Number(i.tax_rate_bps || 0) / 100).toFixed(2).replace(/\.00$/, '')}%) / ضريبة القيمة المضافة ${moneyFmt(i.tax, i.currency)} · Balance ${moneyFmt(Math.max(0, i.total - i.paid - (i.credited || 0)), i.currency)}${i.due_date ? ` · due ${i.due_date}` : ''}${i.seller_vat_number ? ` · Seller VAT No. ${i.seller_vat_number}` : ''}`}
+          value={moneyFmt(i.total, i.currency)}
+          actions={<a className="row-action" href={`/api/portal/${encodeURIComponent(token)}/invoices/${i.id}/pdf`}>PDF</a>} />
+        {i.zatca_qr_image && <div style={{ display: 'flex', gap: 12, alignItems: 'center', padding: '4px 0 10px' }}>
+          <img src={i.zatca_qr_image} alt="ZATCA QR code" width="96" height="96" />
+          <small>ZATCA QR code / رمز الاستجابة السريعة — scan to verify seller, VAT number, total and VAT amount.</small>
+        </div>}
+      </div>)}
       {!data.invoices.length && <p className="ops-empty">No invoices yet.</p>}
     </Section>
     <Section title="Quotes, bookings & tickets" sub="Your recent records with this company.">

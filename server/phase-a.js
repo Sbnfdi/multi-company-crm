@@ -8,6 +8,7 @@ import QRCode from 'qrcode';
 import { PNG } from 'pngjs';
 import zlib from 'node:zlib';
 import { db } from './db.js';
+import { zatcaQrPayload, zatcaQrDataUrl, isoTimestamp } from './zatca.js';
 
 const cents = n => Math.round(Number(n) * 100);
 const today = () => new Date().toISOString().slice(0, 10);
@@ -80,7 +81,13 @@ function pdfEscape(s) { return String(s ?? '').replace(/[^\x20-\x7E]/g, '?').rep
 function hexRgb(hex) { const m = /^#([0-9a-f]{6})$/i.exec(hex || ''); if (!m) return [0.25, 0.36, 0.24]; const n = parseInt(m[1], 16); return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]; }
 export async function buildDocumentPdf({ settings, doc, lines, contactName }) {
   const objects = []; const add = body => { objects.push(body); return objects.length; };
-  const qrText = `${settings.displayName}|${doc.number}|${doc.currency} ${(Number(doc.total) / 100).toFixed(2)}|${doc.created_at?.slice(0, 10) || today()}`;
+  const isInvoice = (doc.kindLabel || 'Invoice') === 'Invoice';
+  const sellerName = doc.seller_name || settings.sellerLegalName || settings.displayName;
+  const sellerVat = doc.seller_vat_number || settings.vatNumber || '';
+  const zatcaQr = isInvoice && settings.zatcaEnabled !== false
+    ? (doc.zatca_qr || zatcaQrPayload({ sellerName, vatNumber: sellerVat, timestamp: isoTimestamp(doc.created_at), totalCents: Number(doc.total), vatCents: Number(doc.tax || 0) }))
+    : null;
+  const qrText = zatcaQr || `${settings.displayName}|${doc.number}|${doc.currency} ${(Number(doc.total) / 100).toFixed(2)}|${doc.created_at?.slice(0, 10) || today()}`;
   const qr = QRCode.create(qrText, { errorCorrectionLevel: 'M' });
   const [r, g, b] = hexRgb(settings.primaryColor);
   let content = '';
@@ -106,25 +113,28 @@ export async function buildDocumentPdf({ settings, doc, lines, contactName }) {
       }
     } catch { logoRef = null; }
   }
-  content += `1 1 1 rg\n`; text(150, 800, 20, settings.displayName, true);
+  content += `1 1 1 rg\n`; text(150, 800, 20, sellerName, true);
   text(150, 780, 10, [settings.address, settings.phone, settings.email, settings.website].filter(Boolean).join('  ·  '));
+  if (sellerVat && isInvoice) { content += `1 1 1 rg\n`; text(150, 766, 10, `VAT No. / Tax ID: ${sellerVat}`); }
   content += `0 0 0 rg\n`;
   text(40, 720, 16, `${doc.kindLabel} ${doc.number}`, true);
-  text(40, 700, 11, `Billed to: ${contactName || 'Customer'}`);
-  text(40, 684, 11, `Date: ${String(doc.created_at || today()).slice(0, 10)}   Status: ${doc.status}   Currency: ${doc.currency}`);
+  text(40, 700, 11, `Billed to: ${contactName || 'Customer'}${doc.buyer_vat_number ? `   Buyer VAT No.: ${doc.buyer_vat_number}` : ''}`);
+  text(40, 684, 11, `Date/time: ${isoTimestamp(doc.created_at).replace('T', ' ').slice(0, 19)}   Status: ${doc.status}   Currency: ${doc.currency}${Number(doc.prices_include_vat) ? '   Prices include VAT' : ''}`);
   let y = 650;
-  text(40, y, 10, 'Description', true); text(330, y, 10, 'Qty', true); text(390, y, 10, 'Unit price', true); text(480, y, 10, 'Amount', true); y -= 8;
+  text(40, y, 10, 'Description', true); text(300, y, 10, 'Qty', true); text(345, y, 10, 'Unit price', true); text(425, y, 10, 'VAT', true); text(480, y, 10, 'Net amount', true); y -= 8;
   content += `0.8 0.8 0.8 RG 40 ${y} m 555 ${y} l S 0 0 0 RG\n`; y -= 18;
   for (const l of lines) {
-    text(40, y, 10, String(l.description).slice(0, 52)); text(330, y, 10, String(l.quantity));
-    text(390, y, 10, (Number(l.unit_price) / 100).toFixed(2)); text(480, y, 10, (Number(l.line_total) / 100).toFixed(2)); y -= 16;
+    text(40, y, 10, String(l.description).slice(0, 44)); text(300, y, 10, String(l.quantity));
+    text(345, y, 10, (Number(l.unit_price) / 100).toFixed(2)); text(425, y, 10, (Number(l.tax_amount || 0) / 100).toFixed(2));
+    text(480, y, 10, (Number(l.line_total) / 100).toFixed(2)); y -= 16;
     if (y < 220) break;
   }
   y -= 10;
   const money = n => `${doc.currency} ${(Number(n) / 100).toFixed(2)}`;
   text(390, y, 11, 'Subtotal'); text(480, y, 11, money(doc.subtotal)); y -= 16;
   if (Number(doc.discount)) { text(390, y, 11, 'Discount'); text(480, y, 11, '-' + money(doc.discount)); y -= 16; }
-  if (Number(doc.tax)) { text(390, y, 11, `${settings.taxLabel || 'Tax'} (${(Number(doc.tax_rate_bps || 0) / 100).toFixed(2)}%)`); text(480, y, 11, money(doc.tax)); y -= 16; }
+  if (Number(doc.tax) || zatcaQr) { const ratePct = (Number(doc.tax_rate_bps || 0) / 100).toFixed(2).replace(/\.00$/, '');
+    text(390, y, 11, zatcaQr ? `VAT (${ratePct}%) - ZATCA` : `${settings.taxLabel || 'Tax'} (${ratePct}%)`); text(480, y, 11, money(doc.tax)); y -= 16; }
   text(390, y, 12, 'Total', true); text(480, y, 12, money(doc.total), true); y -= 16;
   if (doc.paid !== undefined) { text(390, y, 11, 'Paid'); text(480, y, 11, money(doc.paid)); y -= 16;
     text(390, y, 11, 'Balance due', true); text(480, y, 11, money(Math.max(0, Number(doc.total) - Number(doc.paid) - Number(doc.credited || 0))), true); }
@@ -134,7 +144,8 @@ export async function buildDocumentPdf({ settings, doc, lines, contactName }) {
   content += `1 1 1 rg ${qx - 4} ${qy - 4} 98 98 re f 0 0 0 rg\n`;
   for (let row = 0; row < size; row++) for (let col = 0; col < size; col++)
     if (modules.get(row, col)) content += `${(qx + col * cell).toFixed(2)} ${(qy + (size - 1 - row) * cell).toFixed(2)} ${cell.toFixed(2)} ${cell.toFixed(2)} re f\n`;
-  text(465, 28, 7, 'Scan to verify');
+  text(465, 28, 7, zatcaQr ? 'ZATCA QR - scan to verify' : 'Scan to verify');
+  if (zatcaQr) text(40, 52, 8, `Invoice ${doc.number} - VAT payable to ZATCA: ${money(doc.tax)} (filed via ZATCA portal)`);
   const font1 = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
   const font2 = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>');
   let imageObj = null;
@@ -337,7 +348,9 @@ export function registerPhaseA(app, H) {
     const paid = Number(inv.paid) - amount;
     const status = Number(inv.total) - paid - Number(inv.credited || 0) <= 0 ? 'paid' : paid > 0 ? 'partial' : 'unpaid';
     await db.execute({ sql: 'UPDATE invoices SET paid=?,status=? WHERE id=? AND company_id=?', args: [paid, status, inv.id, req.identity.companyId] });
-    await postJournal(req.identity, { description: `POS refund ${inv.number}`, sourceType: 'pos_refund', sourceId: id, lines: [{ code: '4000', debit: amount }, { code: '1000', credit: amount }] });
+    const refundVat = Number(inv.tax) > 0 && Number(inv.total) > 0 ? Math.round(amount * Number(inv.tax) / Number(inv.total)) : 0;
+    await postJournal(req.identity, { description: `POS refund ${inv.number}`, sourceType: 'pos_refund', sourceId: id,
+      lines: [{ code: '4000', debit: amount - refundVat }, ...(refundVat ? [{ code: '2100', debit: refundVat }] : []), { code: '1000', credit: amount }].filter(l => (l.debit || l.credit) > 0) });
     if (p.data.restock && p.data.productId && p.data.quantity) {
       const prod = (await db.execute({ sql: 'SELECT id,cost_price FROM products WHERE id=? AND company_id=?', args: [p.data.productId, req.identity.companyId] })).rows[0];
       if (!prod) return res.status(400).json({ error: 'Restock product not found.' });
@@ -356,11 +369,12 @@ export function registerPhaseA(app, H) {
     const inv = (await db.execute({ sql: `SELECT i.*,c.name AS contact_name FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id WHERE i.id=? AND i.company_id=?${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
     if (!inv) return res.status(404).json({ error: 'Sale not found.' });
     const [lines, payments, refunds, settings] = await Promise.all([
-      db.execute({ sql: 'SELECT description,quantity,unit_price,line_total,tax_amount FROM invoice_lines WHERE invoice_id=?', args: [inv.id] }),
+      db.execute({ sql: 'SELECT description,quantity,unit_price,line_total,tax_rate_bps,tax_amount FROM invoice_lines WHERE invoice_id=?', args: [inv.id] }),
       db.execute({ sql: 'SELECT amount,method,created_at FROM payments WHERE invoice_id=? AND company_id=?', args: [inv.id, req.identity.companyId] }),
       db.execute({ sql: 'SELECT amount,method,created_at FROM pos_refunds WHERE invoice_id=? AND company_id=?', args: [inv.id, req.identity.companyId] }),
       getCompanySettings(req.identity.companyId)]);
-    res.json({ receipt: { invoice: inv, lines: lines.rows, payments: payments.rows, refunds: refunds.rows, settings } });
+    const zatcaQrImage = inv.zatca_qr ? await zatcaQrDataUrl(inv.zatca_qr) : null;
+    res.json({ receipt: { invoice: { ...inv, zatca_qr_image: zatcaQrImage }, lines: lines.rows, payments: payments.rows, refunds: refunds.rows, settings } });
   }));
 
   // ---------- inventory: reservations, returns, low stock, cost layers ----------
