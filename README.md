@@ -34,8 +34,32 @@ Then redeploy. The API now returns a clear JSON deployment message in the sign-i
 - Currency values are stored as integer cents. Dashboard and lists are connected to database records.
 - Stage 2 operating modules: tenant-scoped products, barcode/SKU lookup, branch-aware warehouse balances and transfers, POS stock deduction and COGS posting, purchasing with partial receipts and weighted-average cost updates, supplier bills with received-quantity matching, payments, expense decisions, balanced journal entries, reversals, period close controls, budgets, trial balance, period P&L and balance-sheet summaries, cash-flow summaries, BOM work orders, quality checks and maintenance schedules.
 
+## Phase A: Stage 1 + 2 controls (complete)
+
+Assignment + in-app notifications (bell, mark read), per-company default tax
+rate with per-line overrides on quotes/invoices/POS and a tax-payable ledger
+account, credit notes, invoice reminder queue, downloadable branded
+quote/invoice PDFs with a verification QR code, POS split tender / refunds /
+receipts / cash-drawer reconciliation, stock reservations, customer
+returns/exchanges, FIFO cost layers (legacy stock falls back to
+weighted-average cost), low-stock alerts, purchase-order approval threshold,
+vendor reconciliation, expense receipt photos + category policy limits, CSV
+report exports, immutable audit log, period-close checklist, production
+costing, quality corrective actions, preventive-maintenance history, camera
+barcode scanning (BarcodeDetector with manual fallback), auth/API rate
+limiting, security headers, and password-reset + email-verification token
+flows. Email/WhatsApp *delivery* is queued as `pending_provider` until a
+provider is connected; the records, endpoints and UI are complete.
+
 ## Rollout still to build
 
-The proposal covers 26 modules. Stage 1 and the initial operational slice of Stage 2 are implemented. Follow-up notifications, invoice tax calculation/PDF delivery, AP aging/reconciliation, full inventory cost layers and returns, purchasing approvals, production accounting, quality plans, preventive maintenance and broader financial controls remain. WhatsApp and email delivery need provider credentials and verified domain setup. Contracts, rentals, campaigns, project work, helpdesk, HR, payroll, document signing, customer portal and configurable approval rules remain future work. See [the rollout map](docs/ROADMAP.md).
+The proposal covers 26 modules. Stage 1 and Stage 2 are complete. Stage 3
+remains: contracts, rentals, campaigns/automation, projects, helpdesk,
+HR/payroll, documents/e-signatures, storefront/customer portal and
+configurable approval rules. WhatsApp and email delivery need provider
+credentials and verified domain setup. See [the rollout map](docs/ROADMAP.md).
 
-Run the API smoke suite with `npm run test:smoke` (isolated temp SQLite, throwaway accounts). Before production deployment, add broader automated tests, email verification and recovery, invitation delivery, rate limiting, a hardened session/cookie strategy, immutable financial audit events, invoice numbering/period controls, backups and restore drills, observability, provider webhook verification, and an external security review. Do not use the current foundation as a production accounting ledger.
+Run the API smoke suite with `npm run test:smoke` (isolated temp SQLite,
+throwaway accounts). Before treating the ledger as production accounting, add
+backups/restore drills, observability, provider webhook verification and an
+external security review.

@@ -1,0 +1,182 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Bell, Camera, Check, Download, FileText, Printer, X } from 'lucide-react';
+
+export async function downloadAuthed(token, path, filename) {
+  const r = await fetch(path, { headers: { Authorization: `Bearer ${token}` } });
+  if (!r.ok) throw new Error('Download failed.');
+  const blob = await r.blob(), url = URL.createObjectURL(blob), a = document.createElement('a');
+  a.href = url; a.download = filename; a.click(); URL.revokeObjectURL(url);
+}
+
+export function NotificationsBell({ req, onNavigate }) {
+  const [items, setItems] = useState([]), [unread, setUnread] = useState(0), [open, setOpen] = useState(false);
+  const load = useCallback(() => { req('/api/notifications').then(d => { setItems(d.notifications || []); setUnread(d.unread || 0); }).catch(() => {}); }, [req]);
+  useEffect(() => { load(); const t = setInterval(load, 60000); return () => clearInterval(t); }, [load]);
+  async function markAll() { await req('/api/notifications/read-all', { method: 'POST', body: '{}' }).catch(() => {}); load(); }
+  async function openItem(n) {
+    await req(`/api/notifications/${n.id}/read`, { method: 'POST', body: '{}' }).catch(() => {});
+    setOpen(false); load(); if (n.link_view) onNavigate(n.link_view);
+  }
+  return <span className="bell-wrap">
+    <button className="icon-button" aria-label="Notifications" onClick={() => { setOpen(!open); load(); }}>
+      <Bell size={17} />{unread > 0 && <i className="bell-count">{unread}</i>}
+    </button>
+    {open && <div className="bell-pop">
+      <div className="bell-head"><b>Notifications</b><button className="small-link" onClick={markAll}>Mark all read</button></div>
+      {items.length ? items.map(n => <button key={n.id} className={`bell-item ${n.read_at ? '' : 'unread'}`} onClick={() => openItem(n)}>
+        <b>{n.title}</b>{n.body && <small>{n.body}</small>}<small>{new Date(`${String(n.created_at).replace(' ', 'T')}Z`).toLocaleString()}</small>
+      </button>) : <p className="bell-empty">Nothing new. Follow-up reminders and assignments will appear here.</p>}
+    </div>}
+  </span>;
+}
+
+export function CameraScan({ onCode }) {
+  const videoRef = useRef(null), [state, setState] = useState('idle'), [msg, setMsg] = useState('');
+  async function start() {
+    if (!('BarcodeDetector' in window) || !navigator.mediaDevices?.getUserMedia) {
+      setState('unsupported'); setMsg('Camera barcode scanning is not supported in this browser. Use manual or keyboard-scanner entry above.'); return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+      setState('scanning'); setMsg('Point the camera at a barcode…');
+      const video = videoRef.current; video.srcObject = stream; await video.play();
+      const detector = new window.BarcodeDetector();
+      const tick = async () => {
+        if (!video.srcObject) return;
+        try { const codes = await detector.detect(video);
+          if (codes.length) { stop(stream); onCode(codes[0].rawValue); return; } } catch {}
+        requestAnimationFrame(tick);
+      };
+      tick();
+    } catch { setState('unsupported'); setMsg('Camera permission was not granted. Use manual entry above.'); }
+  }
+  function stop(stream) { (stream || videoRef.current?.srcObject)?.getTracks?.().forEach(t => t.stop()); if (videoRef.current) videoRef.current.srcObject = null; setState('idle'); }
+  return <div className="camera-scan">
+    <button type="button" className="small-link" onClick={state === 'scanning' ? () => stop() : start}><Camera size={14} /> {state === 'scanning' ? 'Stop camera' : 'Scan with camera'}</button>
+    {state === 'scanning' && <video ref={videoRef} className="camera-video" muted playsInline />}
+    {msg && <p className="scan-error">{msg}</p>}
+  </div>;
+}
+
+function Section({ title, sub, children }) {
+  return <section className="panel ops-panel"><div className="panel-heading"><div><h2>{title}</h2><p>{sub}</p></div></div>{children}</section>;
+}
+const Row = ({ main, sub, value, actions }) => <div className="record-row"><span className="record-main"><b>{main}</b><small>{sub}</small></span>
+  {value !== undefined && <b className="record-value">{value}</b>}{actions}</div>;
+
+export function Operations({ req, data, money, token, user, refresh }) {
+  const [state, setState] = useState({}), [msg, setMsg] = useState(''), [form, setForm] = useState({});
+  const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
+  const load = useCallback(async () => {
+    const paths = { notifications: '/api/notifications', members: '/api/members', creditNotes: '/api/credit-notes',
+      reminders: '/api/invoices/reminders/list', reservations: '/api/inventory/reservations', lowStock: '/api/inventory/low-stock',
+      drawer: '/api/pos/drawer/current', audit: '/api/audit-log', qualityActions: '/api/quality/actions',
+      maintenanceHistory: '/api/maintenance/history', queue: '/api/delivery-queue', costLayers: '/api/inventory/cost-layers' };
+    const out = {};
+    await Promise.all(Object.entries(paths).map(async ([k, p]) => { try { out[k] = await req(p); } catch { out[k] = {}; } }));
+    setState(out);
+  }, [req]);
+  useEffect(() => { load(); }, [load]);
+  async function act(label, fn) { try { const r = await fn(); setMsg(`${label}: done`); await load(); refresh?.(); return r; } catch (e) { setMsg(`${label}: ${e.message}`); } }
+  const post = (path, body = {}) => req(path, { method: 'POST', body: JSON.stringify(body) });
+  const invoices = data.invoices || [], products = data.products || [], pos = data.purchaseOrders || [], expenses = data.expenses || [];
+  const month = new Date().toISOString().slice(0, 7);
+  const [checklist, setChecklist] = useState(null);
+  return <div className="ops-grid">
+    {msg && <p className="ops-msg">{msg}</p>}
+    <Section title="Notifications" sub="Assignments, follow-ups due and approval requests for you.">
+      {(state.notifications?.notifications || []).slice(0, 8).map(n => <Row key={n.id} main={n.title} sub={n.body || n.kind}
+        actions={!n.read_at && <button className="row-action" onClick={() => act('Mark read', () => post(`/api/notifications/${n.id}/read`))}>Mark read</button>} />)}
+      {!state.notifications?.notifications?.length && <p className="bell-empty">No notifications.</p>}
+    </Section>
+    <Section title="Assign work" sub="Assign a contact, opportunity or follow-up to a team member.">
+      <div className="ops-form">
+        <select value={form.assignKind || 'contacts'} onChange={e => set('assignKind', e.target.value)}>
+          <option value="contacts">Contact</option><option value="opportunities">Opportunity</option><option value="follow-ups">Follow-up</option></select>
+        <select value={form.assignId || ''} onChange={e => set('assignId', e.target.value)}><option value="">Choose record…</option>
+          {((form.assignKind === 'opportunities' ? data.opportunities : form.assignKind === 'follow-ups' ? data.followUps : data.contacts) || [])
+            .map(x => <option key={x.id} value={x.id}>{x.name || x.title}</option>)}</select>
+        <select value={form.assignTo || ''} onChange={e => set('assignTo', e.target.value)}><option value="">Choose member…</option>
+          {(state.members?.members || []).map(m => <option key={m.id} value={m.id}>{m.name} ({m.role})</option>)}</select>
+        <button className="primary-action" onClick={() => act('Assignment', () => req(`/api/${form.assignKind || 'contacts'}/${form.assignId}/assign`, { method: 'PATCH', body: JSON.stringify({ assignedTo: form.assignTo || null }) }))}>Assign</button>
+      </div>
+    </Section>
+    <Section title="Credit notes & reminders" sub="Issue a credit note against an invoice, or queue a payment reminder (delivery pending provider).">
+      <div className="ops-form">
+        <select value={form.cnInvoice || ''} onChange={e => set('cnInvoice', e.target.value)}><option value="">Choose invoice…</option>
+          {invoices.map(i => <option key={i.id} value={i.id}>{i.number} · {money(i.total)}</option>)}</select>
+        <input type="number" min="0" step="0.01" placeholder="Credit amount" value={form.cnAmount || ''} onChange={e => set('cnAmount', e.target.value)} />
+        <input placeholder="Reason" value={form.cnReason || ''} onChange={e => set('cnReason', e.target.value)} />
+        <button className="primary-action" onClick={() => act('Credit note', () => post(`/api/invoices/${form.cnInvoice}/credit-notes`, { amount: Number(form.cnAmount), reason: form.cnReason, apply: true }))}>Issue & apply</button>
+      </div>
+      {(state.creditNotes?.creditNotes || []).slice(0, 5).map(c => <Row key={c.id} main={`${c.number} · ${c.invoice_number}`} sub={`${c.status} · ${c.reason || ''}`} value={money(c.amount)} />)}
+      {(state.reminders?.reminders || []).map(i => <Row key={i.id} main={`${i.number} · ${i.contact_name || 'Customer'}`}
+        sub={`${i.reminder_state.replace('_', ' ')} · due ${i.due_date}`} value={money(Number(i.total) - Number(i.paid) - Number(i.credited || 0))}
+        actions={<button className="row-action" onClick={() => act('Reminder queued', () => post(`/api/invoices/${i.id}/remind`, { channel: 'email' }))}>Queue reminder</button>} />)}
+    </Section>
+    <Section title="POS drawer, refunds & receipts" sub="Open/close the cash drawer with reconciliation, refund a sale, print a receipt.">
+      {state.drawer?.session
+        ? <div className="ops-form"><span>Drawer open · float {money(state.drawer.session.opening_cash)}</span>
+            <input type="number" min="0" step="0.01" placeholder="Counted cash" value={form.counted || ''} onChange={e => set('counted', e.target.value)} />
+            <button className="primary-action" onClick={() => act('Drawer close', async () => { const r = await post(`/api/pos/drawer/${state.drawer.session.id}/close`, { countedCash: Number(form.counted) }); setMsg(`Drawer closed · expected ${money(r.session.expectedCash)} · variance ${money(r.session.variance)}`); })}>Close & reconcile</button></div>
+        : <div className="ops-form"><input type="number" min="0" step="0.01" placeholder="Opening float" value={form.float || ''} onChange={e => set('float', e.target.value)} />
+            <button className="primary-action" onClick={() => act('Drawer open', () => post('/api/pos/drawer/open', { openingCash: Number(form.float || 0) }))}>Open drawer</button></div>}
+      <div className="ops-form">
+        <select value={form.refundInvoice || ''} onChange={e => set('refundInvoice', e.target.value)}><option value="">Choose sale…</option>
+          {invoices.map(i => <option key={i.id} value={i.id}>{i.number} · paid {money(i.paid)}</option>)}</select>
+        <input type="number" min="0" step="0.01" placeholder="Refund amount" value={form.refundAmount || ''} onChange={e => set('refundAmount', e.target.value)} />
+        <button className="primary-action" onClick={() => act('Refund', () => post('/api/pos/refunds', { invoiceId: form.refundInvoice, amount: Number(form.refundAmount), method: 'cash' }))}>Refund cash</button>
+        <button className="row-action" onClick={() => act('Receipt', async () => { const r = await req(`/api/pos/sales/${form.refundInvoice}/receipt`); setMsg(`Receipt ${r.receipt.invoice.number}: ${r.receipt.lines.length} lines, tenders ${r.receipt.payments.map(p => `${p.method} ${money(p.amount)}`).join(' + ') || 'none'}`); window.print(); })}><Printer size={13} /> Receipt</button>
+      </div>
+    </Section>
+    <Section title="Stock reservations, returns & low stock" sub="Reserve stock for a quote/order, restock customer returns, watch reorder points.">
+      <div className="ops-form">
+        <select value={form.resProduct || ''} onChange={e => set('resProduct', e.target.value)}><option value="">Choose product…</option>
+          {products.map(p => <option key={p.id} value={p.id}>{p.name} · on hand {p.on_hand ?? ''}</option>)}</select>
+        <input type="number" min="0" step="1" placeholder="Quantity" value={form.resQty || ''} onChange={e => set('resQty', e.target.value)} />
+        <button className="primary-action" onClick={() => act('Reservation', () => post('/api/inventory/reservations', { productId: form.resProduct, quantity: Number(form.resQty), referenceType: 'manual' }))}>Reserve</button>
+        <button className="row-action" onClick={() => act('Customer return', () => post('/api/inventory/returns', { productId: form.resProduct, quantity: Number(form.resQty) }))}>Return / restock</button>
+      </div>
+      {(state.reservations?.reservations || []).filter(r => r.status === 'active').slice(0, 6).map(r => <Row key={r.id}
+        main={`${r.product_name} · ${r.quantity}`} sub={`${r.warehouse_name} · ${r.reference_type}`}
+        actions={<><button className="row-action" onClick={() => act('Release', () => post(`/api/inventory/reservations/${r.id}/release`))}>Release</button>
+        <button className="row-action" onClick={() => act('Fulfil', () => post(`/api/inventory/reservations/${r.id}/fulfil`))}>Fulfil</button></>} />)}
+      {(state.lowStock?.lowStock || []).map(p => <Row key={p.id} main={`Low stock: ${p.name}`} sub={`on hand ${p.on_hand} · reserved ${p.reserved} · reorder at ${p.reorder_point}`} />)}
+      <p className="bell-empty">Costing: FIFO cost layers ({(state.costLayers?.costLayers || []).length} open layers); legacy stock falls back to weighted-average cost.</p>
+    </Section>
+    <Section title="Purchase approvals & vendor balances" sub="Orders above the Settings threshold need manager approval before ordering.">
+      {pos.slice(0, 8).map(po => <Row key={po.id} main={`${po.number} · ${po.supplier_name || ''}`} sub={`${po.status} · approval: ${po.approval_status || 'not_required'}`} value={money(po.total)}
+        actions={<><button className="row-action" onClick={() => act('Submit approval', () => post(`/api/purchase-orders/${po.id}/submit-approval`))}>Submit</button>
+        <button className="row-action" onClick={() => act('Approve PO', () => post(`/api/purchase-orders/${po.id}/approve`, {}))}><Check size={13} /></button>
+        <button className="row-action" onClick={() => act('Reject PO', () => post(`/api/purchase-orders/${po.id}/reject`, {}))}><X size={13} /></button>
+        {po.supplier_id && <button className="row-action" onClick={() => act('Vendor balance', async () => { const r = await req(`/api/suppliers/${po.supplier_id}/reconciliation`); setMsg(`${r.supplier.name}: billed ${money(r.totals.billed)}, paid ${money(r.totals.paid)}, balance ${money(r.totals.balance)}`); })}>Balance</button>}</>} />)}
+    </Section>
+    <Section title="Expense receipts" sub="Attach a receipt photo (PNG/JPEG/WebP, 512 KB) to an expense claim.">
+      <div className="ops-form">
+        <select value={form.expId || ''} onChange={e => set('expId', e.target.value)}><option value="">Choose expense…</option>
+          {expenses.map(e => <option key={e.id} value={e.id}>{e.category} · {money(e.amount)} · {e.status}{e.policy_flag ? ' · policy flag' : ''}</option>)}</select>
+        <input type="file" accept="image/png,image/jpeg,image/webp" onChange={e => { const f = e.target.files[0]; if (!f) return;
+          const reader = new FileReader(); reader.onload = () => act('Receipt upload', () => post(`/api/expenses/${form.expId}/receipt`, { receiptDataUrl: reader.result })); reader.readAsDataURL(f); }} />
+      </div>
+    </Section>
+    <Section title="Reports, audit & period close" sub="CSV exports, the immutable audit log, and the month-end checklist.">
+      <div className="ops-form">
+        {['trial-balance', 'profit-loss', 'balance-sheet', 'ap-aging', 'ar-aging'].map(k =>
+          <button key={k} className="row-action" onClick={() => act('CSV export', () => downloadAuthed(token, `/api/reports/export/${k}.csv`, `${k}.csv`))}><Download size={13} /> {k}</button>)}
+        <button className="row-action" onClick={() => act('Checklist', async () => setChecklist(await req(`/api/accounting/periods/${month}/checklist`)))}>Close checklist ({month})</button>
+      </div>
+      {checklist && checklist.items.map(i => <Row key={i.key} main={`${i.done ? '✓' : '○'} ${i.label}`} sub={`count ${i.count}`} />)}
+      {(state.audit?.auditLog || []).slice(0, 8).map(a => <Row key={a.id} main={`${a.action} · ${a.entity_type}`} sub={`${a.user_name || 'System'} · ${a.details || ''} · ${a.created_at}`} />)}
+    </Section>
+    <Section title="Quality actions & maintenance history" sub="Corrective actions from failed checks and preventive-maintenance completions.">
+      {(state.qualityActions?.actions || []).slice(0, 6).map(a => <Row key={a.id} main={a.action} sub={a.status}
+        actions={a.status === 'open' && <button className="row-action" onClick={() => act('Resolve action', () => post(`/api/quality/actions/${a.id}/resolve`))}>Resolve</button>} />)}
+      {(state.maintenanceHistory?.history || []).slice(0, 6).map(h => <Row key={h.id} main={`${h.equipment_name} serviced`} sub={`${h.completed_by_name || ''} · ${h.note || ''} · next ${h.next_due || '—'}`} />)}
+      {!state.qualityActions?.actions?.length && !state.maintenanceHistory?.history?.length && <p className="bell-empty">No corrective actions or service history yet.</p>}
+    </Section>
+    <Section title="Delivery queue" sub="Reminders and account emails waiting for a provider connection.">
+      {(state.queue?.queue || []).slice(0, 8).map(q => <Row key={q.id} main={`${q.kind} · ${q.channel}`} sub={`${q.recipient || 'no recipient'} · ${q.status}`} />)}
+      {!state.queue?.queue?.length && <p className="bell-empty">Queue is empty.</p>}
+    </Section>
+  </div>;
+}

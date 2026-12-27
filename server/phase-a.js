@@ -1,0 +1,647 @@
+// Phase A: Stage 1/2 controls. All routes tenant-scoped; branch-scoped where
+// the record carries a branch. Migrations live in db.js (idempotent).
+import express from 'express';
+import bcrypt from 'bcryptjs';
+import { createHash, randomUUID, randomBytes } from 'node:crypto';
+import { z } from 'zod';
+import QRCode from 'qrcode';
+import { PNG } from 'pngjs';
+import zlib from 'node:zlib';
+import { db } from './db.js';
+
+const cents = n => Math.round(Number(n) * 100);
+const today = () => new Date().toISOString().slice(0, 10);
+
+export function rateLimit({ windowMs = 60000, max = 300 } = {}) {
+  const hits = new Map();
+  return (req, res, next) => {
+    const isAuth = (req.originalUrl || req.path).includes('/api/auth');
+    const key = `${req.ip || 'local'}:${isAuth ? 'auth' : 'api'}`;
+    const limit = isAuth ? Math.min(max, 30) : max;
+    const now = Date.now();
+    const arr = (hits.get(key) || []).filter(t => now - t < windowMs);
+    arr.push(now); hits.set(key, arr);
+    if (arr.length > limit) return res.status(429).json({ error: 'Too many requests. Please wait a minute and try again.' });
+    next();
+  };
+}
+
+export async function notify(companyId, userIds, { kind, title, body = '', linkView = '', dedupeKey = null, branchId = null }) {
+  for (const userId of [...new Set(userIds.filter(Boolean))]) {
+    await db.execute({ sql: `INSERT OR IGNORE INTO notifications(id,company_id,branch_id,user_id,kind,title,body,link_view,dedupe_key) VALUES(?,?,?,?,?,?,?,?,?)`,
+      args: [randomUUID(), companyId, branchId, userId, kind, title, body, linkView, dedupeKey] });
+  }
+}
+export async function notifyRoles(companyId, roles, payload) {
+  const r = await db.execute({ sql: `SELECT user_id FROM memberships WHERE company_id=? AND role IN (${roles.map(() => '?').join(',')})`, args: [companyId, ...roles] });
+  await notify(companyId, r.rows.map(x => x.user_id), payload);
+}
+export async function audit(identity, action, entityType, entityId, details = '') {
+  try { await db.execute({ sql: 'INSERT INTO audit_log(id,company_id,branch_id,user_id,action,entity_type,entity_id,details) VALUES(?,?,?,?,?,?,?,?)',
+    args: [randomUUID(), identity.companyId, identity.branchId || null, identity.sub, action, entityType, entityId || null, String(details).slice(0, 500)] }); } catch {}
+}
+export async function addCostLayer(companyId, productId, warehouseId, quantity, unitCost, source = '') {
+  if (quantity > 0) await db.execute({ sql: 'INSERT INTO cost_layers(id,company_id,product_id,warehouse_id,quantity_remaining,unit_cost,source) VALUES(?,?,?,?,?,?,?)',
+    args: [randomUUID(), companyId, productId, warehouseId, quantity, Math.round(unitCost), source] });
+}
+// FIFO consumption; if layers are short (legacy stock), remaining quantity is
+// costed at the product weighted-average cost_price (documented fallback).
+export async function fifoConsume(companyId, productId, warehouseId, quantity, fallbackUnitCost = 0) {
+  let remaining = Number(quantity), cost = 0;
+  const layers = await db.execute({ sql: 'SELECT id,quantity_remaining,unit_cost FROM cost_layers WHERE company_id=? AND product_id=? AND warehouse_id=? AND quantity_remaining>0 ORDER BY created_at,rowid', args: [companyId, productId, warehouseId] });
+  for (const layer of layers.rows) {
+    if (remaining <= 0) break;
+    const take = Math.min(remaining, Number(layer.quantity_remaining));
+    cost += take * Number(layer.unit_cost); remaining -= take;
+    await db.execute({ sql: 'UPDATE cost_layers SET quantity_remaining=? WHERE id=?', args: [Number(layer.quantity_remaining) - take, layer.id] });
+  }
+  if (remaining > 0) cost += remaining * Number(fallbackUnitCost || 0);
+  return Math.round(cost);
+}
+export function validImage(dataUrl, maxBytes = 512 * 1024) {
+  if (dataUrl === null || dataUrl === '') return true;
+  const m = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl || '');
+  if (!m) return false;
+  let buf; try { buf = Buffer.from(m[2], 'base64'); } catch { return false; }
+  if (!buf.length || buf.length > maxBytes) return false;
+  if (m[1] === 'png') return buf[0] === 0x89 && buf[1] === 0x50;
+  if (m[1] === 'jpeg') return buf[0] === 0xff && buf[1] === 0xd8;
+  return buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP';
+}
+const csvCell = v => `"${String(v ?? '').replaceAll('"', '""')}"`;
+function sendCsv(res, name, rows) {
+  res.set('Content-Type', 'text/csv; charset=utf-8');
+  res.set('Content-Disposition', `attachment; filename="${name}"`);
+  res.send(rows.map(r => r.map(csvCell).join(',')).join('\n'));
+}
+
+// --- Minimal PDF writer (text + brand colour + QR vector + logo image) ---
+function pdfEscape(s) { return String(s ?? '').replace(/[^\x20-\x7E]/g, '?').replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)'); }
+function hexRgb(hex) { const m = /^#([0-9a-f]{6})$/i.exec(hex || ''); if (!m) return [0.25, 0.36, 0.24]; const n = parseInt(m[1], 16); return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]; }
+async function buildDocumentPdf({ settings, doc, lines, contactName }) {
+  const objects = []; const add = body => { objects.push(body); return objects.length; };
+  const qrText = `${settings.displayName}|${doc.number}|${doc.currency} ${(Number(doc.total) / 100).toFixed(2)}|${doc.created_at?.slice(0, 10) || today()}`;
+  const qr = QRCode.create(qrText, { errorCorrectionLevel: 'M' });
+  const [r, g, b] = hexRgb(settings.primaryColor);
+  let content = '';
+  const text = (x, y, size, str, bold = false) => { content += `BT /${bold ? 'F2' : 'F1'} ${size} Tf ${x} ${y} Td (${pdfEscape(str)}) Tj ET\n`; };
+  content += `${r} ${g} ${b} rg 0 752 595 90 re f 0 0 0 rg\n`;
+  let logoRef = null, logoW = 0, logoH = 0;
+  const m = /^data:image\/(png|jpeg);base64,(.+)$/.exec(settings.logoDataUrl || '');
+  if (m) {
+    try {
+      const buf = Buffer.from(m[2], 'base64');
+      if (m[1] === 'jpeg') {
+        // parse SOF for dimensions
+        let i = 2; while (i < buf.length - 9) { if (buf[i] !== 0xff) { i++; continue; } const marker = buf[i + 1]; const len = buf.readUInt16BE(i + 2);
+          if (marker >= 0xc0 && marker <= 0xc3) { logoH = buf.readUInt16BE(i + 5); logoW = buf.readUInt16BE(i + 7); break; } i += 2 + len; }
+        if (logoW) logoRef = { dict: `<< /Type /XObject /Subtype /Image /Width ${logoW} /Height ${logoH} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${buf.length} >>`, stream: buf };
+      } else {
+        const png = PNG.sync.read(buf); logoW = png.width; logoH = png.height;
+        const raw = Buffer.alloc(logoH * (1 + logoW * 3));
+        for (let y = 0; y < logoH; y++) { raw[y * (1 + logoW * 3)] = 0; for (let x = 0; x < logoW; x++) { const si = (y * logoW + x) * 4, di = y * (1 + logoW * 3) + 1 + x * 3; const a = png.data[si + 3] / 255;
+          raw[di] = Math.round(png.data[si] * a + 255 * (1 - a)); raw[di + 1] = Math.round(png.data[si + 1] * a + 255 * (1 - a)); raw[di + 2] = Math.round(png.data[si + 2] * a + 255 * (1 - a)); } }
+        const comp = zlib.deflateSync(raw);
+        logoRef = { dict: `<< /Type /XObject /Subtype /Image /Width ${logoW} /Height ${logoH} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length ${comp.length} >>`, stream: comp };
+      }
+    } catch { logoRef = null; }
+  }
+  content += `1 1 1 rg\n`; text(150, 800, 20, settings.displayName, true);
+  text(150, 780, 10, [settings.address, settings.phone, settings.email, settings.website].filter(Boolean).join('  ·  '));
+  content += `0 0 0 rg\n`;
+  text(40, 720, 16, `${doc.kindLabel} ${doc.number}`, true);
+  text(40, 700, 11, `Billed to: ${contactName || 'Customer'}`);
+  text(40, 684, 11, `Date: ${String(doc.created_at || today()).slice(0, 10)}   Status: ${doc.status}   Currency: ${doc.currency}`);
+  let y = 650;
+  text(40, y, 10, 'Description', true); text(330, y, 10, 'Qty', true); text(390, y, 10, 'Unit price', true); text(480, y, 10, 'Amount', true); y -= 8;
+  content += `0.8 0.8 0.8 RG 40 ${y} m 555 ${y} l S 0 0 0 RG\n`; y -= 18;
+  for (const l of lines) {
+    text(40, y, 10, String(l.description).slice(0, 52)); text(330, y, 10, String(l.quantity));
+    text(390, y, 10, (Number(l.unit_price) / 100).toFixed(2)); text(480, y, 10, (Number(l.line_total) / 100).toFixed(2)); y -= 16;
+    if (y < 220) break;
+  }
+  y -= 10;
+  const money = n => `${doc.currency} ${(Number(n) / 100).toFixed(2)}`;
+  text(390, y, 11, 'Subtotal'); text(480, y, 11, money(doc.subtotal)); y -= 16;
+  if (Number(doc.discount)) { text(390, y, 11, 'Discount'); text(480, y, 11, '-' + money(doc.discount)); y -= 16; }
+  if (Number(doc.tax)) { text(390, y, 11, `${settings.taxLabel || 'Tax'} (${(Number(doc.tax_rate_bps || 0) / 100).toFixed(2)}%)`); text(480, y, 11, money(doc.tax)); y -= 16; }
+  text(390, y, 12, 'Total', true); text(480, y, 12, money(doc.total), true); y -= 16;
+  if (doc.paid !== undefined) { text(390, y, 11, 'Paid'); text(480, y, 11, money(doc.paid)); y -= 16;
+    text(390, y, 11, 'Balance due', true); text(480, y, 11, money(Math.max(0, Number(doc.total) - Number(doc.paid) - Number(doc.credited || 0))), true); }
+  if (settings.invoiceFooter) text(40, 90, 10, settings.invoiceFooter);
+  // QR as vector modules, bottom-right
+  const modules = qr.modules, size = modules.size, cell = 90 / size, qx = 465, qy = 40;
+  content += `1 1 1 rg ${qx - 4} ${qy - 4} 98 98 re f 0 0 0 rg\n`;
+  for (let row = 0; row < size; row++) for (let col = 0; col < size; col++)
+    if (modules.get(row, col)) content += `${(qx + col * cell).toFixed(2)} ${(qy + (size - 1 - row) * cell).toFixed(2)} ${cell.toFixed(2)} ${cell.toFixed(2)} re f\n`;
+  text(465, 28, 7, 'Scan to verify');
+  const font1 = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
+  const font2 = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>');
+  let imageObj = null;
+  if (logoRef) { imageObj = add(logoRef); const scale = Math.min(90 / logoW, 64 / logoH);
+    content = `q ${(logoW * scale).toFixed(1)} 0 0 ${(logoH * scale).toFixed(1)} 40 762 cm /Im1 Do Q\n` + content; }
+  const contentObj = add({ dict: `<< /Length ${Buffer.byteLength(content)} >>`, stream: Buffer.from(content) });
+  const resources = `<< /Font << /F1 ${font1} 0 R /F2 ${font2} 0 R >>${imageObj ? ` /XObject << /Im1 ${imageObj} 0 R >>` : ''} >>`;
+  const pageObj = add(`<< /Type /Page /Parent PAGES 0 R /MediaBox [0 0 595 842] /Contents ${contentObj} 0 R /Resources ${resources} >>`);
+  const pagesObj = add(`<< /Type /Pages /Kids [${pageObj} 0 R] /Count 1 >>`);
+  objects[pageObj - 1] = objects[pageObj - 1].replace('PAGES', String(pagesObj));
+  const catalogObj = add(`<< /Type /Catalog /Pages ${pagesObj} 0 R >>`);
+  let pdf = Buffer.from('%PDF-1.4\n'); const offsets = [];
+  objects.forEach((body, i) => { offsets.push(pdf.length);
+    if (typeof body === 'string') pdf = Buffer.concat([pdf, Buffer.from(`${i + 1} 0 obj\n${body}\nendobj\n`)]);
+    else pdf = Buffer.concat([pdf, Buffer.from(`${i + 1} 0 obj\n${body.dict}\nstream\n`), body.stream, Buffer.from('\nendstream\nendobj\n')]); });
+  const xref = pdf.length;
+  pdf = Buffer.concat([pdf, Buffer.from(`xref\n0 ${objects.length + 1}\n0000000000 65535 f \n` +
+    offsets.map(o => `${String(o).padStart(10, '0')} 00000 n \n`).join('') +
+    `trailer\n<< /Size ${objects.length + 1} /Root ${catalogObj} 0 R >>\nstartxref\n${xref}\n%%EOF`)]);
+  return pdf;
+}
+
+export function registerPhaseA(app, H) {
+  const { auth, permit, branchClause, postJournal, ensureWarehouse, getCompanySettings, numberFor } = H;
+  const wrap = fn => async (req, res) => { try { await fn(req, res); } catch (e) { console.error('phase-a failed', req.path, e); res.status(e.status || 500).json({ error: e.status ? e.message : 'Something went wrong. Please try again.' }); } };
+  const err = (status, message) => Object.assign(new Error(message), { status });
+
+  // ---------- members + assignment + notifications ----------
+  app.get('/api/members', auth, wrap(async (req, res) => {
+    const r = await db.execute({ sql: 'SELECT u.id,u.name,u.email,m.role FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.company_id=? ORDER BY u.name', args: [req.identity.companyId] });
+    res.json({ members: r.rows });
+  }));
+  const assignable = { contacts: 'Contact', opportunities: 'Opportunity', 'follow-ups': 'Follow-up' };
+  for (const [route, table] of [['contacts', 'contacts'], ['opportunities', 'opportunities'], ['follow-ups', 'follow_ups']]) {
+    app.patch(`/api/${route}/:id/assign`, auth, permit('owner', 'admin', 'manager', 'sales', 'member'), wrap(async (req, res) => {
+      const p = z.object({ assignedTo: z.string().uuid().nullable() }).safeParse(req.body);
+      if (!p.success) return res.status(400).json({ error: 'Choose a team member.' });
+      if (p.data.assignedTo) {
+        const m = await db.execute({ sql: 'SELECT user_id FROM memberships WHERE company_id=? AND user_id=?', args: [req.identity.companyId, p.data.assignedTo] });
+        if (!m.rows.length) return res.status(400).json({ error: 'Choose a member of this workspace.' });
+      }
+      const scope = branchClause(req.identity);
+      const r = await db.execute({ sql: `UPDATE ${table} SET assigned_to=? WHERE id=? AND company_id=?${scope.sql}`, args: [p.data.assignedTo, req.params.id, req.identity.companyId, ...scope.args] });
+      if (!r.rowsAffected) return res.status(404).json({ error: `${assignable[route]} not found.` });
+      if (p.data.assignedTo && p.data.assignedTo !== req.identity.sub)
+        await notify(req.identity.companyId, [p.data.assignedTo], { kind: 'assignment', title: `${assignable[route]} assigned to you`, linkView: route === 'follow-ups' ? 'Follow-ups' : route === 'contacts' ? 'Contacts' : 'Opportunities', branchId: req.identity.branchId || null });
+      await audit(req.identity, 'assign', table, req.params.id, `assigned_to=${p.data.assignedTo || 'none'}`);
+      res.json({ ok: true, assignedTo: p.data.assignedTo });
+    }));
+  }
+  async function generateFollowUpNotifications(identity) {
+    const scope = branchClause(identity, 'f.');
+    const due = await db.execute({ sql: `SELECT f.id,f.title,f.due_on,f.assigned_to,f.created_by,f.branch_id FROM follow_ups f WHERE f.company_id=? AND f.status='open' AND f.due_on<=date('now','+3 days')${scope.sql}`, args: [identity.companyId, ...scope.args] });
+    for (const f of due.rows) {
+      const overdue = f.due_on < today();
+      await notify(identity.companyId, [f.assigned_to || f.created_by], { kind: 'follow_up_due',
+        title: overdue ? `Follow-up overdue: ${f.title}` : `Follow-up due ${f.due_on}: ${f.title}`,
+        linkView: 'Follow-ups', dedupeKey: `followup:${f.id}:${f.due_on}`, branchId: f.branch_id });
+    }
+  }
+  app.get('/api/notifications', auth, wrap(async (req, res) => {
+    await generateFollowUpNotifications(req.identity);
+    const r = await db.execute({ sql: 'SELECT id,kind,title,body,link_view,read_at,created_at FROM notifications WHERE company_id=? AND user_id=? ORDER BY created_at DESC LIMIT 100', args: [req.identity.companyId, req.identity.sub] });
+    res.json({ notifications: r.rows, unread: r.rows.filter(n => !n.read_at).length });
+  }));
+  app.post('/api/notifications/:id/read', auth, wrap(async (req, res) => {
+    const r = await db.execute({ sql: 'UPDATE notifications SET read_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=? AND user_id=?', args: [req.params.id, req.identity.companyId, req.identity.sub] });
+    if (!r.rowsAffected) return res.status(404).json({ error: 'Notification not found.' });
+    res.json({ ok: true });
+  }));
+  app.post('/api/notifications/read-all', auth, wrap(async (req, res) => {
+    await db.execute({ sql: 'UPDATE notifications SET read_at=CURRENT_TIMESTAMP WHERE company_id=? AND user_id=? AND read_at IS NULL', args: [req.identity.companyId, req.identity.sub] });
+    res.json({ ok: true });
+  }));
+
+  // ---------- credit notes + reminders ----------
+  app.get('/api/credit-notes', auth, wrap(async (req, res) => {
+    const scope = branchClause(req.identity, 'c.');
+    const r = await db.execute({ sql: `SELECT c.*,i.number AS invoice_number FROM credit_notes c JOIN invoices i ON i.id=c.invoice_id WHERE c.company_id=?${scope.sql} ORDER BY c.created_at DESC LIMIT 200`, args: [req.identity.companyId, ...scope.args] });
+    res.json({ creditNotes: r.rows });
+  }));
+  app.post('/api/invoices/:id/credit-notes', auth, permit('owner', 'admin', 'manager', 'accountant'), wrap(async (req, res) => {
+    const p = z.object({ amount: z.number().positive().max(100000000), reason: z.string().trim().max(400).optional(),
+      apply: z.boolean().default(true), restock: z.boolean().default(false),
+      productId: z.string().uuid().optional(), quantity: z.number().positive().optional() }).safeParse(req.body);
+    if (!p.success) return res.status(400).json({ error: 'Enter a positive credit amount.' });
+    const scope = branchClause(req.identity);
+    const inv = (await db.execute({ sql: `SELECT * FROM invoices WHERE id=? AND company_id=?${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
+    if (!inv) return res.status(404).json({ error: 'Invoice not found.' });
+    const amount = cents(p.data.amount), balance = Number(inv.total) - Number(inv.paid) - Number(inv.credited || 0);
+    if (amount > Number(inv.total) - Number(inv.credited || 0)) return res.status(400).json({ error: 'Credit cannot exceed the invoice total less earlier credits.' });
+    const taxAmount = Number(inv.tax) > 0 ? Math.round(amount * Number(inv.tax) / Number(inv.total)) : 0;
+    const id = randomUUID(), number = await numberFor(req.identity.companyId, 'credit_notes', 'CN');
+    await db.execute({ sql: 'INSERT INTO credit_notes(id,company_id,branch_id,invoice_id,number,amount,tax_amount,reason,status,restock,created_by,applied_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+      args: [id, req.identity.companyId, inv.branch_id, inv.id, number, amount, taxAmount, p.data.reason || '', p.data.apply ? 'applied' : 'issued', p.data.restock ? 1 : 0, req.identity.sub, p.data.apply ? new Date().toISOString() : null] });
+    if (p.data.apply) {
+      const credited = Number(inv.credited || 0) + amount;
+      const status = Number(inv.total) - Number(inv.paid) - credited <= 0 ? 'paid' : Number(inv.paid) > 0 ? 'partial' : 'unpaid';
+      await db.execute({ sql: 'UPDATE invoices SET credited=?,status=? WHERE id=? AND company_id=?', args: [credited, status, inv.id, req.identity.companyId] });
+    }
+    const lines = [{ code: '4000', debit: amount - taxAmount }];
+    if (taxAmount) lines.push({ code: '2100', debit: taxAmount });
+    lines.push({ code: '1100', credit: amount });
+    await postJournal(req.identity, { description: `Credit note ${number} for ${inv.number}`, sourceType: 'credit_note', sourceId: id, lines: lines.filter(l => (l.debit || l.credit) > 0) });
+    if (p.data.restock && p.data.productId && p.data.quantity) {
+      const prod = (await db.execute({ sql: 'SELECT id,cost_price FROM products WHERE id=? AND company_id=?', args: [p.data.productId, req.identity.companyId] })).rows[0];
+      if (!prod) return res.status(400).json({ error: 'Restock product not found in this workspace.' });
+      const wh = await ensureWarehouse(req.identity.companyId, inv.branch_id || null);
+      await db.execute({ sql: `INSERT INTO stock_movements(id,company_id,product_id,warehouse_id,branch_id,quantity,kind,note,reference,created_by) VALUES(?,?,?,?,?,?,'adjustment',?,?,?)`,
+        args: [randomUUID(), req.identity.companyId, prod.id, wh.id, wh.branch_id, p.data.quantity, `Credit note ${number} return`, number, req.identity.sub] });
+      await addCostLayer(req.identity.companyId, prod.id, wh.id, p.data.quantity, prod.cost_price, number);
+    }
+    await audit(req.identity, 'credit_note_issued', 'invoices', inv.id, `${number} amount=${amount}`);
+    res.status(201).json({ creditNote: { id, number, amount, taxAmount, status: p.data.apply ? 'applied' : 'issued', invoiceBalance: Math.max(0, balance - (p.data.apply ? amount : 0)) } });
+  }));
+  app.get('/api/invoices/reminders/list', auth, wrap(async (req, res) => {
+    const scope = branchClause(req.identity, 'i.');
+    const r = await db.execute({ sql: `SELECT i.id,i.number,i.total,i.paid,i.credited,i.due_date,i.currency,c.name AS contact_name,c.email AS contact_email,
+      CASE WHEN i.due_date<date('now') THEN 'overdue' ELSE 'due_soon' END AS reminder_state
+      FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id WHERE i.company_id=? AND i.status IN ('unpaid','partial') AND i.due_date IS NOT NULL AND i.due_date<=date('now','+7 days')${scope.sql} ORDER BY i.due_date`, args: [req.identity.companyId, ...scope.args] });
+    res.json({ reminders: r.rows });
+  }));
+  app.post('/api/invoices/:id/remind', auth, permit('owner', 'admin', 'manager', 'sales', 'accountant'), wrap(async (req, res) => {
+    const p = z.object({ channel: z.enum(['email', 'whatsapp']).default('email') }).safeParse(req.body || {});
+    const scope = branchClause(req.identity, 'i.');
+    const inv = (await db.execute({ sql: `SELECT i.*,c.name AS contact_name,c.email AS contact_email,c.phone AS contact_phone FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id WHERE i.id=? AND i.company_id=?${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
+    if (!inv) return res.status(404).json({ error: 'Invoice not found.' });
+    const settings = await getCompanySettings(req.identity.companyId);
+    const balance = Number(inv.total) - Number(inv.paid) - Number(inv.credited || 0);
+    const id = randomUUID();
+    await db.execute({ sql: 'INSERT INTO delivery_queue(id,company_id,channel,recipient,subject,body,kind,reference_id,created_by) VALUES(?,?,?,?,?,?,?,?,?)',
+      args: [id, req.identity.companyId, p.data.channel, p.data.channel === 'email' ? (inv.contact_email || '') : (inv.contact_phone || ''),
+        `Payment reminder: ${inv.number}`, `Hello ${inv.contact_name || 'customer'}, invoice ${inv.number} from ${settings.displayName} has a balance of ${inv.currency} ${(balance / 100).toFixed(2)} due ${inv.due_date || ''}. Thank you.`,
+        'invoice_reminder', inv.id, req.identity.sub] });
+    await audit(req.identity, 'invoice_reminder_queued', 'invoices', inv.id, p.data.channel);
+    res.status(201).json({ reminder: { id, channel: p.data.channel, status: 'pending_provider', balance } });
+  }));
+  app.get('/api/delivery-queue', auth, permit('owner', 'admin', 'manager', 'accountant'), wrap(async (req, res) => {
+    const r = await db.execute({ sql: 'SELECT id,channel,recipient,subject,kind,status,created_at FROM delivery_queue WHERE company_id=? ORDER BY created_at DESC LIMIT 100', args: [req.identity.companyId] });
+    res.json({ queue: r.rows });
+  }));
+
+  // ---------- PDF documents ----------
+  for (const [route, table, lineTable, label] of [['invoices', 'invoices', 'invoice_lines', 'Invoice'], ['quotes', 'quotes', 'quote_lines', 'Quote']]) {
+    app.get(`/api/${route}/:id/pdf`, auth, wrap(async (req, res) => {
+      const scope = branchClause(req.identity, 'd.');
+      const doc = (await db.execute({ sql: `SELECT d.*,c.name AS contact_name FROM ${table} d LEFT JOIN contacts c ON c.id=d.contact_id WHERE d.id=? AND d.company_id=?${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
+      if (!doc) return res.status(404).json({ error: `${label} not found.` });
+      const lines = (await db.execute({ sql: `SELECT * FROM ${lineTable} WHERE ${route === 'invoices' ? 'invoice' : 'quote'}_id=?`, args: [doc.id] })).rows;
+      const settings = await getCompanySettings(req.identity.companyId);
+      const pdf = await buildDocumentPdf({ settings, doc: { ...doc, kindLabel: label }, lines, contactName: doc.contact_name });
+      res.set('Content-Type', 'application/pdf');
+      res.set('Content-Disposition', `attachment; filename="${doc.number}.pdf"`);
+      res.send(pdf);
+    }));
+  }
+
+  // ---------- POS drawer, refunds, receipt ----------
+  app.post('/api/pos/drawer/open', auth, permit('owner', 'admin', 'manager', 'cashier'), wrap(async (req, res) => {
+    const p = z.object({ openingCash: z.number().nonnegative().max(100000000).default(0) }).safeParse(req.body || {});
+    const open = await db.execute({ sql: "SELECT id FROM pos_drawer_sessions WHERE company_id=? AND opened_by=? AND status='open'", args: [req.identity.companyId, req.identity.sub] });
+    if (open.rows.length) return res.status(409).json({ error: 'You already have an open drawer session.', sessionId: open.rows[0].id });
+    const id = randomUUID();
+    await db.execute({ sql: 'INSERT INTO pos_drawer_sessions(id,company_id,branch_id,opened_by,opening_cash) VALUES(?,?,?,?,?)', args: [id, req.identity.companyId, req.identity.branchId || null, req.identity.sub, cents(p.data.openingCash)] });
+    await audit(req.identity, 'drawer_opened', 'pos_drawer_sessions', id, `opening=${cents(p.data.openingCash)}`);
+    res.status(201).json({ session: { id, status: 'open', openingCash: cents(p.data.openingCash) } });
+  }));
+  app.get('/api/pos/drawer/current', auth, wrap(async (req, res) => {
+    const r = await db.execute({ sql: "SELECT * FROM pos_drawer_sessions WHERE company_id=? AND opened_by=? AND status='open' ORDER BY opened_at DESC LIMIT 1", args: [req.identity.companyId, req.identity.sub] });
+    res.json({ session: r.rows[0] || null });
+  }));
+  app.post('/api/pos/drawer/:id/close', auth, permit('owner', 'admin', 'manager', 'cashier'), wrap(async (req, res) => {
+    const p = z.object({ countedCash: z.number().nonnegative().max(100000000), note: z.string().trim().max(400).optional() }).safeParse(req.body);
+    if (!p.success) return res.status(400).json({ error: 'Enter the counted cash.' });
+    const s = (await db.execute({ sql: "SELECT * FROM pos_drawer_sessions WHERE id=? AND company_id=? AND status='open'", args: [req.params.id, req.identity.companyId] })).rows[0];
+    if (!s) return res.status(404).json({ error: 'Open drawer session not found.' });
+    const cashIn = Number((await db.execute({ sql: "SELECT COALESCE(SUM(amount),0) AS t FROM payments WHERE company_id=? AND drawer_session_id=? AND method='cash'", args: [req.identity.companyId, s.id] })).rows[0].t);
+    const cashOut = Number((await db.execute({ sql: "SELECT COALESCE(SUM(amount),0) AS t FROM pos_refunds WHERE company_id=? AND drawer_session_id=? AND method='cash'", args: [req.identity.companyId, s.id] })).rows[0].t);
+    const expected = Number(s.opening_cash) + cashIn - cashOut, counted = cents(p.data.countedCash), variance = counted - expected;
+    await db.execute({ sql: "UPDATE pos_drawer_sessions SET status='closed',expected_cash=?,counted_cash=?,variance=?,closed_at=CURRENT_TIMESTAMP,closed_by=?,note=? WHERE id=? AND company_id=?",
+      args: [expected, counted, variance, req.identity.sub, p.data.note || '', s.id, req.identity.companyId] });
+    await audit(req.identity, 'drawer_closed', 'pos_drawer_sessions', s.id, `expected=${expected} counted=${counted} variance=${variance}`);
+    if (variance !== 0) await notifyRoles(req.identity.companyId, ['owner', 'admin', 'manager'], { kind: 'drawer_variance', title: `Cash drawer variance: ${(variance / 100).toFixed(2)}`, linkView: 'Point of sale' });
+    res.json({ session: { id: s.id, status: 'closed', expectedCash: expected, countedCash: counted, variance } });
+  }));
+  app.post('/api/pos/refunds', auth, permit('owner', 'admin', 'manager', 'cashier'), wrap(async (req, res) => {
+    const p = z.object({ invoiceId: z.string().uuid(), amount: z.number().positive().max(100000000), method: z.enum(['cash', 'card', 'bank', 'other']).default('cash'),
+      reason: z.string().trim().max(400).optional(), restock: z.boolean().default(false), productId: z.string().uuid().optional(), quantity: z.number().positive().optional() }).safeParse(req.body);
+    if (!p.success) return res.status(400).json({ error: 'Choose a sale and a positive refund amount.' });
+    const scope = branchClause(req.identity);
+    const inv = (await db.execute({ sql: `SELECT * FROM invoices WHERE id=? AND company_id=?${scope.sql}`, args: [p.data.invoiceId, req.identity.companyId, ...scope.args] })).rows[0];
+    if (!inv) return res.status(404).json({ error: 'Sale invoice not found.' });
+    const prior = Number((await db.execute({ sql: 'SELECT COALESCE(SUM(amount),0) AS t FROM pos_refunds WHERE company_id=? AND invoice_id=?', args: [req.identity.companyId, inv.id] })).rows[0].t);
+    const amount = cents(p.data.amount);
+    if (amount > Number(inv.paid) - prior) return res.status(400).json({ error: 'Refund cannot exceed the amount paid less earlier refunds.' });
+    const drawer = (await db.execute({ sql: "SELECT id FROM pos_drawer_sessions WHERE company_id=? AND opened_by=? AND status='open' LIMIT 1", args: [req.identity.companyId, req.identity.sub] })).rows[0];
+    const id = randomUUID();
+    await db.execute({ sql: 'INSERT INTO pos_refunds(id,company_id,branch_id,invoice_id,amount,method,reason,restocked,drawer_session_id,created_by) VALUES(?,?,?,?,?,?,?,?,?,?)',
+      args: [id, req.identity.companyId, inv.branch_id, inv.id, amount, p.data.method, p.data.reason || '', p.data.restock ? 1 : 0, drawer?.id || null, req.identity.sub] });
+    const paid = Number(inv.paid) - amount;
+    const status = Number(inv.total) - paid - Number(inv.credited || 0) <= 0 ? 'paid' : paid > 0 ? 'partial' : 'unpaid';
+    await db.execute({ sql: 'UPDATE invoices SET paid=?,status=? WHERE id=? AND company_id=?', args: [paid, status, inv.id, req.identity.companyId] });
+    await postJournal(req.identity, { description: `POS refund ${inv.number}`, sourceType: 'pos_refund', sourceId: id, lines: [{ code: '4000', debit: amount }, { code: '1000', credit: amount }] });
+    if (p.data.restock && p.data.productId && p.data.quantity) {
+      const prod = (await db.execute({ sql: 'SELECT id,cost_price FROM products WHERE id=? AND company_id=?', args: [p.data.productId, req.identity.companyId] })).rows[0];
+      if (!prod) return res.status(400).json({ error: 'Restock product not found.' });
+      const wh = await ensureWarehouse(req.identity.companyId, inv.branch_id || null);
+      await db.execute({ sql: `INSERT INTO stock_movements(id,company_id,product_id,warehouse_id,branch_id,quantity,kind,note,reference,created_by) VALUES(?,?,?,?,?,?,'adjustment',?,?,?)`,
+        args: [randomUUID(), req.identity.companyId, prod.id, wh.id, wh.branch_id, p.data.quantity, 'POS refund restock', inv.number, req.identity.sub] });
+      await addCostLayer(req.identity.companyId, prod.id, wh.id, p.data.quantity, prod.cost_price, inv.number);
+      const cogsBack = Math.round(Number(prod.cost_price) * p.data.quantity);
+      if (cogsBack > 0) await postJournal(req.identity, { description: `COGS reversal ${inv.number}`, sourceType: 'pos_refund_cogs', sourceId: id, lines: [{ code: '1200', debit: cogsBack }, { code: '5000', credit: cogsBack }] });
+    }
+    await audit(req.identity, 'pos_refund', 'invoices', inv.id, `amount=${amount}`);
+    res.status(201).json({ refund: { id, amount, method: p.data.method, invoiceStatus: status } });
+  }));
+  app.get('/api/pos/sales/:id/receipt', auth, wrap(async (req, res) => {
+    const scope = branchClause(req.identity, 'i.');
+    const inv = (await db.execute({ sql: `SELECT i.*,c.name AS contact_name FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id WHERE i.id=? AND i.company_id=?${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
+    if (!inv) return res.status(404).json({ error: 'Sale not found.' });
+    const [lines, payments, refunds, settings] = await Promise.all([
+      db.execute({ sql: 'SELECT description,quantity,unit_price,line_total,tax_amount FROM invoice_lines WHERE invoice_id=?', args: [inv.id] }),
+      db.execute({ sql: 'SELECT amount,method,created_at FROM payments WHERE invoice_id=? AND company_id=?', args: [inv.id, req.identity.companyId] }),
+      db.execute({ sql: 'SELECT amount,method,created_at FROM pos_refunds WHERE invoice_id=? AND company_id=?', args: [inv.id, req.identity.companyId] }),
+      getCompanySettings(req.identity.companyId)]);
+    res.json({ receipt: { invoice: inv, lines: lines.rows, payments: payments.rows, refunds: refunds.rows, settings } });
+  }));
+
+  // ---------- inventory: reservations, returns, low stock, cost layers ----------
+  app.get('/api/inventory/low-stock', auth, wrap(async (req, res) => {
+    const r = await db.execute({ sql: `SELECT p.id,p.name,p.sku,p.reorder_point,COALESCE(SUM(sm.quantity),0) AS on_hand,
+      COALESCE((SELECT SUM(quantity) FROM stock_reservations WHERE company_id=p.company_id AND product_id=p.id AND status='active'),0) AS reserved
+      FROM products p LEFT JOIN stock_movements sm ON sm.product_id=p.id AND sm.company_id=p.company_id
+      WHERE p.company_id=? AND p.is_active=1 GROUP BY p.id HAVING on_hand<=p.reorder_point ORDER BY on_hand`, args: [req.identity.companyId] });
+    res.json({ lowStock: r.rows });
+  }));
+  app.get('/api/inventory/reservations', auth, wrap(async (req, res) => {
+    const scope = branchClause(req.identity, 'r.');
+    const r = await db.execute({ sql: `SELECT r.*,p.name AS product_name,w.name AS warehouse_name FROM stock_reservations r JOIN products p ON p.id=r.product_id JOIN warehouses w ON w.id=r.warehouse_id WHERE r.company_id=?${scope.sql} ORDER BY r.created_at DESC LIMIT 200`, args: [req.identity.companyId, ...scope.args] });
+    res.json({ reservations: r.rows });
+  }));
+  app.post('/api/inventory/reservations', auth, permit('owner', 'admin', 'manager', 'sales', 'cashier', 'accountant'), wrap(async (req, res) => {
+    const p = z.object({ productId: z.string().uuid(), warehouseId: z.string().uuid().optional(), quantity: z.number().positive().max(1000000),
+      referenceType: z.enum(['quote', 'order', 'manual']).default('manual'), referenceId: z.string().max(100).optional() }).safeParse(req.body);
+    if (!p.success) return res.status(400).json({ error: 'Choose a product and quantity to reserve.' });
+    const prod = (await db.execute({ sql: 'SELECT id,name FROM products WHERE id=? AND company_id=? AND is_active=1', args: [p.data.productId, req.identity.companyId] })).rows[0];
+    if (!prod) return res.status(404).json({ error: 'Product not found in this workspace.' });
+    const wh = p.data.warehouseId
+      ? (await db.execute({ sql: 'SELECT id,branch_id FROM warehouses WHERE id=? AND company_id=? AND is_active=1', args: [p.data.warehouseId, req.identity.companyId] })).rows[0]
+      : await ensureWarehouse(req.identity.companyId, req.identity.branchId || null);
+    if (!wh) return res.status(400).json({ error: 'Choose a warehouse in this workspace.' });
+    const onHand = Number((await db.execute({ sql: 'SELECT COALESCE(SUM(quantity),0) AS q FROM stock_movements WHERE company_id=? AND product_id=? AND warehouse_id=?', args: [req.identity.companyId, prod.id, wh.id] })).rows[0].q);
+    const reserved = Number((await db.execute({ sql: "SELECT COALESCE(SUM(quantity),0) AS q FROM stock_reservations WHERE company_id=? AND product_id=? AND warehouse_id=? AND status='active'", args: [req.identity.companyId, prod.id, wh.id] })).rows[0].q);
+    if (p.data.quantity > onHand - reserved) return res.status(409).json({ error: `Only ${onHand - reserved} available to reserve.` });
+    const id = randomUUID();
+    await db.execute({ sql: 'INSERT INTO stock_reservations(id,company_id,branch_id,product_id,warehouse_id,quantity,reference_type,reference_id,created_by) VALUES(?,?,?,?,?,?,?,?,?)',
+      args: [id, req.identity.companyId, wh.branch_id, prod.id, wh.id, p.data.quantity, p.data.referenceType, p.data.referenceId || null, req.identity.sub] });
+    res.status(201).json({ reservation: { id, status: 'active', quantity: p.data.quantity, availableAfter: onHand - reserved - p.data.quantity } });
+  }));
+  for (const action of ['release', 'fulfil']) {
+    app.post(`/api/inventory/reservations/:id/${action}`, auth, permit('owner', 'admin', 'manager', 'sales', 'cashier', 'accountant'), wrap(async (req, res) => {
+      const scope = branchClause(req.identity);
+      const r0 = (await db.execute({ sql: `SELECT * FROM stock_reservations WHERE id=? AND company_id=? AND status='active'${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
+      if (!r0) return res.status(404).json({ error: 'Active reservation not found.' });
+      if (action === 'fulfil') {
+        await db.execute({ sql: `INSERT INTO stock_movements(id,company_id,product_id,warehouse_id,branch_id,quantity,kind,note,reference,created_by) VALUES(?,?,?,?,?,?,'sale',?,?,?)`,
+          args: [randomUUID(), req.identity.companyId, r0.product_id, r0.warehouse_id, r0.branch_id, -Number(r0.quantity), 'Reservation fulfilled', r0.reference_id || r0.id, req.identity.sub] });
+        const prod = (await db.execute({ sql: 'SELECT cost_price FROM products WHERE id=?', args: [r0.product_id] })).rows[0];
+        await fifoConsume(req.identity.companyId, r0.product_id, r0.warehouse_id, Number(r0.quantity), prod?.cost_price || 0);
+      }
+      await db.execute({ sql: 'UPDATE stock_reservations SET status=?,resolved_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=?', args: [action === 'release' ? 'released' : 'fulfilled', r0.id, req.identity.companyId] });
+      res.json({ ok: true, status: action === 'release' ? 'released' : 'fulfilled' });
+    }));
+  }
+  app.post('/api/inventory/returns', auth, permit('owner', 'admin', 'manager', 'cashier', 'accountant'), wrap(async (req, res) => {
+    const p = z.object({ productId: z.string().uuid(), quantity: z.number().positive().max(1000000), warehouseId: z.string().uuid().optional(),
+      reason: z.string().trim().max(400).optional(), exchangeProductId: z.string().uuid().optional(), exchangeQuantity: z.number().positive().optional() }).safeParse(req.body);
+    if (!p.success) return res.status(400).json({ error: 'Choose the returned product and quantity.' });
+    const prod = (await db.execute({ sql: 'SELECT id,cost_price FROM products WHERE id=? AND company_id=?', args: [p.data.productId, req.identity.companyId] })).rows[0];
+    if (!prod) return res.status(404).json({ error: 'Product not found in this workspace.' });
+    const wh = p.data.warehouseId
+      ? (await db.execute({ sql: 'SELECT id,branch_id FROM warehouses WHERE id=? AND company_id=?', args: [p.data.warehouseId, req.identity.companyId] })).rows[0]
+      : await ensureWarehouse(req.identity.companyId, req.identity.branchId || null);
+    if (!wh) return res.status(400).json({ error: 'Choose a warehouse in this workspace.' });
+    await db.execute({ sql: `INSERT INTO stock_movements(id,company_id,product_id,warehouse_id,branch_id,quantity,kind,note,created_by) VALUES(?,?,?,?,?,?,'adjustment',?,?)`,
+      args: [randomUUID(), req.identity.companyId, prod.id, wh.id, wh.branch_id, p.data.quantity, `Customer return${p.data.reason ? ': ' + p.data.reason : ''}`, req.identity.sub] });
+    await addCostLayer(req.identity.companyId, prod.id, wh.id, p.data.quantity, prod.cost_price, 'customer-return');
+    let exchanged = false;
+    if (p.data.exchangeProductId && p.data.exchangeQuantity) {
+      const ex = (await db.execute({ sql: 'SELECT id,cost_price FROM products WHERE id=? AND company_id=?', args: [p.data.exchangeProductId, req.identity.companyId] })).rows[0];
+      if (!ex) return res.status(404).json({ error: 'Exchange product not found.' });
+      await db.execute({ sql: `INSERT INTO stock_movements(id,company_id,product_id,warehouse_id,branch_id,quantity,kind,note,created_by) VALUES(?,?,?,?,?,?,'sale',?,?)`,
+        args: [randomUUID(), req.identity.companyId, ex.id, wh.id, wh.branch_id, -p.data.exchangeQuantity, 'Customer exchange out', req.identity.sub] });
+      await fifoConsume(req.identity.companyId, ex.id, wh.id, p.data.exchangeQuantity, ex.cost_price);
+      exchanged = true;
+    }
+    await audit(req.identity, 'customer_return', 'products', prod.id, `qty=${p.data.quantity} exchange=${exchanged}`);
+    res.status(201).json({ ok: true, restocked: p.data.quantity, exchanged });
+  }));
+  app.get('/api/inventory/cost-layers', auth, permit('owner', 'admin', 'manager', 'accountant'), wrap(async (req, res) => {
+    const r = await db.execute({ sql: `SELECT cl.*,p.name AS product_name,w.name AS warehouse_name FROM cost_layers cl JOIN products p ON p.id=cl.product_id JOIN warehouses w ON w.id=cl.warehouse_id WHERE cl.company_id=? AND cl.quantity_remaining>0 ORDER BY cl.created_at LIMIT 300`, args: [req.identity.companyId] });
+    res.json({ costLayers: r.rows, model: 'FIFO layers; legacy stock without layers falls back to product weighted-average cost.' });
+  }));
+
+  // ---------- purchasing approvals + vendor reconciliation ----------
+  app.post('/api/purchase-orders/:id/submit-approval', auth, permit('owner', 'admin', 'manager', 'accountant'), wrap(async (req, res) => {
+    const scope = branchClause(req.identity);
+    const po = (await db.execute({ sql: `SELECT * FROM purchase_orders WHERE id=? AND company_id=?${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
+    if (!po) return res.status(404).json({ error: 'Purchase order not found.' });
+    const settings = await getCompanySettings(req.identity.companyId);
+    const threshold = Number(settings.poApprovalThresholdCents || 0);
+    if (!threshold || Number(po.total) <= threshold) {
+      await db.execute({ sql: "UPDATE purchase_orders SET approval_status='approved',approved_by=?,approved_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=?", args: [req.identity.sub, po.id, req.identity.companyId] });
+      return res.json({ approvalStatus: 'approved', autoApproved: true, threshold });
+    }
+    const id = randomUUID();
+    await db.execute({ sql: 'INSERT INTO approval_requests(id,company_id,branch_id,kind,reference_id,amount,requested_by) VALUES(?,?,?,?,?,?,?)',
+      args: [id, req.identity.companyId, po.branch_id, 'purchase_order', po.id, po.total, req.identity.sub] });
+    await db.execute({ sql: "UPDATE purchase_orders SET approval_status='pending' WHERE id=? AND company_id=?", args: [po.id, req.identity.companyId] });
+    await notifyRoles(req.identity.companyId, ['owner', 'admin', 'manager'], { kind: 'approval_request', title: `Purchase order ${po.number} needs approval`, body: `Total ${(Number(po.total) / 100).toFixed(2)} is above the approval threshold.`, linkView: 'Purchasing', branchId: po.branch_id });
+    res.status(201).json({ approvalStatus: 'pending', approvalRequestId: id, threshold });
+  }));
+  for (const decision of ['approve', 'reject']) {
+    app.post(`/api/purchase-orders/:id/${decision}`, auth, permit('owner', 'admin', 'manager'), wrap(async (req, res) => {
+      const p = z.object({ note: z.string().trim().max(400).optional() }).safeParse(req.body || {});
+      const scope = branchClause(req.identity);
+      const po = (await db.execute({ sql: `SELECT * FROM purchase_orders WHERE id=? AND company_id=? AND approval_status='pending'${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
+      if (!po) return res.status(404).json({ error: 'Purchase order awaiting approval not found.' });
+      const status = decision === 'approve' ? 'approved' : 'rejected';
+      await db.execute({ sql: 'UPDATE purchase_orders SET approval_status=?,approved_by=?,approved_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=?', args: [status, req.identity.sub, po.id, req.identity.companyId] });
+      await db.execute({ sql: "UPDATE approval_requests SET status=?,decided_by=?,decision_note=?,decided_at=CURRENT_TIMESTAMP WHERE company_id=? AND kind='purchase_order' AND reference_id=? AND status='pending'",
+        args: [status, req.identity.sub, p.data.note || '', req.identity.companyId, po.id] });
+      if (po.created_by && po.created_by !== req.identity.sub)
+        await notify(req.identity.companyId, [po.created_by], { kind: 'approval_decision', title: `Purchase order ${po.number} ${status}`, linkView: 'Purchasing', branchId: po.branch_id });
+      await audit(req.identity, `po_${status}`, 'purchase_orders', po.id, p.data.note || '');
+      res.json({ ok: true, approvalStatus: status });
+    }));
+  }
+  app.get('/api/suppliers/:id/reconciliation', auth, permit('owner', 'admin', 'manager', 'accountant'), wrap(async (req, res) => {
+    const supplier = (await db.execute({ sql: 'SELECT id,name FROM suppliers WHERE id=? AND company_id=?', args: [req.params.id, req.identity.companyId] })).rows[0];
+    if (!supplier) return res.status(404).json({ error: 'Supplier not found.' });
+    const bills = (await db.execute({ sql: 'SELECT id,number,total,paid,status,due_date,created_at FROM supplier_bills WHERE company_id=? AND supplier_id=? ORDER BY created_at', args: [req.identity.companyId, supplier.id] })).rows;
+    const payments = (await db.execute({ sql: `SELECT p.id,p.amount,p.method,p.reference,p.created_at,b.number AS bill_number FROM supplier_bill_payments p JOIN supplier_bills b ON b.id=p.supplier_bill_id WHERE p.company_id=? AND b.supplier_id=? ORDER BY p.created_at`, args: [req.identity.companyId, supplier.id] })).rows;
+    const billed = bills.reduce((n, b) => n + Number(b.total), 0), paid = payments.reduce((n, x) => n + Number(x.amount), 0);
+    res.json({ supplier, bills, payments, totals: { billed, paid, balance: billed - paid } });
+  }));
+
+  // ---------- expenses receipt ----------
+  app.post('/api/expenses/:id/receipt', auth, express.json({ limit: '900kb' }), wrap(async (req, res) => {
+    const p = z.object({ receiptDataUrl: z.string().max(760000).nullable() }).safeParse(req.body);
+    if (!p.success || !validImage(p.data.receiptDataUrl)) return res.status(400).json({ error: 'Receipt must be a PNG, JPEG or WebP image up to 512 KB.' });
+    const scope = branchClause(req.identity);
+    const r = await db.execute({ sql: `UPDATE expenses SET receipt_data_url=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=?${scope.sql}`, args: [p.data.receiptDataUrl, req.params.id, req.identity.companyId, ...scope.args] });
+    if (!r.rowsAffected) return res.status(404).json({ error: 'Expense not found.' });
+    res.json({ ok: true, hasReceipt: !!p.data.receiptDataUrl });
+  }));
+
+  // ---------- reports CSV, audit, period checklist ----------
+  app.get('/api/reports/export/:kind', auth, permit('owner', 'admin', 'accountant'), wrap(async (req, res) => {
+    const kind = req.params.kind.replace(/\.csv$/, '');
+    const scope = branchClause(req.identity, 'j.');
+    if (['trial-balance', 'profit-loss', 'balance-sheet'].includes(kind)) {
+      const r = await db.execute({ sql: `SELECT a.code,a.name,a.type,COALESCE(SUM(CASE WHEN j.status='posted' THEN l.debit ELSE 0 END),0) AS debit,COALESCE(SUM(CASE WHEN j.status='posted' THEN l.credit ELSE 0 END),0) AS credit
+        FROM accounts a LEFT JOIN journal_lines l ON l.account_id=a.id LEFT JOIN journal_entries j ON j.id=l.journal_entry_id AND j.company_id=a.company_id${scope.sql}
+        WHERE a.company_id=? GROUP BY a.id ORDER BY a.code`, args: [...scope.args, req.identity.companyId] });
+      let rows = r.rows;
+      if (kind === 'profit-loss') rows = rows.filter(a => ['revenue', 'expense'].includes(a.type));
+      if (kind === 'balance-sheet') rows = rows.filter(a => ['asset', 'liability', 'equity'].includes(a.type));
+      return sendCsv(res, `${kind}.csv`, [['Code', 'Account', 'Type', 'Debit', 'Credit', 'Balance'],
+        ...rows.map(a => [a.code, a.name, a.type, (Number(a.debit) / 100).toFixed(2), (Number(a.credit) / 100).toFixed(2),
+          ((['asset', 'expense'].includes(a.type) ? Number(a.debit) - Number(a.credit) : Number(a.credit) - Number(a.debit)) / 100).toFixed(2)])]);
+    }
+    if (kind === 'ap-aging') {
+      const r = await db.execute({ sql: `SELECT b.number,s.name AS supplier,b.due_date,b.total,b.paid,(b.total-b.paid) AS balance FROM supplier_bills b JOIN suppliers s ON s.id=b.supplier_id WHERE b.company_id=? AND b.status IN ('open','partial') ORDER BY b.due_date`, args: [req.identity.companyId] });
+      return sendCsv(res, 'ap-aging.csv', [['Bill', 'Supplier', 'Due date', 'Total', 'Paid', 'Balance'], ...r.rows.map(b => [b.number, b.supplier, b.due_date || '', (b.total / 100).toFixed(2), (b.paid / 100).toFixed(2), (b.balance / 100).toFixed(2)])]);
+    }
+    if (kind === 'ar-aging') {
+      const r = await db.execute({ sql: `SELECT i.number,c.name AS customer,i.due_date,i.total,i.paid,i.credited,(i.total-i.paid-i.credited) AS balance FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id WHERE i.company_id=? AND i.status IN ('unpaid','partial') ORDER BY i.due_date`, args: [req.identity.companyId] });
+      return sendCsv(res, 'ar-aging.csv', [['Invoice', 'Customer', 'Due date', 'Total', 'Paid', 'Credited', 'Balance'], ...r.rows.map(b => [b.number, b.customer || '', b.due_date || '', (b.total / 100).toFixed(2), (b.paid / 100).toFixed(2), (Number(b.credited || 0) / 100).toFixed(2), (b.balance / 100).toFixed(2)])]);
+    }
+    return res.status(404).json({ error: 'Unknown export.' });
+  }));
+  app.get('/api/audit-log', auth, permit('owner', 'admin', 'accountant'), wrap(async (req, res) => {
+    const r = await db.execute({ sql: 'SELECT a.id,a.action,a.entity_type,a.entity_id,a.details,a.created_at,u.name AS user_name FROM audit_log a LEFT JOIN users u ON u.id=a.user_id WHERE a.company_id=? ORDER BY a.created_at DESC LIMIT 200', args: [req.identity.companyId] });
+    res.json({ auditLog: r.rows });
+  }));
+  app.get('/api/accounting/periods/:month/checklist', auth, permit('owner', 'admin', 'accountant'), wrap(async (req, res) => {
+    const month = req.params.month;
+    if (!/^\d{4}-\d{2}$/.test(month)) return res.status(400).json({ error: 'Use YYYY-MM.' });
+    const q = async (sql, args = []) => Number((await db.execute({ sql, args: [req.identity.companyId, ...args] })).rows[0].n);
+    const [pendingExpenses, openBills, unpaidInvoices, journals, period] = await Promise.all([
+      q("SELECT COUNT(*) AS n FROM expenses WHERE company_id=? AND status='pending' AND substr(occurred_on,1,7)=?", [month]),
+      q("SELECT COUNT(*) AS n FROM supplier_bills WHERE company_id=? AND status IN ('open','partial')"),
+      q("SELECT COUNT(*) AS n FROM invoices WHERE company_id=? AND status IN ('unpaid','partial')"),
+      q("SELECT COUNT(*) AS n FROM journal_entries WHERE company_id=? AND status='posted' AND substr(entry_date,1,7)=?", [month]),
+      db.execute({ sql: 'SELECT status FROM accounting_periods WHERE company_id=? AND month=?', args: [req.identity.companyId, month] })]);
+    const items = [
+      { key: 'expenses_decided', label: 'All expenses for the month decided', done: pendingExpenses === 0, count: pendingExpenses },
+      { key: 'supplier_bills_reviewed', label: 'Open supplier bills reviewed', done: openBills === 0, count: openBills },
+      { key: 'receivables_reviewed', label: 'Unpaid invoices reviewed / reminders sent', done: unpaidInvoices === 0, count: unpaidInvoices },
+      { key: 'journals_posted', label: 'Journal entries posted for the month', done: journals > 0, count: journals },
+      { key: 'period_closed', label: 'Period closed', done: period.rows[0]?.status === 'closed', count: period.rows[0]?.status === 'closed' ? 1 : 0 }];
+    res.json({ month, status: period.rows[0]?.status || 'open', items, readyToClose: items.slice(0, 4).every(i => i.done) });
+  }));
+
+  // ---------- manufacturing costing, quality actions, maintenance history ----------
+  app.post('/api/manufacturing/orders/:id/costs', auth, permit('owner', 'admin', 'manager', 'accountant'), wrap(async (req, res) => {
+    const p = z.object({ labourCost: z.number().nonnegative().max(100000000).default(0), overheadCost: z.number().nonnegative().max(100000000).default(0) }).safeParse(req.body || {});
+    const scope = branchClause(req.identity);
+    const wo = (await db.execute({ sql: `SELECT * FROM work_orders WHERE id=? AND company_id=?${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
+    if (!wo) return res.status(404).json({ error: 'Work order not found.' });
+    const comps = (await db.execute({ sql: `SELECT bc.quantity,p.cost_price FROM bom_components bc JOIN products p ON p.id=bc.product_id WHERE bc.bom_id=?`, args: [wo.bom_id] })).rows;
+    const componentCost = Math.round(comps.reduce((n, c) => n + Number(c.quantity) * Number(wo.quantity) * Number(c.cost_price), 0));
+    const labour = cents(p.data.labourCost), overhead = cents(p.data.overheadCost), total = componentCost + labour + overhead;
+    await db.execute({ sql: 'UPDATE work_orders SET component_cost=?,labour_cost=?,overhead_cost=?,production_cost=? WHERE id=? AND company_id=?', args: [componentCost, labour, overhead, total, wo.id, req.identity.companyId] });
+    res.json({ costs: { componentCost, labourCost: labour, overheadCost: overhead, productionCost: total, unitCost: Math.round(total / Number(wo.quantity)) } });
+  }));
+  app.post('/api/quality/checks/:id/actions', auth, permit('owner', 'admin', 'manager', 'accountant'), wrap(async (req, res) => {
+    const p = z.object({ action: z.string().trim().min(3).max(1000) }).safeParse(req.body);
+    if (!p.success) return res.status(400).json({ error: 'Describe the corrective action.' });
+    const check = (await db.execute({ sql: 'SELECT id,branch_id,result FROM quality_checks WHERE id=? AND company_id=?', args: [req.params.id, req.identity.companyId] })).rows[0];
+    if (!check) return res.status(404).json({ error: 'Quality check not found.' });
+    const id = randomUUID();
+    await db.execute({ sql: 'INSERT INTO quality_actions(id,company_id,branch_id,quality_check_id,action,created_by) VALUES(?,?,?,?,?,?)', args: [id, req.identity.companyId, check.branch_id, check.id, p.data.action, req.identity.sub] });
+    await notifyRoles(req.identity.companyId, ['owner', 'admin', 'manager'], { kind: 'quality_action', title: 'Corrective action opened', body: p.data.action, linkView: 'Quality & maintenance' });
+    res.status(201).json({ action: { id, status: 'open', action: p.data.action } });
+  }));
+  app.get('/api/quality/actions', auth, wrap(async (req, res) => {
+    const scope = branchClause(req.identity, 'a.');
+    const r = await db.execute({ sql: `SELECT a.* FROM quality_actions a WHERE a.company_id=?${scope.sql} ORDER BY a.created_at DESC LIMIT 200`, args: [req.identity.companyId, ...scope.args] });
+    res.json({ actions: r.rows });
+  }));
+  app.post('/api/quality/actions/:id/resolve', auth, permit('owner', 'admin', 'manager', 'accountant'), wrap(async (req, res) => {
+    const scope = branchClause(req.identity);
+    const r = await db.execute({ sql: `UPDATE quality_actions SET status='resolved',resolved_by=?,resolved_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=? AND status='open'${scope.sql}`, args: [req.identity.sub, req.params.id, req.identity.companyId, ...scope.args] });
+    if (!r.rowsAffected) return res.status(404).json({ error: 'Open corrective action not found.' });
+    res.json({ ok: true, status: 'resolved' });
+  }));
+  app.post('/api/maintenance/:id/complete', auth, permit('owner', 'admin', 'manager', 'accountant'), wrap(async (req, res) => {
+    const p = z.object({ note: z.string().trim().max(1000).optional(), nextDue: z.string().date().nullable().optional() }).safeParse(req.body || {});
+    const scope = branchClause(req.identity);
+    const order = (await db.execute({ sql: `SELECT * FROM maintenance_orders WHERE id=? AND company_id=? AND status IN ('scheduled','in_progress')${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
+    if (!order) return res.status(404).json({ error: 'Open maintenance order not found.' });
+    const historyId = randomUUID();
+    await db.batch([
+      { sql: "UPDATE maintenance_orders SET status='completed',completed_at=CURRENT_TIMESTAMP,completion_note=? WHERE id=? AND company_id=?", args: [p.data.note || '', order.id, req.identity.companyId] },
+      { sql: 'INSERT INTO maintenance_history(id,company_id,maintenance_order_id,equipment_id,completed_by,note,next_due) VALUES(?,?,?,?,?,?,?)', args: [historyId, req.identity.companyId, order.id, order.equipment_id, req.identity.sub, p.data.note || '', p.data.nextDue || null] }], 'write');
+    let nextOrderId = null;
+    if (p.data.nextDue) {
+      nextOrderId = randomUUID();
+      await db.execute({ sql: 'INSERT INTO maintenance_orders(id,company_id,branch_id,equipment_id,title,note,scheduled_for,created_by) VALUES(?,?,?,?,?,?,?,?)',
+        args: [nextOrderId, req.identity.companyId, order.branch_id, order.equipment_id, order.title, 'Preventive follow-up', p.data.nextDue, req.identity.sub] });
+    }
+    res.json({ ok: true, status: 'completed', historyId, nextOrderId });
+  }));
+  app.get('/api/maintenance/history', auth, wrap(async (req, res) => {
+    const r = await db.execute({ sql: `SELECT h.*,e.name AS equipment_name,u.name AS completed_by_name FROM maintenance_history h JOIN equipment e ON e.id=h.equipment_id LEFT JOIN users u ON u.id=h.completed_by WHERE h.company_id=? ORDER BY h.completed_at DESC LIMIT 200`, args: [req.identity.companyId] });
+    res.json({ history: r.rows });
+  }));
+
+  // ---------- auth: password reset + email verification ----------
+  async function issueToken(user, kind) {
+    const raw = randomBytes(32).toString('hex');
+    const hash = createHash('sha256').update(raw).digest('hex');
+    await db.execute({ sql: 'INSERT INTO auth_tokens(id,user_id,kind,token_hash,expires_at) VALUES(?,?,?,?,datetime(\'now\',\'+1 hour\'))', args: [randomUUID(), user.id, kind, hash] });
+    await db.execute({ sql: 'INSERT INTO delivery_queue(id,company_id,channel,recipient,subject,body,kind,reference_id) VALUES(?,NULL,?,?,?,?,?,?)',
+      args: [randomUUID(), 'email', user.email, kind === 'password_reset' ? 'Reset your Fieldnote password' : 'Verify your Fieldnote email',
+        `Use this one-hour link token to continue: ${raw}`, kind, user.id] });
+    return raw;
+  }
+  app.post('/api/auth/password-reset/request', wrap(async (req, res) => {
+    const p = z.object({ email: z.string().trim().email().max(254) }).safeParse(req.body);
+    if (!p.success) return res.status(400).json({ error: 'Enter a valid email.' });
+    const user = (await db.execute({ sql: 'SELECT id,email FROM users WHERE email=? COLLATE NOCASE', args: [p.data.email] })).rows[0];
+    let token;
+    if (user) token = await issueToken(user, 'password_reset');
+    // Delivery is queued pending an email provider. AUTH_TOKEN_ECHO=1 is a
+    // local/test-only switch so the flow can be exercised end to end.
+    res.json({ ok: true, delivery: 'pending_provider', ...(process.env.AUTH_TOKEN_ECHO === '1' && token ? { token } : {}) });
+  }));
+  app.post('/api/auth/password-reset/confirm', wrap(async (req, res) => {
+    const p = z.object({ token: z.string().min(20).max(200), password: z.string().min(10).max(128) }).safeParse(req.body);
+    if (!p.success) return res.status(400).json({ error: 'Use the reset token and a password of at least 10 characters.' });
+    const hash = createHash('sha256').update(p.data.token).digest('hex');
+    const row = (await db.execute({ sql: "SELECT id,user_id FROM auth_tokens WHERE token_hash=? AND kind='password_reset' AND used_at IS NULL AND expires_at>datetime('now')", args: [hash] })).rows[0];
+    if (!row) return res.status(400).json({ error: 'This reset link is invalid or has expired.' });
+    await db.batch([
+      { sql: 'UPDATE users SET password_hash=? WHERE id=?', args: [await bcrypt.hash(p.data.password, 12), row.user_id] },
+      { sql: 'UPDATE auth_tokens SET used_at=CURRENT_TIMESTAMP WHERE id=?', args: [row.id] }], 'write');
+    res.json({ ok: true });
+  }));
+  app.post('/api/auth/email-verify/request', auth, wrap(async (req, res) => {
+    const user = (await db.execute({ sql: 'SELECT id,email,email_verified_at FROM users WHERE id=?', args: [req.identity.sub] })).rows[0];
+    if (!user) return res.status(404).json({ error: 'User not found.' });
+    if (user.email_verified_at) return res.json({ ok: true, alreadyVerified: true });
+    const token = await issueToken(user, 'email_verify');
+    res.json({ ok: true, delivery: 'pending_provider', ...(process.env.AUTH_TOKEN_ECHO === '1' ? { token } : {}) });
+  }));
+  app.post('/api/auth/email-verify/confirm', wrap(async (req, res) => {
+    const p = z.object({ token: z.string().min(20).max(200) }).safeParse(req.body);
+    if (!p.success) return res.status(400).json({ error: 'Use the verification token.' });
+    const hash = createHash('sha256').update(p.data.token).digest('hex');
+    const row = (await db.execute({ sql: "SELECT id,user_id FROM auth_tokens WHERE token_hash=? AND kind='email_verify' AND used_at IS NULL AND expires_at>datetime('now')", args: [hash] })).rows[0];
+    if (!row) return res.status(400).json({ error: 'This verification link is invalid or has expired.' });
+    await db.batch([
+      { sql: 'UPDATE users SET email_verified_at=CURRENT_TIMESTAMP WHERE id=?', args: [row.user_id] },
+      { sql: 'UPDATE auth_tokens SET used_at=CURRENT_TIMESTAMP WHERE id=?', args: [row.id] }], 'write');
+    res.json({ ok: true, verified: true });
+  }));
+}

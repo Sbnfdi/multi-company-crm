@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { ImagePlus, LockKeyhole, Printer, Save, Trash2, X } from 'lucide-react';
+import { Download, ImagePlus, LockKeyhole, Printer, Save, Trash2, X } from 'lucide-react';
+import { downloadAuthed } from './PhaseA.jsx';
 import { LANGUAGES } from './i18n.js';
 
 const LOGO_MAX_BYTES = 512 * 1024;
@@ -52,7 +53,7 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
     number: 'INV-00001', status: 'unpaid', currency: form.currencyCode,
     contact_name: 'Sample Customer', created_at: new Date().toISOString(),
     due_date: new Date(Date.now() + 14 * 864e5).toISOString().slice(0, 10),
-    subtotal: 25000, discount: 0, total: 25000, paid: 0,
+    subtotal: 25000, discount: 0, tax: Math.round(25000 * Number(form.taxRateBps || 0) / 10000), tax_rate_bps: Number(form.taxRateBps || 0), total: 25000 + Math.round(25000 * Number(form.taxRateBps || 0) / 10000), paid: 0,
     lines: [{ description: 'Sample service', quantity: 1, unit_price: 25000, line_total: 25000 }],
   };
 
@@ -160,6 +161,21 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
               <input value={form.taxLabel || ''} onChange={e => set('taxLabel', e.target.value)} placeholder="GST / VAT / Tax" />
             </label>
           </div>
+          <div className="form-two">
+            <label className="work-field"><span>Default tax rate %</span>
+              <input type="number" min="0" max="100" step="0.01" value={Number(form.taxRateBps || 0) / 100}
+                onChange={e => set('taxRateBps', Math.round(Number(e.target.value || 0) * 100))} placeholder="e.g. 17" />
+            </label>
+            <label className="work-field"><span>Purchase approval threshold</span>
+              <input type="number" min="0" step="0.01" value={Number(form.poApprovalThresholdCents || 0) / 100}
+                onChange={e => set('poApprovalThresholdCents', Math.round(Number(e.target.value || 0) * 100))} placeholder="0 = no approval needed" />
+            </label>
+          </div>
+          <label className="work-field"><span>Expense policy limits (JSON, category: amount in cents)</span>
+            <textarea rows="2" value={typeof form.expensePolicy === 'string' ? form.expensePolicy : JSON.stringify(form.expensePolicy || {})}
+              onChange={e => { try { set('expensePolicy', JSON.parse(e.target.value || '{}')); } catch { set('expensePolicy', e.target.value); } }}
+              placeholder='{"Travel": 5000000}' />
+          </label>
           <label className="work-field"><span>{t('Invoice footer')}</span>
             <textarea rows="2" value={form.invoiceFooter || ''} onChange={e => set('invoiceFooter', e.target.value)} placeholder="Thank you for your business. Payment terms: net 14 days." />
           </label>
@@ -232,10 +248,11 @@ export function DocumentSheet({ kind, doc, settings, t, money, date }) {
       <div className="doc-totals">
         <span><small>{t('Subtotal')}</small><b>{money(doc.subtotal, doc.currency)}</b></span>
         {Number(doc.discount) > 0 && <span><small>{t('Discount')}</small><b>−{money(doc.discount, doc.currency)}</b></span>}
+        {Number(doc.tax) > 0 && <span><small>{settings.taxLabel || 'Tax'} ({(Number(doc.tax_rate_bps || 0) / 100).toFixed(2)}%)</small><b>{money(doc.tax, doc.currency)}</b></span>}
         <span className="doc-total"><small>{t('Total')} ({doc.currency})</small><b>{money(doc.total, doc.currency)}</b></span>
         {kind === 'invoice' && Number(doc.paid) > 0 && <>
           <span><small>{t('Paid')}</small><b>{money(doc.paid, doc.currency)}</b></span>
-          <span><small>{t('Balance due')}</small><b>{money(Number(doc.total) - Number(doc.paid), doc.currency)}</b></span>
+          <span><small>{t('Balance due')}</small><b>{money(Math.max(0, Number(doc.total) - Number(doc.paid) - Number(doc.credited || 0)), doc.currency)}</b></span>
         </>}
       </div>
       {(settings.taxLabel || settings.invoiceFooter) && (
@@ -248,13 +265,14 @@ export function DocumentSheet({ kind, doc, settings, t, money, date }) {
   );
 }
 
-export function DocumentPreview({ kind, doc, settings, t, money, date, onClose }) {
+export function DocumentPreview({ kind, doc, settings, t, money, date, onClose, token }) {
   if (!doc) return null;
   return (
     <div className="modal-scrim doc-scrim" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="doc-modal">
         <div className="doc-modal-actions">
           <button className="primary-action" onClick={() => window.print()}><Printer size={15} />{t('Print')}</button>
+          {token && doc.id && <button className="quiet-action" onClick={() => downloadAuthed(token, `/api/${kind === 'quote' ? 'quotes' : 'invoices'}/${doc.id}/pdf`, `${doc.number}.pdf`)}><Download size={15} />PDF</button>}
           <button className="quiet-action" onClick={onClose}><X size={15} />{t('Close')}</button>
         </div>
         <div className="print-area">

@@ -36,6 +36,7 @@ const server = spawn('node', ['server/index.js'], {
     TURSO_AUTH_TOKEN: '',
     APP_ORIGIN: 'http://localhost:5173',
     NODE_ENV: 'test',
+    AUTH_TOKEN_ECHO: '1',
   },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
@@ -247,6 +248,135 @@ try {
   check('new invoice uses company currency (PKR)', newInvoice.status === 201 && newInvoice.data.invoice.currency === 'PKR', JSON.stringify(newInvoice).slice(0, 200));
   const removeLogo = await req('/api/company-settings', { method: 'PUT', token: A, body: { logoDataUrl: null } });
   check('logo can be removed', removeLogo.status === 200 && !removeLogo.data.settings.logoDataUrl, JSON.stringify(removeLogo).slice(0, 200));
+
+  // --- Phase A: Stage 1/2 controls ---
+  const raw = async (path, token) => { const r = await fetch(base + path, { headers: token ? { Authorization: `Bearer ${token}` } : {} }); return { status: r.status, buf: Buffer.from(await r.arrayBuffer()), type: r.headers.get('content-type') }; };
+  const taxSettings = await req('/api/company-settings', { method: 'PUT', token: A, body: { taxRateBps: 1700, poApprovalThresholdCents: 5000, expensePolicy: { Travel: 1000 } } });
+  check('settings: tax rate + PO threshold + expense policy saved', taxSettings.status === 200 && taxSettings.data.settings.taxRateBps === 1700, JSON.stringify(taxSettings).slice(0, 200));
+  const taxInvoice = await req('/api/invoices', { method: 'POST', token: A, body: { contactId, dueDate: '2020-01-01', lines: [{ description: 'Taxed service', quantity: 1, unitPrice: 100 }] } });
+  check('tax: 17% default tax on invoice (100 -> 117)', taxInvoice.status === 201 && taxInvoice.data.invoice.tax === 1700 && taxInvoice.data.invoice.total === 11700, JSON.stringify(taxInvoice).slice(0, 250));
+  const taxQuote = await req('/api/quotes', { method: 'POST', token: A, body: { contactId, lines: [{ description: 'Zero-rated', quantity: 1, unitPrice: 50, taxRateBps: 0 }, { description: 'Taxed', quantity: 1, unitPrice: 50 }] } });
+  check('tax: per-line override + default mix', taxQuote.status === 201 && taxQuote.data.quote.tax === 850 && taxQuote.data.quote.total === 10850, JSON.stringify(taxQuote).slice(0, 250));
+  const taxAccounts = await req('/api/accounting/accounts', { token: A });
+  check('tax: tax payable account 2100 exists with balance', taxAccounts.data.accounts.some(x => x.code === '2100' && Number(x.credit) >= 1700), JSON.stringify(taxAccounts.data.accounts.filter(x => x.code === '2100')));
+
+  const assignContact = await req(`/api/contacts/${contactId}/assign`, { method: 'PATCH', token: A, body: { assignedTo: salesId } });
+  check('assignment: contact assigned to sales', assignContact.status === 200, JSON.stringify(assignContact));
+  const assignOpp = await req(`/api/opportunities/${opp.data.opportunity.id}/assign`, { method: 'PATCH', token: A, body: { assignedTo: salesId } });
+  check('assignment: opportunity assigned', assignOpp.status === 200, JSON.stringify(assignOpp));
+  const dueFollow = await req('/api/follow-ups', { method: 'POST', token: A, body: { contactId, title: 'Due today call', dueOn: new Date().toISOString().slice(0, 10) } });
+  const salesNotifs = await req('/api/notifications', { token: sales.data.token });
+  check('notifications: assignment reaches assignee', salesNotifs.data.notifications.some(n => n.kind === 'assignment'), JSON.stringify(salesNotifs.data).slice(0, 300));
+  const ownerNotifs = await req('/api/notifications', { token: A });
+  check('notifications: follow-up due generated', ownerNotifs.data.notifications.some(n => n.kind === 'follow_up_due'), JSON.stringify(ownerNotifs.data).slice(0, 300));
+  const bNotifs = await req('/api/notifications', { token: B });
+  check('tenant isolation: B has no A notifications', !bNotifs.data.notifications.some(n => n.kind === 'assignment'), JSON.stringify(bNotifs.data).slice(0, 200));
+  const firstNotif = salesNotifs.data.notifications[0];
+  const markRead = await req(`/api/notifications/${firstNotif.id}/read`, { method: 'POST', token: sales.data.token, body: {} });
+  check('notifications: mark read', markRead.status === 200, JSON.stringify(markRead));
+
+  const credit = await req(`/api/invoices/${taxInvoice.data.invoice.id}/credit-notes`, { method: 'POST', token: A, body: { amount: 11.70, reason: 'Goodwill', apply: true } });
+  check('credit note issued+applied with tax portion', credit.status === 201 && credit.data.creditNote.taxAmount === 170 && credit.data.creditNote.invoiceBalance === 10530, JSON.stringify(credit));
+  const bCredit = await req(`/api/invoices/${taxInvoice.data.invoice.id}/credit-notes`, { method: 'POST', token: B, body: { amount: 1 } });
+  check('tenant isolation: B cannot credit A invoice', bCredit.status === 404, bCredit.status);
+  const reminders = await req('/api/invoices/reminders/list', { token: A });
+  check('reminders: overdue invoice listed', reminders.data.reminders.some(i => i.id === taxInvoice.data.invoice.id && i.reminder_state === 'overdue'), JSON.stringify(reminders.data).slice(0, 300));
+  const remind = await req(`/api/invoices/${taxInvoice.data.invoice.id}/remind`, { method: 'POST', token: A, body: { channel: 'email' } });
+  check('reminders: queued pending provider', remind.status === 201 && remind.data.reminder.status === 'pending_provider', JSON.stringify(remind));
+
+  const pdf = await raw(`/api/invoices/${taxInvoice.data.invoice.id}/pdf`, A);
+  check('PDF: invoice PDF generated with number + tax', pdf.status === 200 && pdf.buf.subarray(0, 4).toString() === '%PDF' && pdf.buf.includes(taxInvoice.data.invoice.number), `${pdf.status} ${pdf.buf.length}`);
+  const quotePdf = await raw(`/api/quotes/${taxQuote.data.quote.id}/pdf`, A);
+  check('PDF: quote PDF generated', quotePdf.status === 200 && quotePdf.buf.subarray(0, 4).toString() === '%PDF', quotePdf.status);
+  const bPdf = await raw(`/api/invoices/${taxInvoice.data.invoice.id}/pdf`, B);
+  check('tenant isolation: B cannot download A invoice PDF', bPdf.status === 404, bPdf.status);
+
+  const drawerOpen = await req('/api/pos/drawer/open', { method: 'POST', token: A, body: { openingCash: 100 } });
+  check('POS drawer opens with float', drawerOpen.status === 201, JSON.stringify(drawerOpen));
+  const splitSale = await req('/api/pos/sales', { method: 'POST', token: A, body: { productId, tenders: [{ method: 'cash', amount: 20 }, { method: 'card', amount: 9.25 }], lines: [{ description: 'Widget', quantity: 1, unitPrice: 25 }] } });
+  check('POS split tender cash+card incl. tax (29.25)', splitSale.status === 201 && splitSale.data.sale.total === 2925, JSON.stringify(splitSale).slice(0, 250));
+  const badSplit = await req('/api/pos/sales', { method: 'POST', token: A, body: { productId, tenders: [{ method: 'cash', amount: 1 }], lines: [{ description: 'Widget', quantity: 1, unitPrice: 25 }] } });
+  check('POS split tender mismatch rejected', badSplit.status === 400, badSplit.status);
+  const receipt = await req(`/api/pos/sales/${splitSale.data.sale.id}/receipt`, { token: A });
+  check('POS receipt shows both tenders', receipt.status === 200 && receipt.data.receipt.payments.length === 2, JSON.stringify(receipt.data).slice(0, 300));
+  const refund = await req('/api/pos/refunds', { method: 'POST', token: A, body: { invoiceId: splitSale.data.sale.id, amount: 5, method: 'cash', restock: true, productId, quantity: 1 } });
+  check('POS refund with restock', refund.status === 201, JSON.stringify(refund));
+  const drawerClose = await req(`/api/pos/drawer/${drawerOpen.data.session.id}/close`, { method: 'POST', token: A, body: { countedCash: 115 } });
+  check('POS drawer reconciliation variance zero', drawerClose.status === 200 && drawerClose.data.session.expectedCash === 11500 && drawerClose.data.session.variance === 0, JSON.stringify(drawerClose));
+
+  const reservation = await req('/api/inventory/reservations', { method: 'POST', token: A, body: { productId, quantity: 4, referenceType: 'quote' } });
+  check('stock reservation created', reservation.status === 201, JSON.stringify(reservation));
+  const overReserve = await req('/api/inventory/reservations', { method: 'POST', token: A, body: { productId, quantity: 9999 } });
+  check('over-reservation rejected', overReserve.status === 409, overReserve.status);
+  const release = await req(`/api/inventory/reservations/${reservation.data.reservation.id}/release`, { method: 'POST', token: A, body: {} });
+  check('reservation released', release.status === 200, JSON.stringify(release));
+  const reservation2 = await req('/api/inventory/reservations', { method: 'POST', token: A, body: { productId, quantity: 2 } });
+  const fulfil = await req(`/api/inventory/reservations/${reservation2.data.reservation.id}/fulfil`, { method: 'POST', token: A, body: {} });
+  check('reservation fulfilled (stock out)', fulfil.status === 200, JSON.stringify(fulfil));
+  const custReturn = await req('/api/inventory/returns', { method: 'POST', token: A, body: { productId, quantity: 1, reason: 'Changed mind', exchangeProductId: part.data.product.id, exchangeQuantity: 1 } });
+  check('customer return restock + exchange', custReturn.status === 201 && custReturn.data.exchanged === true, JSON.stringify(custReturn));
+  const lowProduct = await req('/api/inventory/products', { method: 'POST', token: A, body: { name: 'Low Item', sku: `LOW-${stamp}`, costPrice: 1, salePrice: 2, reorderPoint: 5, openingQuantity: 1 } });
+  const lowStock = await req('/api/inventory/low-stock', { token: A });
+  check('low-stock alert lists item at/below reorder', lowStock.data.lowStock.some(p => p.id === lowProduct.data.product.id), JSON.stringify(lowStock.data).slice(0, 200));
+  const layers = await req('/api/inventory/cost-layers', { token: A });
+  check('FIFO cost layers tracked', layers.status === 200 && layers.data.costLayers.length > 0, JSON.stringify(layers.data).slice(0, 200));
+
+  const po2 = await req('/api/purchase-orders', { method: 'POST', token: A, body: { supplierId: supplier.data.supplier.id, lines: [{ productId, quantity: 10, unitCost: 9 }] } });
+  const submitApproval = await req(`/api/purchase-orders/${po2.data.purchaseOrder.id}/submit-approval`, { method: 'POST', token: A, body: {} });
+  check('PO above threshold needs approval', submitApproval.status === 201 && submitApproval.data.approvalStatus === 'pending', JSON.stringify(submitApproval));
+  const blockedOrder = await req(`/api/purchase-orders/${po2.data.purchaseOrder.id}/order`, { method: 'POST', token: A, body: {} });
+  check('unapproved PO cannot be ordered', blockedOrder.status === 409, blockedOrder.status);
+  const approvePo = await req(`/api/purchase-orders/${po2.data.purchaseOrder.id}/approve`, { method: 'POST', token: A, body: {} });
+  check('manager/owner approves PO', approvePo.status === 200 && approvePo.data.approvalStatus === 'approved', JSON.stringify(approvePo));
+  const orderPo2 = await req(`/api/purchase-orders/${po2.data.purchaseOrder.id}/order`, { method: 'POST', token: A, body: {} });
+  check('approved PO can be ordered', orderPo2.status === 200, JSON.stringify(orderPo2));
+  const vendorRecon = await req(`/api/suppliers/${supplier.data.supplier.id}/reconciliation`, { token: A });
+  check('vendor reconciliation billed/paid/balance', vendorRecon.status === 200 && vendorRecon.data.totals.billed === 9000 && vendorRecon.data.totals.balance === 5000, JSON.stringify(vendorRecon.data.totals));
+
+  const policyExpense = await req('/api/expenses', { method: 'POST', token: A, body: { category: 'Travel', memo: 'Over policy trip', amount: 30, occurredOn: '2026-12-22' } });
+  check('expense policy flag above category limit', policyExpense.status === 201 && !!policyExpense.data.expense.policyFlag, JSON.stringify(policyExpense));
+  const receiptUpload = await req(`/api/expenses/${policyExpense.data.expense.id}/receipt`, { method: 'POST', token: A, body: { receiptDataUrl: png1x1 } });
+  check('expense receipt photo uploaded', receiptUpload.status === 200 && receiptUpload.data.hasReceipt, JSON.stringify(receiptUpload));
+  const badReceipt = await req(`/api/expenses/${policyExpense.data.expense.id}/receipt`, { method: 'POST', token: A, body: { receiptDataUrl: 'data:text/plain;base64,aGk=' } });
+  check('invalid expense receipt rejected', badReceipt.status === 400, badReceipt.status);
+
+  for (const kind of ['trial-balance', 'profit-loss', 'balance-sheet', 'ap-aging', 'ar-aging']) {
+    const csv = await raw(`/api/reports/export/${kind}.csv`, A);
+    check(`CSV export ${kind}`, csv.status === 200 && csv.buf.toString().includes(','), csv.status);
+  }
+  const auditLog = await req('/api/audit-log', { token: A });
+  check('audit log records financial actions', auditLog.data.auditLog.some(a => a.action === 'credit_note_issued'), JSON.stringify(auditLog.data).slice(0, 250));
+  const checklist = await req('/api/accounting/periods/2026-12/checklist', { token: A });
+  check('period-close checklist', checklist.status === 200 && checklist.data.items.length === 5, JSON.stringify(checklist.data).slice(0, 250));
+
+  const woCosts = await req(`/api/manufacturing/orders/${wo.data.workOrder.id}/costs`, { method: 'POST', token: A, body: { labourCost: 10, overheadCost: 5 } });
+  check('production costing component+labour+overhead', woCosts.status === 200 && woCosts.data.costs.productionCost === 2700 && woCosts.data.costs.unitCost === 900, JSON.stringify(woCosts));
+  const qcFail = await req('/api/quality/checks', { method: 'POST', token: A, body: { subjectType: 'product', subjectId: finished.data.product.id, result: 'fail', details: 'Scratch on casing' } });
+  const qcAction = await req(`/api/quality/checks/${qcFail.data.check.id}/actions`, { method: 'POST', token: A, body: { action: 'Rework casing and re-inspect' } });
+  check('quality corrective action opened', qcAction.status === 201, JSON.stringify(qcAction));
+  const qcResolve = await req(`/api/quality/actions/${qcAction.data.action.id}/resolve`, { method: 'POST', token: A, body: {} });
+  check('quality corrective action resolved', qcResolve.status === 200, JSON.stringify(qcResolve));
+  const maintDone = await req(`/api/maintenance/${maint.data.maintenance.id}/complete`, { method: 'POST', token: A, body: { note: 'Serviced', nextDue: '2027-02-15' } });
+  check('maintenance completed with preventive next order', maintDone.status === 200 && !!maintDone.data.nextOrderId, JSON.stringify(maintDone));
+  const maintHistory = await req('/api/maintenance/history', { token: A });
+  check('maintenance completion history recorded', maintHistory.data.history.length >= 1, JSON.stringify(maintHistory.data).slice(0, 200));
+
+  const verifyReq = await req('/api/auth/email-verify/request', { method: 'POST', token: A, body: {} });
+  check('email verification token issued (queued delivery)', verifyReq.status === 200 && !!verifyReq.data.token, JSON.stringify(verifyReq).slice(0, 150));
+  const verifyConfirm = await req('/api/auth/email-verify/confirm', { method: 'POST', body: { token: verifyReq.data.token } });
+  check('email verification confirmed', verifyConfirm.status === 200 && verifyConfirm.data.verified, JSON.stringify(verifyConfirm));
+  const resetReq = await req('/api/auth/password-reset/request', { method: 'POST', body: { email: `owner-a-${stamp}@example.test` } });
+  check('password reset token issued (queued delivery)', resetReq.status === 200 && !!resetReq.data.token, JSON.stringify(resetReq).slice(0, 150));
+  const resetConfirm = await req('/api/auth/password-reset/confirm', { method: 'POST', body: { token: resetReq.data.token, password: 'smoke-password-2' } });
+  check('password reset confirmed', resetConfirm.status === 200, JSON.stringify(resetConfirm));
+  const relogin = await req('/api/auth/login', { method: 'POST', body: { email: `owner-a-${stamp}@example.test`, password: 'smoke-password-2' } });
+  check('login with reset password', relogin.status === 200, relogin.status);
+  const reuseReset = await req('/api/auth/password-reset/confirm', { method: 'POST', body: { token: resetReq.data.token, password: 'smoke-password-3' } });
+  check('reset token cannot be reused', reuseReset.status === 400, reuseReset.status);
+  let rateLimited = false;
+  for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }
+  check('auth rate limiting returns 429', rateLimited, 'no 429 within 40 attempts');
+
 } catch (e) {
   check('smoke run completed without exception', false, e.message + '\n' + serverLog.slice(-3000));
 } finally {
