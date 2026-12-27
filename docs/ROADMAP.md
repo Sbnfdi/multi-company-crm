@@ -11,8 +11,8 @@ The pasted proposal is the product brief. Module status here describes the repos
 | 3 | Recurring contracts & renewals | Implemented (Phase B): cycles, idempotent billing runs with catch-up, tax invoices, pause/resume/cancel/renew, renewal reminders. |
 | 4 | Point of sale | Counter sale with split tender, refunds/restock, receipt view and cash-drawer open/close reconciliation are implemented. |
 | 5 | Rentals & bookings | Implemented (Phase B): resources, availability/overlap prevention, deposits, check-out/return, booking-to-invoice. |
-| 6 | WhatsApp Business hub | Inbox data foundation only. Official WhatsApp connection, templates, verified webhook and sending are not implemented. |
-| 7 | Live chat & shared team inbox | Internal conversation records are implemented. Website live chat and connected external channels remain. |
+| 6 | WhatsApp Business hub | Implemented (Phase C): per-company number/phone-number-ID config, Cloud API sending via delivery-queue worker, verification webhook + optional signature check, incoming messages to shared inbox. Activates when `WHATSAPP_ACCESS_TOKEN` etc. are set in Vercel; untested against a live Meta number. |
+| 7 | Live chat & shared team inbox | Shared inbox implemented incl. WhatsApp channel (Phase C webhook) and customer-portal tickets. A website live-chat widget remains. |
 | 8 | Email & SMS campaigns | Implemented (Phase B): audience stage/tag, merge fields, opt-outs, scheduled sends via automation run, queue stats. Delivery pending provider. |
 | 9 | Social media & follow-up automation | Follow-up automation implemented (Phase B): 4 triggers, idempotent actions. Social scheduling remains. |
 | 10 | Invoicing & client billing | Invoices with tax, partial payments, credit notes, reminder queue and branded PDF/QR are implemented. Reminder delivery awaits a provider. |
@@ -27,11 +27,11 @@ The pasted proposal is the product brief. Module status here describes the repos
 | 19 | Quality checks & equipment maintenance | Inspections with corrective actions, equipment, preventive maintenance with completion history are implemented. |
 | 20 | Projects, tasks & timesheets | Implemented (Phase B): projects, task board, assignees, time entries, hours/labour summary. |
 | 21 | Customer support & helpdesk | Implemented (Phase B): tickets, priority SLA, replies, overdue notifications, inbox linking. |
-| 22 | Employees, attendance & leave | Stage 3 |
-| 23 | Payroll, hiring & performance reviews | Stage 3 |
-| 24 | Documents, e-signatures & company wiki | Stage 3 |
-| 25 | Online storefront & customer portal | Stage 3 |
-| 26 | Approvals, dashboards & permissions | Roles, branch boundaries, Settings, PO/expense approvals, notifications and audit log are implemented. Configurable per-action rules remain Stage 3. |
+| 22 | Employees, attendance & leave | Implemented (Phase C): directory, shifts, check-in/out, monthly summary, leave types/requests/approval. |
+| 23 | Payroll, hiring & performance reviews | Implemented (Phase C): openings, applicant pipeline, payroll runs with attendance/leave deductions + reimbursements, payslip PDFs, payroll journals, reviews. |
+| 24 | Documents, e-signatures & company wiki | Implemented (Phase C): folders, validated uploads/links, searchable wiki, token e-sign links with drawn signature + audit record (not a qualified legal e-signature). |
+| 25 | Online storefront & customer portal | Implemented (Phase C): public branded catalog + order requests (no payment gateway), customer magic-link portal with invoice PDFs and tickets. |
+| 26 | Approvals, dashboards & permissions | Implemented (Phase C): configurable threshold rules (quote discount/PO/expense/payroll) enforced in-flow, approval inbox, granular per-role view/edit matrix, module activation (24 modules), dashboards, audit log. |
 
 ## Tenant boundaries
 
@@ -41,4 +41,5 @@ Companies are separate tenants. A signed session carries the selected company an
 
 1. Stage 1 complete (Phase A). Email/WhatsApp delivery and official WhatsApp integration follow after provider configuration is available.
 2. Stage 2 complete (Phase A): FIFO layers, returns, AP/AR aging + reconciliation, split tender/refunds/drawer, close checklist, production costing. Stock and money movements stay append-only and auditable.
-3. Stage 3 modules 3/5/8/9/20/21 complete (Phase B) with per-company module activation. Remaining: HR/attendance, payroll/hiring, documents/e-signatures/wiki, storefront/portal, configurable approval rules.
+3. Stage 3 modules 3/5/8/9/20/21 complete (Phase B) with per-company module activation.
+4. Phase C complete: modules 22–26, provider integration readiness (WhatsApp/email/SMS env-gated), cron scheduled jobs. All 26 modules implemented; live provider sending needs Abdullah's official accounts/keys in Vercel.

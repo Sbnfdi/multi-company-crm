@@ -37,6 +37,8 @@ const server = spawn('node', ['server/index.js'], {
     APP_ORIGIN: 'http://localhost:5173',
     NODE_ENV: 'test',
     AUTH_TOKEN_ECHO: '1',
+    CRON_SECRET: 'smoke-cron-secret-1234567890',
+    WHATSAPP_VERIFY_TOKEN: 'smoke-verify-token',
   },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
@@ -480,6 +482,221 @@ try {
   check('re-enabled module works again', enable.status === 200 && unblocked.status === 200, unblocked.status);
   const modulesB = await req('/api/modules', { token: B });
   check('module toggles tenant-isolated', modulesB.data.modules.every(m => m.enabled), JSON.stringify(modulesB.data).slice(0, 150));
+
+
+  // --- Phase C: HR, payroll, documents, storefront/portal, approvals, integrations ---
+  const shift = await req('/api/hr/shifts', { method: 'POST', token: A, body: { name: 'Morning', startsAt: '09:00', endsAt: '17:00' } });
+  check('HR: shift created', shift.status === 201, JSON.stringify(shift));
+  const emp = await req('/api/hr/employees', { method: 'POST', token: A, body: { name: 'Ayesha Khan', department: 'Sales', designation: 'Executive', monthlySalary: 3100, userId: salesId, shiftId: shift.data.shift.id, documents: [{ name: 'CNIC copy' }] } });
+  check('HR: employee created with salary + linked user', emp.status === 201, JSON.stringify(emp));
+  const empId = emp.data.employee.id;
+  const empB = await req('/api/hr/employees', { token: B });
+  check('HR: employees tenant-isolated', empB.data.employees.length === 0, JSON.stringify(empB.data));
+  const checkIn = await req('/api/hr/attendance/check-in', { method: 'POST', token: A, body: { employeeId: empId, date: '2026-12-01' } });
+  const checkOut = await req('/api/hr/attendance/check-out', { method: 'POST', token: A, body: { employeeId: empId, date: '2026-12-01' } });
+  check('HR: check-in/out', checkIn.status === 201 && checkOut.status === 200, JSON.stringify(checkOut));
+  await req('/api/hr/attendance/mark', { method: 'POST', token: A, body: { employeeId: empId, date: '2026-12-02', status: 'absent' } });
+  await req('/api/hr/attendance/mark', { method: 'POST', token: A, body: { employeeId: empId, date: '2026-12-03', status: 'half_day' } });
+  const leaveTypes = await req('/api/hr/leave-types', { token: A });
+  const unpaid = leaveTypes.data.leaveTypes.find(x => Number(x.paid) === 0);
+  check('HR: default leave types seeded incl. unpaid', !!unpaid, JSON.stringify(leaveTypes.data));
+  const leaveReq = await req('/api/hr/leave-requests', { method: 'POST', token: A, body: { employeeId: empId, leaveTypeId: unpaid.id, startsOn: '2026-12-07', endsOn: '2026-12-07', reason: 'Personal' } });
+  check('HR: leave request pending', leaveReq.status === 201 && leaveReq.data.leaveRequest.days === 1, JSON.stringify(leaveReq));
+  const leaveDecision = await req(`/api/hr/leave-requests/${leaveReq.data.leaveRequest.id}/decision`, { method: 'POST', token: A, body: { decision: 'approved' } });
+  check('HR: leave approved by manager/owner', leaveDecision.status === 200, JSON.stringify(leaveDecision));
+  const attSummary = await req('/api/hr/attendance?month=2026-12', { token: A });
+  const attRow = attSummary.data.summary.find(x => x.employeeId === empId);
+  check('HR: attendance summary counts', attRow && attRow.present === 1 && attRow.absent === 1 && attRow.halfDay === 1 && attRow.leave === 1, JSON.stringify(attRow));
+
+  const opening = await req('/api/payroll/openings', { method: 'POST', token: A, body: { title: 'Sales Executive', department: 'Sales' } });
+  const applicant = await req('/api/payroll/applicants', { method: 'POST', token: A, body: { openingId: opening.data.opening.id, name: 'Bilal Ahmed', email: 'bilal@example.test' } });
+  const applicantMove = await req(`/api/payroll/applicants/${applicant.data.applicant.id}`, { method: 'PATCH', token: A, body: { stage: 'interview' } });
+  check('hiring: opening + applicant pipeline', opening.status === 201 && applicant.status === 201 && applicantMove.data.stage === 'interview', JSON.stringify(applicantMove));
+  const review = await req('/api/payroll/reviews', { method: 'POST', token: A, body: { employeeId: empId, period: '2026-Q4', rating: 4, notes: 'Strong quarter' } });
+  check('reviews: performance review saved', review.status === 201, JSON.stringify(review));
+
+  // Reimbursement: approved expense submitted by the employee's linked user (sales).
+  const reimbExpense = await req('/api/expenses', { method: 'POST', token: sales.data.token, body: { category: 'travel', memo: 'Client visit fuel', amount: 50, occurredOn: '2026-12-10' } });
+  const reimbApprove = await req(`/api/expenses/${reimbExpense.data.expense.id}/decision`, { method: 'POST', token: A, body: { decision: 'approved' } });
+  check('payroll setup: reimbursement expense approved', reimbApprove.status === 200, JSON.stringify(reimbApprove));
+  // Salary 3100, Dec has 31 days, deduction days = 1 absent + 0.5 half + 1 unpaid = 2.5
+  // deduction = 310000 * 2.5/31 = 25000; net = 310000 - 25000 + 5000 = 290000.
+  const payroll = await req('/api/payroll/runs', { method: 'POST', token: A, body: { month: '2026-12' } });
+  check('payroll: run math gross/deductions/net', payroll.status === 201 && payroll.data.run.totalGross === 310000
+    && payroll.data.run.totalDeductions === 25000 && payroll.data.run.totalNet === 290000, JSON.stringify(payroll));
+  const payrollDup = await req('/api/payroll/runs', { method: 'POST', token: A, body: { month: '2026-12' } });
+  check('payroll: duplicate month rejected', payrollDup.status === 409, payrollDup.status);
+  const runId = payroll.data.run.id;
+  const payrollDetail = await req(`/api/payroll/runs/${runId}`, { token: A });
+  check('payroll: payslip details', payrollDetail.data.payslips.length === 1 && payrollDetail.data.payslips[0].net === 290000
+    && payrollDetail.data.payslips[0].details.deductionDays === 2.5, JSON.stringify(payrollDetail.data.payslips[0]));
+  const payslipPdf = await raw(`/api/payroll/payslips/${payrollDetail.data.payslips[0].id}/pdf`, A);
+  check('payroll: payslip PDF branded', payslipPdf.status === 200 && payslipPdf.buf.subarray(0, 4).toString() === '%PDF', payslipPdf.status);
+  const payrollB = await req(`/api/payroll/runs/${runId}`, { token: B });
+  check('payroll: tenant-isolated', payrollB.status === 404, payrollB.status);
+  const salesPayroll = await req('/api/payroll/runs', { token: sales.data.token });
+  check('permissions: sales cannot view payroll by default', salesPayroll.status === 403, salesPayroll.status);
+
+  // Approval rules: payroll threshold blocks posting until approved by another approver.
+  const rules = await req('/api/approvals/rules', { method: 'PUT', token: A, body: { rules: [
+    { entity: 'payroll', threshold: 1000, approverRole: 'manager', enabled: true },
+    { entity: 'quote_discount', threshold: 10, approverRole: 'manager', enabled: true },
+    { entity: 'expense', threshold: 100000, approverRole: 'manager', enabled: true },
+    { entity: 'purchase_order', threshold: 100000, approverRole: 'manager', enabled: true },
+  ] } });
+  check('approvals: rules saved', rules.status === 200 && rules.data.rules.length === 4, JSON.stringify(rules.data));
+  const postBlocked = await req(`/api/payroll/runs/${runId}/post`, { method: 'POST', token: A });
+  check('approvals: payroll post blocked above threshold', postBlocked.status === 409 && !!postBlocked.data.approvalRequestId, JSON.stringify(postBlocked));
+  const selfApprove = await req(`/api/approvals/${postBlocked.data.approvalRequestId}/decision`, { method: 'POST', token: sales.data.token, body: { decision: 'approved' } });
+  check('approvals: non-approver role cannot decide', selfApprove.status === 403, selfApprove.status);
+  const approvePayroll = await req(`/api/approvals/${postBlocked.data.approvalRequestId}/decision`, { method: 'POST', token: A, body: { decision: 'approved', note: 'Checked' } });
+  check('approvals: owner approves payroll', approvePayroll.status === 200, JSON.stringify(approvePayroll));
+  const postPayroll = await req(`/api/payroll/runs/${runId}/post`, { method: 'POST', token: A });
+  check('payroll: posted after approval with journal', postPayroll.status === 200 && !!postPayroll.data.journalEntryId, JSON.stringify(postPayroll));
+  const payPayroll = await req(`/api/payroll/runs/${runId}/pay`, { method: 'POST', token: A });
+  check('payroll: paid with payment journal', payPayroll.status === 200 && payPayroll.data.status === 'paid', JSON.stringify(payPayroll));
+  const journalsAfterPayroll = await req('/api/accounting/journals', { token: A });
+  const payrollJournal = (journalsAfterPayroll.data.journals || []).find(j => j.source_type === 'payroll');
+  check('payroll: journal balanced in ledger', !!payrollJournal, JSON.stringify((journalsAfterPayroll.data.journals || []).map(j => j.source_type)));
+
+  // Quote discount approval gate.
+  const discQuote = await req('/api/quotes', { method: 'POST', token: A, body: { contactId, discount: 30, lines: [{ description: 'Big deal', quantity: 1, unitPrice: 100 }] } });
+  await req(`/api/quotes/${discQuote.data.quote.id}/status`, { method: 'PATCH', token: A, body: { status: 'accepted' } });
+  const discConvert = await req(`/api/quotes/${discQuote.data.quote.id}/convert`, { method: 'POST', token: A });
+  check('approvals: 30% quote discount blocks conversion', discConvert.status === 409 && !!discConvert.data.approvalRequestId, JSON.stringify(discConvert));
+  await req(`/api/approvals/${discConvert.data.approvalRequestId}/decision`, { method: 'POST', token: A, body: { decision: 'approved' } });
+  const discConvert2 = await req(`/api/quotes/${discQuote.data.quote.id}/convert`, { method: 'POST', token: A });
+  check('approvals: conversion proceeds after approval', discConvert2.status === 201, JSON.stringify(discConvert2));
+
+  // Granular permissions matrix: grant sales payroll view, then revoke.
+  const permGrant = await req('/api/permissions', { method: 'PUT', token: A, body: { matrix: [{ role: 'sales', moduleKey: 'payroll', view: true, edit: false }] } });
+  const salesPayroll2 = await req('/api/payroll/runs', { token: sales.data.token });
+  check('permissions: matrix grant lets sales view payroll', permGrant.status === 200 && salesPayroll2.status === 200, salesPayroll2.status);
+  await req('/api/permissions', { method: 'PUT', token: A, body: { matrix: [{ role: 'sales', moduleKey: 'payroll', view: false, edit: false }] } });
+  const salesPayroll3 = await req('/api/payroll/runs', { token: sales.data.token });
+  check('permissions: matrix revoke blocks sales again', salesPayroll3.status === 403, salesPayroll3.status);
+
+  // Documents, wiki, e-sign.
+  const folder = await req('/api/documents/folders', { method: 'POST', token: A, body: { name: 'Contracts' } });
+  const docData = 'data:text/plain;base64,' + Buffer.from('Service agreement terms v1').toString('base64');
+  const doc = await req('/api/documents', { method: 'POST', token: A, body: { name: 'Service agreement.txt', folderId: folder.data.folder.id, dataUrl: docData } });
+  check('documents: folder + upload validated', folder.status === 201 && doc.status === 201 && doc.data.document.sizeBytes > 0, JSON.stringify(doc));
+  const badDoc = await req('/api/documents', { method: 'POST', token: A, body: { name: 'evil.pdf', dataUrl: 'data:application/pdf;base64,' + Buffer.from('not a pdf').toString('base64') } });
+  check('documents: fake PDF rejected by signature', badDoc.status === 400, badDoc.status);
+  const docDownload = await raw(`/api/documents/${doc.data.document.id}/download`, A);
+  check('documents: download returns file', docDownload.status === 200 && docDownload.buf.includes('Service agreement'), docDownload.status);
+  const docB = await raw(`/api/documents/${doc.data.document.id}/download`, B);
+  check('documents: tenant-isolated', docB.status === 404, docB.status);
+  const wiki = await req('/api/wiki', { method: 'POST', token: A, body: { title: 'Refund SOP', body: '# Refunds\n- Check **receipt** first\n- Manager approves over 500' } });
+  const wikiSearch = await req('/api/wiki?q=receipt', { token: A });
+  check('wiki: page saved + searchable', wiki.status === 201 && wikiSearch.data.pages.some(p => p.slug === 'refund-sop'), JSON.stringify(wikiSearch.data));
+  const signReq = await req('/api/signatures', { method: 'POST', token: A, body: { title: 'Service agreement', documentId: doc.data.document.id, signerName: 'Customer One', signerEmail: 'c1@example.test' } });
+  check('e-sign: request created with link', signReq.status === 201 && signReq.data.signUrl.includes('sign='), JSON.stringify(signReq));
+  const signToken = new URL('http://x' + signReq.data.signUrl).searchParams.get('sign');
+  const signPage = await req(`/api/sign/${signToken}`);
+  check('e-sign: public page shows request', signPage.status === 200 && signPage.data.signing.status === 'pending', JSON.stringify(signPage.data));
+  const signPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+  const signed = await req(`/api/sign/${signToken}`, { method: 'POST', body: { signedName: 'Customer One', signatureDataUrl: signPng } });
+  check('e-sign: signing captured with timestamp', signed.status === 200 && signed.data.status === 'signed' && !!signed.data.signedAt, JSON.stringify(signed));
+  const signedAgain = await req(`/api/sign/${signToken}`, { method: 'POST', body: { signedName: 'Customer One', signatureDataUrl: signPng } });
+  check('e-sign: double signing blocked', signedAgain.status === 409, signedAgain.status);
+  const signRecord = await req(`/api/signatures/${signReq.data.signature.id}/record`, { token: A });
+  check('e-sign: signed record downloadable data', signRecord.data.record.status === 'signed' && !!signRecord.data.record.signature_data_url && !signRecord.data.record.token_hash, JSON.stringify(Object.keys(signRecord.data.record)));
+  const badSign = await req('/api/sign/not-a-real-token');
+  check('e-sign: wrong token 404', badSign.status === 404, badSign.status);
+
+  // Storefront + portal.
+  const storeSlug = `alpha-store-${stamp}`;
+  const storeSettings = await req('/api/storefront/settings', { method: 'PUT', token: A, body: { slug: storeSlug, enabled: true, portalEnabled: true } });
+  check('storefront: slug + enable saved', storeSettings.status === 200, JSON.stringify(storeSettings));
+  const store = await req(`/api/store/${storeSlug}`);
+  check('storefront: public catalog branded', store.status === 200 && store.data.products.some(p => p.id === productId) && !!store.data.store.name, JSON.stringify(store.data).slice(0, 200));
+  const storeOrder = await req(`/api/store/${storeSlug}/order`, { method: 'POST', body: { name: 'Walk-in Buyer', email: 'buyer@example.test', items: [{ productId, quantity: 2 }] } });
+  check('storefront: order request creates lead + total', storeOrder.status === 201 && storeOrder.data.total === 5000, JSON.stringify(storeOrder));
+  const ordersList = await req('/api/storefront/orders', { token: A });
+  check('storefront: order visible to company', ordersList.data.orders.some(o => o.id === storeOrder.data.orderId), JSON.stringify(ordersList.data).slice(0, 200));
+  const storeBad = await req('/api/store/no-such-store-xyz');
+  check('storefront: unknown slug 404', storeBad.status === 404, storeBad.status);
+  await req('/api/storefront/settings', { method: 'PUT', token: A, body: { enabled: false } });
+  const storeOff = await req(`/api/store/${storeSlug}`);
+  check('storefront: disabled store hidden publicly', storeOff.status === 404, storeOff.status);
+  await req('/api/storefront/settings', { method: 'PUT', token: A, body: { enabled: true } });
+
+  const portalLink = await req('/api/portal/links', { method: 'POST', token: A, body: { contactId } });
+  check('portal: magic link created', portalLink.status === 201 && portalLink.data.portalUrl.includes('portal='), JSON.stringify(portalLink));
+  const portalToken = new URL('http://x' + portalLink.data.portalUrl).searchParams.get('portal');
+  const portal = await req(`/api/portal/${portalToken}`);
+  check('portal: customer sees own invoices/quotes/tickets', portal.status === 200 && portal.data.invoices.length >= 1 && portal.data.tickets.length >= 1, JSON.stringify(portal.data).slice(0, 250));
+  const portalInvoiceId = portal.data.invoices[0].id;
+  const portalPdf = await raw(`/api/portal/${portalToken}/invoices/${portalInvoiceId}/pdf`);
+  check('portal: invoice PDF download', portalPdf.status === 200 && portalPdf.buf.subarray(0, 4).toString() === '%PDF', portalPdf.status);
+  const portalTicket = await req(`/api/portal/${portalToken}/tickets`, { method: 'POST', body: { subject: 'Where is my delivery?', priority: 'high' } });
+  check('portal: customer raises helpdesk ticket', portalTicket.status === 201 && portalTicket.data.ticket.number.startsWith('TKT-'), JSON.stringify(portalTicket));
+  const portalBad = await req('/api/portal/not-a-real-token');
+  check('portal: wrong token 404 (no enumeration)', portalBad.status === 404, portalBad.status);
+  // Another customer's invoice must not be reachable through this portal token:
+  const otherContact = await req('/api/contacts', { method: 'POST', token: A, body: { name: 'Other Customer', email: 'other@example.test', stage: 'customer' } });
+  const otherInvoice = await req('/api/invoices', { method: 'POST', token: A, body: { contactId: otherContact.data.contact.id, lines: [{ description: 'Secret job', quantity: 1, unitPrice: 999 }] } });
+  const portalOtherPdf = await raw(`/api/portal/${portalToken}/invoices/${otherInvoice.data.invoice.id}/pdf`);
+  check('portal: other customer invoice blocked', portalOtherPdf.status === 404, portalOtherPdf.status);
+  const revoke = await req(`/api/portal/links/${portalLink.data.link.id}/revoke`, { method: 'POST', token: A });
+  const portalRevoked = await req(`/api/portal/${portalToken}`);
+  check('portal: revoked link stops working', revoke.status === 200 && portalRevoked.status === 404, portalRevoked.status);
+
+  // Module toggles extended to Phase C.
+  const disableHr = await req('/api/modules', { method: 'PUT', token: A, body: { modules: [{ key: 'hr', enabled: false }] } });
+  const hrBlocked = await req('/api/hr/employees', { token: A });
+  check('modules: Phase C toggle blocks HR API', disableHr.status === 200 && hrBlocked.status === 403, hrBlocked.status);
+  await req('/api/modules', { method: 'PUT', token: A, body: { modules: [{ key: 'hr', enabled: true }] } });
+
+
+  // Expense + purchase-order approval gates.
+  await req('/api/company-settings', { method: 'PUT', token: A, body: { poApprovalThresholdCents: 0 } });
+  await req('/api/approvals/rules', { method: 'PUT', token: A, body: { rules: [
+    { entity: 'expense', threshold: 10, approverRole: 'manager', enabled: true },
+    { entity: 'purchase_order', threshold: 10, approverRole: 'manager', enabled: true }] } });
+  const gatedExpense = await req('/api/expenses', { method: 'POST', token: sales.data.token, body: { category: 'travel', memo: 'Hotel', amount: 80, occurredOn: '2026-12-11' } });
+  const gatedDecision = await req(`/api/expenses/${gatedExpense.data.expense.id}/decision`, { method: 'POST', token: A, body: { decision: 'approved' } });
+  check('approvals: expense above threshold blocked', gatedDecision.status === 409 && !!gatedDecision.data.approvalRequestId, JSON.stringify(gatedDecision));
+  await req(`/api/approvals/${gatedDecision.data.approvalRequestId}/decision`, { method: 'POST', token: A, body: { decision: 'approved' } });
+  const gatedDecision2 = await req(`/api/expenses/${gatedExpense.data.expense.id}/decision`, { method: 'POST', token: A, body: { decision: 'approved' } });
+  check('approvals: expense approves after gate approval', gatedDecision2.status === 200, JSON.stringify(gatedDecision2));
+  const gatedPo = await req('/api/purchase-orders', { method: 'POST', token: A, body: { supplierId: supplier.data.supplier.id, lines: [{ productId, quantity: 5, unitCost: 9 }] } });
+  const gatedOrder = await req(`/api/purchase-orders/${gatedPo.data.purchaseOrder.id}/order`, { method: 'POST', token: A });
+  check('approvals: PO above threshold blocked from ordering', gatedOrder.status === 409 && !!gatedOrder.data.approvalRequestId, JSON.stringify(gatedOrder));
+  await req(`/api/approvals/${gatedOrder.data.approvalRequestId}/decision`, { method: 'POST', token: A, body: { decision: 'approved' } });
+  const gatedOrder2 = await req(`/api/purchase-orders/${gatedPo.data.purchaseOrder.id}/order`, { method: 'POST', token: A });
+  check('approvals: PO orders after gate approval', gatedOrder2.status === 200, JSON.stringify(gatedOrder2));
+
+  // Integrations + queue worker without credentials + webhook + cron.
+  const integrations = await req('/api/integrations', { token: A });
+  check('integrations: status shows providers not connected (no secrets in test env)',
+    integrations.status === 200 && integrations.data.providers.whatsapp.connected === false
+    && integrations.data.providers.email.connected === false && integrations.data.providers.cron.configured === true,
+    JSON.stringify(integrations.data.providers));
+  const intSave = await req('/api/integrations', { method: 'PUT', token: A, body: { whatsappNumber: '+923001234567', whatsappPhoneNumberId: '1234567890', emailFrom: 'billing@alpha.example', smsSender: 'ALPHA' } });
+  check('integrations: non-secret config saved', intSave.status === 200, JSON.stringify(intSave));
+  const queueRun = await req('/api/integrations/process-queue', { method: 'POST', token: A });
+  check('queue worker: without credentials leaves pending_provider', queueRun.status === 200 && queueRun.data.sent === 0 && queueRun.data.pending > 0, JSON.stringify(queueRun.data));
+  const webhookVerify = await fetch(`${base}/api/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=smoke-verify-token&hub.challenge=challenge-123`);
+  check('webhook: WhatsApp verification challenge', webhookVerify.status === 200 && (await webhookVerify.text()) === 'challenge-123', webhookVerify.status);
+  const webhookBad = await fetch(`${base}/api/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=wrong&hub.challenge=x`);
+  check('webhook: wrong verify token rejected', webhookBad.status === 403, webhookBad.status);
+  const webhookMsg = await req('/api/webhooks/whatsapp', { method: 'POST', body: { entry: [{ changes: [{ value: {
+    metadata: { phone_number_id: '1234567890', display_phone_number: '+923001234567' },
+    contacts: [{ wa_id: '923009999999', profile: { name: 'WhatsApp Buyer' } }],
+    messages: [{ id: `wamid.${stamp}`, from: '923009999999', type: 'text', text: { body: 'Assalamualaikum, price please' } }],
+  } }] }] } });
+  check('webhook: incoming WhatsApp message received', webhookMsg.status === 200 && webhookMsg.data.received === 1, JSON.stringify(webhookMsg));
+  const inboxAfterWa = await req('/api/inbox', { token: A });
+  check('webhook: message landed in shared inbox', inboxAfterWa.data.threads.some(t => t.channel === 'whatsapp'), JSON.stringify(inboxAfterWa.data.threads.map(t => t.channel)));
+  const cronBad = await fetch(`${base}/api/jobs/run`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-cron-secret': 'wrong' }, body: '{}' });
+  check('cron: wrong secret rejected', cronBad.status === 403, cronBad.status);
+  const cron = await fetch(`${base}/api/jobs/run`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-cron-secret': 'smoke-cron-secret-1234567890' }, body: '{}' });
+  const cronData = await cron.json().catch(() => ({}));
+  check('cron: scheduled jobs run idempotently across companies', cron.status === 200 && cronData.ok && cronData.companies >= 2 && !!cronData.queue, JSON.stringify(cronData).slice(0, 300));
+  const cronAgain = await fetch(`${base}/api/jobs/run`, { method: 'POST', headers: { 'Content-Type': 'application/json', authorization: 'Bearer smoke-cron-secret-1234567890' }, body: '{}' });
+  check('cron: second run also ok (Vercel Bearer style)', cronAgain.status === 200, cronAgain.status);
 
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }

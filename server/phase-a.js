@@ -78,7 +78,7 @@ function sendCsv(res, name, rows) {
 // --- Minimal PDF writer (text + brand colour + QR vector + logo image) ---
 function pdfEscape(s) { return String(s ?? '').replace(/[^\x20-\x7E]/g, '?').replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)'); }
 function hexRgb(hex) { const m = /^#([0-9a-f]{6})$/i.exec(hex || ''); if (!m) return [0.25, 0.36, 0.24]; const n = parseInt(m[1], 16); return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]; }
-async function buildDocumentPdf({ settings, doc, lines, contactName }) {
+export async function buildDocumentPdf({ settings, doc, lines, contactName }) {
   const objects = []; const add = body => { objects.push(body); return objects.length; };
   const qrText = `${settings.displayName}|${doc.number}|${doc.currency} ${(Number(doc.total) / 100).toFixed(2)}|${doc.created_at?.slice(0, 10) || today()}`;
   const qr = QRCode.create(qrText, { errorCorrectionLevel: 'M' });

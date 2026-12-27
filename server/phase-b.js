@@ -30,6 +30,9 @@ export const MODULES = [
   ['contracts', 'Recurring contracts'], ['rentals', 'Rentals & bookings'],
   ['campaigns', 'Email/SMS campaigns'], ['automation', 'Follow-up automation'],
   ['projects', 'Projects & tasks'], ['helpdesk', 'Helpdesk'],
+  ['hr', 'Employees, attendance & leave'], ['payroll', 'Payroll, hiring & reviews'],
+  ['documents', 'Documents, e-sign & wiki'], ['storefront', 'Storefront & customer portal'],
+  ['approvals', 'Approvals & permissions'], ['integrations', 'Integrations (WhatsApp/email/SMS)'],
 ];
 export async function moduleEnabled(companyId, key) {
   const r = await db.execute({ sql: 'SELECT enabled FROM company_modules WHERE company_id=? AND module_key=?', args: [companyId, key] });

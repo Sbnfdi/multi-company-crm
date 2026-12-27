@@ -1,7 +1,7 @@
 // Per-company language dictionary. Keys are the English source strings.
 // Coverage: main navigation, shell, Settings screen, quote/invoice document
-// labels and common actions. Deeper module screens (forms, tables, reports)
-// still render in English until they are translated module by module.
+// labels, Phase B/C screen headings and common actions. Deeper form labels,
+// table text and reports still render in English.
 export const LANGUAGES = [
   { code: 'en', label: 'English', dir: 'ltr' },
   { code: 'ur', label: 'اردو (Urdu)', dir: 'rtl' },
@@ -42,6 +42,12 @@ const ur = {
   Date: 'تاریخ', 'Due date': 'آخری تاریخ', 'Valid until': 'قابلِ قبول تا',
   Status: 'حیثیت', Print: 'پرنٹ کریں', Close: 'بند کریں', View: 'دیکھیں',
   'Walk-in customer': 'واک اِن گاہک',
+  Employees: 'ملازمین', Payroll: 'تنخواہ', Documents: 'دستاویزات', Storefront: 'آن لائن اسٹور',
+  Approvals: 'منظوریاں', Integrations: 'انٹیگریشنز', Attendance: 'حاضری', 'Leave requests': 'چھٹی کی درخواستیں',
+  'Add employee': 'ملازم شامل کریں', Hiring: 'بھرتی', 'Performance reviews': 'کارکردگی جائزے',
+  'Run payroll': 'تنخواہ چلائیں', 'E-signatures': 'ای دستخط', 'Company wiki': 'کمپنی وکی',
+  'Add document': 'دستاویز شامل کریں', 'Online storefront': 'آن لائن اسٹور فرنٹ', 'Customer portal': 'کسٹمر پورٹل',
+  'Approval rules': 'منظوری کے اصول', 'Approval inbox': 'منظوری ان باکس', 'Role permissions': 'کردار کی اجازتیں',
 };
 
 const ar = {
@@ -78,6 +84,12 @@ const ar = {
   Date: 'التاريخ', 'Due date': 'تاريخ الاستحقاق', 'Valid until': 'صالح حتى',
   Status: 'الحالة', Print: 'طباعة', Close: 'إغلاق', View: 'عرض',
   'Walk-in customer': 'عميل مباشر',
+  Employees: 'الموظفون', Payroll: 'الرواتب', Documents: 'المستندات', Storefront: 'المتجر الإلكتروني',
+  Approvals: 'الموافقات', Integrations: 'التكاملات', Attendance: 'الحضور', 'Leave requests': 'طلبات الإجازة',
+  'Add employee': 'إضافة موظف', Hiring: 'التوظيف', 'Performance reviews': 'تقييمات الأداء',
+  'Run payroll': 'تشغيل الرواتب', 'E-signatures': 'التوقيعات الإلكترونية', 'Company wiki': 'ويكي الشركة',
+  'Add document': 'إضافة مستند', 'Online storefront': 'واجهة المتجر', 'Customer portal': 'بوابة العملاء',
+  'Approval rules': 'قواعد الموافقة', 'Approval inbox': 'صندوق الموافقات', 'Role permissions': 'صلاحيات الأدوار',
 };
 
 const dictionaries = { ur, ar };

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Download, ImagePlus, LockKeyhole, Printer, Save, Trash2, X } from 'lucide-react';
 import { downloadAuthed } from './PhaseA.jsx';
 import { LANGUAGES } from './i18n.js';
+import { PermissionsMatrix } from './PhaseC.jsx';
 
 const LOGO_MAX_BYTES = 512 * 1024;
 const CURRENCIES = [
@@ -221,6 +222,7 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
       </form>
 
       <ModuleToggles req={req} canEdit={canEdit} onModules={onModules} />
+      <PermissionsMatrix req={req} canEdit={canEdit} t={t} />
       <aside className="settings-preview">
         <div className="section-overline">{t('Live preview')}</div>
         <DocumentSheet kind="invoice" doc={previewDoc} settings={form} t={t} money={money} date={date} />
