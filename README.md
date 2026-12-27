@@ -1,0 +1,27 @@
+# Fieldnote · Multi-company business platform
+
+React and Vite client, Express API and SQLite/Turso storage using `@libsql/client`.
+
+## Local setup
+
+1. Install Node.js 20+ and npm.
+2. Copy `.env.example` to `.env` and set `JWT_SECRET` to a random value at least 32 characters long.
+3. Run `npm install`, then `npm run dev`.
+4. Open `http://localhost:5173`. Local SQLite is created at `data/crm.db`.
+
+For Turso, set `TURSO_DATABASE_URL` to your `libsql://` database URL and `TURSO_AUTH_TOKEN` to its token. Keep credentials in the server environment.
+
+## Current implementation
+
+- Email/password account creation and sign-in; account creation also creates a private company workspace.
+- Workspace membership roles, workspace switching, branch creation, branch membership assignment and branch-scoped access for staff records.
+- Tenant-scoped contacts, sales opportunities, quotes, invoices, partial/full payment recording and a counter sale flow.
+- Internal shared inbox record foundation. There is no live WhatsApp provider connection yet; connect an approved WhatsApp Business number, configure secrets and implement its verified webhook before sending or receiving WhatsApp messages.
+- Owner dashboard and a responsive Stage 1 workspace shell with a custom Three.js scene on authentication.
+- Currency values are stored as integer cents. Dashboard and lists are connected to database records.
+
+## Rollout still to build
+
+The proposal covers 26 modules. Stage 1 is the current implementation slice. Purchase orders, inventory and barcode operations, supplier bills, expenses, full double-entry accounting, reporting, manufacturing, quality, maintenance, contracts, rentals, campaigns, project work, helpdesk, HR, payroll, document signing, customer portal and configurable approval rules remain future work. See [the rollout map](docs/ROADMAP.md).
+
+Before production deployment, add automated tests, email verification and recovery, invitation delivery, rate limiting, a hardened session/cookie strategy, immutable financial audit events, invoice numbering/period controls, backups and restore drills, observability, provider webhook verification, and an external security review. Do not use the current foundation as a production accounting ledger.
