@@ -158,3 +158,13 @@ Run the API smoke suite with `npm run test:smoke` (isolated temp SQLite,
 throwaway accounts). Before treating the ledger as production accounting, add
 backups/restore drills, observability, provider webhook verification and an
 external security review.
+
+## Design (Phase E)
+
+Fraunces display serif + Manrope UI (Noto Nastaliq/Naskh for Urdu/Arabic),
+warm-neutral palette with a deep-ink sidebar, and each company's primary/
+accent colours driving accents, active states, documents and the animated
+Three.js orbital scene (auth hero + dashboard ambient, lazy-loaded,
+reduced-motion and offscreen aware). Grouped, collapsible navigation,
+animated KPI counters and view transitions keep the interface smooth;
+layouts are responsive with a bottom nav on phones and full RTL mirroring.

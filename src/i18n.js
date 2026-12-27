@@ -9,6 +9,7 @@ export const LANGUAGES = [
 ];
 
 const ur = {
+  Workspace: 'ورک اسپیس', Sell: 'فروخت', Operate: 'آپریشنز', Finance: 'مالیات', 'People & documents': 'لوگ اور دستاویزات', Company: 'کمپنی',
   Overview: 'جائزہ', Contacts: 'رابطے', 'Follow-ups': 'فالو اپ', Opportunities: 'مواقع',
   Quotes: 'کوٹیشنز', Invoices: 'انوائسز', Inbox: 'ان باکس', Inventory: 'انوینٹری',
   Purchasing: 'خریداری', 'Supplier bills': 'سپلائر بل', Expenses: 'اخراجات',
@@ -53,6 +54,7 @@ const ur = {
 };
 
 const ar = {
+  Workspace: 'مساحة العمل', Sell: 'المبيعات', Operate: 'التشغيل', Finance: 'المالية', 'People & documents': 'الأشخاص والمستندات', Company: 'الشركة',
   Overview: 'نظرة عامة', Contacts: 'جهات الاتصال', 'Follow-ups': 'المتابعات', Opportunities: 'الفرص',
   Quotes: 'عروض الأسعار', Invoices: 'الفواتير', Inbox: 'البريد الوارد', Inventory: 'المخزون',
   Purchasing: 'المشتريات', 'Supplier bills': 'فواتير الموردين', Expenses: 'المصروفات',

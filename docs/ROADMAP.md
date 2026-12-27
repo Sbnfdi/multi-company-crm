@@ -43,3 +43,5 @@ Companies are separate tenants. A signed session carries the selected company an
 2. Stage 2 complete (Phase A): FIFO layers, returns, AP/AR aging + reconciliation, split tender/refunds/drawer, close checklist, production costing. Stock and money movements stay append-only and auditable.
 3. Stage 3 modules 3/5/8/9/20/21 complete (Phase B) with per-company module activation.
 4. Phase C complete: modules 22–26, provider integration readiness (WhatsApp/email/SMS env-gated), cron scheduled jobs. All 26 modules implemented; live provider sending needs Abdullah's official accounts/keys in Vercel.
+5. Phase D complete: per-company WhatsApp/email/SMS credentials in Settings (encrypted, masked, webhook routing).
+6. Phase E complete: design overhaul — typography, colour system, grouped/collapsible nav, Three.js animated scenes (lazy-loaded), responsive + RTL polish. No API changes.
