@@ -164,8 +164,8 @@ export function registerPhaseA(app, H) {
 
   // ---------- members + assignment + notifications ----------
   app.get('/api/members', auth, wrap(async (req, res) => {
-    const r = await db.execute({ sql: 'SELECT u.id,u.name,u.email,m.role FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.company_id=? ORDER BY u.name', args: [req.identity.companyId] });
-    res.json({ members: r.rows });
+    const r = await db.execute({ sql: 'SELECT u.id,u.name,u.email,u.username,m.role,m.is_active FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.company_id=? ORDER BY u.name', args: [req.identity.companyId] });
+    res.json({ members: r.rows.map(m => ({ ...m, email: String(m.email || '').endsWith('@staff.fieldnote.invalid') ? '' : m.email, username: m.username || '', active: Number(m.is_active) === 1 })) });
   }));
   const assignable = { contacts: 'Contact', opportunities: 'Opportunity', 'follow-ups': 'Follow-up' };
   for (const [route, table] of [['contacts', 'contacts'], ['opportunities', 'opportunities'], ['follow-ups', 'follow_ups']]) {
@@ -622,13 +622,14 @@ export function registerPhaseA(app, H) {
     const row = (await db.execute({ sql: "SELECT id,user_id FROM auth_tokens WHERE token_hash=? AND kind='password_reset' AND used_at IS NULL AND expires_at>datetime('now')", args: [hash] })).rows[0];
     if (!row) return res.status(400).json({ error: 'This reset link is invalid or has expired.' });
     await db.batch([
-      { sql: 'UPDATE users SET password_hash=? WHERE id=?', args: [await bcrypt.hash(p.data.password, 12), row.user_id] },
+      { sql: 'UPDATE users SET password_hash=?,must_change_password=0,token_version=token_version+1 WHERE id=?', args: [await bcrypt.hash(p.data.password, 12), row.user_id] },
       { sql: 'UPDATE auth_tokens SET used_at=CURRENT_TIMESTAMP WHERE id=?', args: [row.id] }], 'write');
     res.json({ ok: true });
   }));
   app.post('/api/auth/email-verify/request', auth, wrap(async (req, res) => {
     const user = (await db.execute({ sql: 'SELECT id,email,email_verified_at FROM users WHERE id=?', args: [req.identity.sub] })).rows[0];
     if (!user) return res.status(404).json({ error: 'User not found.' });
+    if (!user.email || user.email.endsWith('@staff.fieldnote.invalid')) return res.status(400).json({ error: 'This username account has no email address. Ask your admin to reset your password.' });
     if (user.email_verified_at) return res.json({ ok: true, alreadyVerified: true });
     const token = await issueToken(user, 'email_verify');
     res.json({ ok: true, delivery: 'pending_provider', ...(process.env.AUTH_TOKEN_ECHO === '1' ? { token } : {}) });

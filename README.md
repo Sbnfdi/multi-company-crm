@@ -168,3 +168,18 @@ Three.js orbital scene (auth hero + dashboard ambient, lazy-loaded,
 reduced-motion and offscreen aware). Grouped, collapsible navigation,
 animated KPI counters and view transitions keep the interface smooth;
 layouts are responsive with a bottom nav on phones and full RTL mirroring.
+
+
+## Staff login accounts (Phase F)
+
+Owners/admins create staff logins in **Settings → Team & staff logins** (or
+**Employees → Create login**): the system generates a unique username
+(`firstname.lastname`, numbered on clash) and a one-time temporary password
+shown on a printable credential slip. Staff sign in with username or email
+and must set their own password on first sign-in. Roles include **HR**
+(employees/attendance/leave/payroll/documents edit by default; settings,
+integrations and team management stay owner/admin-only), suggested from the
+employee's designation. Admins can change roles/branch access, reset
+passwords (new temporary password, sessions invalidated), deactivate/reactivate
+logins, and remove members; marking an employee as *left* deactivates their
+login automatically. Email invitations still work as before.

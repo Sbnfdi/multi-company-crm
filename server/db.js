@@ -13,9 +13,9 @@ export async function initializeDatabase() {
   await db.execute('PRAGMA foreign_keys = ON');
   await db.batch([
     `CREATE TABLE IF NOT EXISTS companies (id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
-    `CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE, password_hash TEXT NOT NULL, name TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
-    `CREATE TABLE IF NOT EXISTS memberships (company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, role TEXT NOT NULL DEFAULT 'owner' CHECK(role IN ('owner','admin','manager','sales','cashier','accountant','viewer','member')), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(company_id,user_id))`,
-    `CREATE TABLE IF NOT EXISTS workspace_invitations (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, email TEXT NOT NULL COLLATE NOCASE, role TEXT NOT NULL CHECK(role IN ('admin','manager','sales','cashier','accountant','viewer')), token_hash TEXT NOT NULL UNIQUE, expires_at TEXT NOT NULL, accepted_at TEXT, revoked_at TEXT, created_by TEXT REFERENCES users(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+    `CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE, username TEXT COLLATE NOCASE, password_hash TEXT NOT NULL, name TEXT NOT NULL, must_change_password INTEGER NOT NULL DEFAULT 0, is_active INTEGER NOT NULL DEFAULT 1, token_version INTEGER NOT NULL DEFAULT 0, last_login_at TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+    `CREATE TABLE IF NOT EXISTS memberships (company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, role TEXT NOT NULL DEFAULT 'owner' CHECK(role IN ('owner','admin','manager','hr','sales','cashier','accountant','viewer','member')), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(company_id,user_id))`,
+    `CREATE TABLE IF NOT EXISTS workspace_invitations (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, email TEXT NOT NULL COLLATE NOCASE, role TEXT NOT NULL CHECK(role IN ('admin','manager','hr','sales','cashier','accountant','viewer','member')), token_hash TEXT NOT NULL UNIQUE, expires_at TEXT NOT NULL, accepted_at TEXT, revoked_at TEXT, created_by TEXT REFERENCES users(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
     `CREATE INDEX IF NOT EXISTS idx_invites_company_email ON workspace_invitations(company_id,email,created_at DESC)`,
     `CREATE TABLE IF NOT EXISTS contacts (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, name TEXT NOT NULL, email TEXT, phone TEXT, organization TEXT, stage TEXT NOT NULL DEFAULT 'lead', notes TEXT, owner_id TEXT REFERENCES users(id), branch_id TEXT REFERENCES branches(id) ON DELETE SET NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
     `CREATE INDEX IF NOT EXISTS idx_contacts_company ON contacts(company_id, created_at DESC)`,
@@ -126,9 +126,9 @@ export async function initializeDatabase() {
   await db.execute(`CREATE TRIGGER IF NOT EXISTS stock_movements_prevent_negative BEFORE INSERT ON stock_movements WHEN NEW.quantity<0 AND COALESCE((SELECT SUM(quantity) FROM stock_movements WHERE company_id=NEW.company_id AND product_id=NEW.product_id AND warehouse_id=NEW.warehouse_id),0)+NEW.quantity < -0.0000001 BEGIN SELECT RAISE(ABORT,'Insufficient stock for this movement.'); END`);
   await db.execute(`CREATE TRIGGER IF NOT EXISTS journal_entries_prevent_closed_period BEFORE INSERT ON journal_entries WHEN EXISTS(SELECT 1 FROM accounting_periods WHERE company_id=NEW.company_id AND month=substr(NEW.entry_date,1,7) AND status='closed') BEGIN SELECT RAISE(ABORT,'Accounting period is closed.'); END`);
   const membershipSql = await db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='memberships'");
-  if (membershipSql.rows[0]?.sql && !membershipSql.rows[0].sql.includes("'manager'")) {
+  if (membershipSql.rows[0]?.sql && !membershipSql.rows[0].sql.includes("'hr'")) {
     await db.batch([
-      `CREATE TABLE memberships_new (company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, role TEXT NOT NULL DEFAULT 'owner' CHECK(role IN ('owner','admin','manager','sales','cashier','accountant','viewer','member')), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(company_id,user_id))`,
+      `CREATE TABLE memberships_new (company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, role TEXT NOT NULL DEFAULT 'owner' CHECK(role IN ('owner','admin','manager','hr','sales','cashier','accountant','viewer','member')), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(company_id,user_id))`,
       `INSERT INTO memberships_new(company_id,user_id,role,created_at) SELECT company_id,user_id,role,created_at FROM memberships`,
       `DROP TABLE memberships`,
       `ALTER TABLE memberships_new RENAME TO memberships`
@@ -171,4 +171,28 @@ export async function initializeDatabase() {
   // still rejects new duplicates) instead of crashing startup.
   try { await db.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_integration_wa_phone_id ON integration_settings(whatsapp_phone_number_id) WHERE whatsapp_phone_number_id!=''`); }
   catch { console.error('integration_settings: duplicate whatsapp_phone_number_id rows exist; unique index skipped'); }
+
+  // Phase F: staff login accounts. Username is globally unique
+  // (case-insensitive); email stays NOT NULL in the schema, so username-only
+  // staff get an internal non-deliverable placeholder address
+  // (<username>@staff.fieldnote.invalid) that the API never exposes as a
+  // real email. This avoids rebuilding the heavily-referenced users table
+  // on production Turso. Idempotent ADD COLUMN-if-missing.
+  const phaseFColumns=[['users','username','TEXT COLLATE NOCASE'],['users','must_change_password','INTEGER NOT NULL DEFAULT 0'],
+    ['users','is_active','INTEGER NOT NULL DEFAULT 1'],['users','token_version','INTEGER NOT NULL DEFAULT 0'],
+    ['users','last_login_at','TEXT'],['memberships','is_active','INTEGER NOT NULL DEFAULT 1']];
+  for (const [table,name,type] of phaseFColumns){const info=new Set((await db.execute(`PRAGMA table_info(${table})`)).rows.map(r=>r.name));if(!info.has(name))await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);}
+  await db.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username COLLATE NOCASE) WHERE username IS NOT NULL`);
+  // Invitations gain the hr/member roles: rebuild (no inbound FKs reference
+  // this table), preserving every existing row.
+  const inviteSql = await db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='workspace_invitations'");
+  if (inviteSql.rows[0]?.sql && !inviteSql.rows[0].sql.includes("'hr'")) {
+    await db.batch([
+      `CREATE TABLE workspace_invitations_new (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, email TEXT NOT NULL COLLATE NOCASE, role TEXT NOT NULL CHECK(role IN ('admin','manager','hr','sales','cashier','accountant','viewer','member')), token_hash TEXT NOT NULL UNIQUE, expires_at TEXT NOT NULL, accepted_at TEXT, revoked_at TEXT, created_by TEXT REFERENCES users(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+      `INSERT INTO workspace_invitations_new(id,company_id,email,role,token_hash,expires_at,accepted_at,revoked_at,created_by,created_at) SELECT id,company_id,email,role,token_hash,expires_at,accepted_at,revoked_at,created_by,created_at FROM workspace_invitations`,
+      `DROP TABLE workspace_invitations`,
+      `ALTER TABLE workspace_invitations_new RENAME TO workspace_invitations`,
+      `CREATE INDEX IF NOT EXISTS idx_invites_company_email ON workspace_invitations(company_id,email,created_at DESC)`
+    ], 'write');
+  }
 }

@@ -3,6 +3,7 @@ import { Download, ImagePlus, LockKeyhole, Printer, Save, Trash2, X } from 'luci
 import { downloadAuthed } from './PhaseA.jsx';
 import { LANGUAGES } from './i18n.js';
 import { PermissionsMatrix } from './PhaseC.jsx';
+import TeamManagement from './StaffAccounts.jsx';
 
 const LOGO_MAX_BYTES = 512 * 1024;
 const CURRENCIES = [
@@ -221,6 +222,7 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
         )}
       </form>
 
+      <TeamManagement req={req} user={user} t={t} />
       <ModuleToggles req={req} canEdit={canEdit} onModules={onModules} />
       <PermissionsMatrix req={req} canEdit={canEdit} t={t} />
       <aside className="settings-preview">

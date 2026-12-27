@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { downloadAuthed } from './PhaseA.jsx';
+import { CredentialSlip, suggestedRole } from './StaffAccounts.jsx';
 
 // Phase C screens: Employees (22), Payroll (23), Documents (24),
 // Storefront (25), Approvals (26), Integrations + public store/portal/sign pages.
@@ -35,7 +36,8 @@ const MemberSelect = ({ members, value, onChange, placeholder = 'No linked accou
   </select>;
 
 /* ---------------- Employees, attendance & leave (22) ---------------- */
-export function Employees({ req, money, refresh, t = x => x }) {
+export function Employees({ req, money, refresh, t = x => x, user = {} }) {
+  const [slip, setSlip] = useState(null);
   const { msg, form, set, post, act } = useOps(req, refresh);
   const members = useMembers(req);
   const [employees, setEmployees] = useState([]), [shifts, setShifts] = useState([]),
@@ -75,8 +77,15 @@ export function Employees({ req, money, refresh, t = x => x }) {
           { name: form.shiftName, startsAt: form.shiftStart || '09:00', endsAt: form.shiftEnd || '17:00' }).then(() => 'Shift added.'), load)}>Add shift</button>
       </div>
       {employees.map(e => <Row key={e.id} main={e.name}
-        sub={`${e.designation || '—'} · ${e.department || '—'} · ${e.shift_name || 'no shift'} · ${label(e.status)}`}
-        value={money(e.monthly_salary)} />)}
+        sub={`${e.designation || '—'} · ${e.department || '—'} · ${e.shift_name || 'no shift'} · ${label(e.status)}${e.loginUsername ? ` · login @${e.loginUsername} (${e.loginStatus})` : ' · no login'}`}
+        value={money(e.monthly_salary)}
+        actions={!e.user_id && ['owner', 'admin'].includes(user.role) && e.status !== 'left' && (
+          <button className="row-action" onClick={() => act('Create login', () => req('/api/team/staff', {
+            method: 'POST', body: JSON.stringify({ name: e.name, email: e.email || '', designation: e.designation,
+              role: suggestedRole(e.designation), employeeId: e.id, branchIds: e.branch_id ? [e.branch_id] : [] }),
+          }).then(d => { setSlip(d.credentialSlip); return `Login created: @${d.member.username} (${d.member.role}). Temporary password shown once.`; }), load)}>
+            Create login</button>)} />)}
+      <CredentialSlip slip={slip} onClose={() => setSlip(null)} />
       {!employees.length && <p className="ops-empty">No employees yet.</p>}
     </Section>
     <Section title={t('Attendance')} sub="Daily check-in/out and this month's summary.">

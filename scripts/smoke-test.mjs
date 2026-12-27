@@ -80,7 +80,7 @@ try {
   check('signup company A (owner)', a.status === 201 && a.data.token, JSON.stringify(a));
   const b = await req('/api/auth/signup', { method: 'POST', body: { email: `owner-b-${stamp}@example.test`, password: 'smoke-password-1', name: 'Owner B', companyName: 'Beta Trading' } });
   check('signup company B (owner)', b.status === 201 && b.data.token, JSON.stringify(b));
-  const A = a.data.token, B = b.data.token, companyA = a.data.user.companyId;
+  let A = a.data.token; const B = b.data.token, companyA = a.data.user.companyId;
   const login = await req('/api/auth/login', { method: 'POST', body: { email: `owner-a-${stamp}@example.test`, password: 'smoke-password-1' } });
   check('login company A', login.status === 200 && login.data.user.companyId === companyA, JSON.stringify(login));
   const badLogin = await req('/api/auth/login', { method: 'POST', body: { email: `owner-a-${stamp}@example.test`, password: 'wrong-password' } });
@@ -394,6 +394,7 @@ try {
   check('password reset confirmed', resetConfirm.status === 200, JSON.stringify(resetConfirm));
   const relogin = await req('/api/auth/login', { method: 'POST', body: { email: `owner-a-${stamp}@example.test`, password: 'smoke-password-2' } });
   check('login with reset password', relogin.status === 200, relogin.status);
+  A = relogin.data.token; // password reset invalidates older sessions (token_version)
   const reuseReset = await req('/api/auth/password-reset/confirm', { method: 'POST', body: { token: resetReq.data.token, password: 'smoke-password-3' } });
   check('reset token cannot be reused', reuseReset.status === 400, reuseReset.status);
 
@@ -866,6 +867,111 @@ try {
     && !JSON.stringify(auditLogD.data).includes(SECRET_A.wa) && !JSON.stringify(auditLogD.data).includes(SECRET_A.email),
     JSON.stringify(auditLogD.data).slice(0, 200));
   directDb.close();
+
+
+  // --- Phase F: staff login accounts per employee ---
+  const hrEmp = await req('/api/hr/employees', { method: 'POST', token: A, body: { name: 'Fatima Noor', department: 'People', designation: 'HR Manager', monthlySalary: 4000 } });
+  const hrEmpId = hrEmp.data.employee.id;
+  const suggest = await req(`/api/team/username-suggestion?name=${encodeURIComponent('Fatima Noor')}&designation=${encodeURIComponent('HR Manager')}`, { token: A });
+  check('phase-f: username suggestion firstname.lastname + HR role from designation',
+    suggest.data.username === 'fatima.noor' && suggest.data.suggestedRole === 'hr', JSON.stringify(suggest.data));
+  const staffCreate = await req('/api/team/staff', { method: 'POST', token: A, body: { name: 'Fatima Noor', designation: 'HR Manager', employeeId: hrEmpId, branchIds: [b1] } });
+  const hrUser = staffCreate.data.member, hrTemp = staffCreate.data.temporaryPassword;
+  check('phase-f: admin creates staff login (generated username/temp password, no email, hr role)',
+    staffCreate.status === 201 && hrUser.username === 'fatima.noor' && hrUser.role === 'hr' && hrUser.email === ''
+    && typeof hrTemp === 'string' && hrTemp.length >= 12 && staffCreate.data.credentialSlip.username === 'fatima.noor',
+    JSON.stringify(staffCreate.data).slice(0, 250));
+  const teamList = await req('/api/team', { token: A });
+  const hrListed = teamList.data.members.find(m => m.id === hrUser.id);
+  check('phase-f: team list shows username/role/branches/employee, never temp password',
+    hrListed?.username === 'fatima.noor' && hrListed.branches.some(x => x.id === b1)
+    && hrListed.employee?.id === hrEmpId && !JSON.stringify(teamList.data).includes(hrTemp),
+    JSON.stringify(hrListed));
+  const empListF = await req('/api/hr/employees', { token: A });
+  const hrEmpRow = empListF.data.employees.find(e => e.id === hrEmpId);
+  check('phase-f: employee linked to login (username + status shown)',
+    hrEmpRow?.user_id === hrUser.id && hrEmpRow.loginUsername === 'fatima.noor' && hrEmpRow.loginStatus === 'active',
+    JSON.stringify(hrEmpRow).slice(0, 200));
+  const clashStaff = await req('/api/team/staff', { method: 'POST', token: A, body: { name: 'Fatima Noor', role: 'viewer' } });
+  check('phase-f: duplicate name gets numbered username suffix',
+    clashStaff.status === 201 && clashStaff.data.member.username === 'fatima.noor2', JSON.stringify(clashStaff.data.member));
+  const explicitClash = await req('/api/team/staff', { method: 'POST', token: A, body: { name: 'Other Person', username: 'Fatima.Noor', role: 'viewer' } });
+  check('phase-f: explicit taken username rejected (case-insensitive)', explicitClash.status === 409, explicitClash.status);
+  const hrLogin = await req('/api/auth/login', { method: 'POST', body: { identifier: 'fatima.noor', password: hrTemp } });
+  check('phase-f: staff signs in by username, forced password change flagged',
+    hrLogin.status === 200 && hrLogin.data.user.role === 'hr' && hrLogin.data.user.mustChangePassword === true
+    && hrLogin.data.user.email === '', JSON.stringify(hrLogin.data).slice(0, 250));
+  const hrBlockedApi = await req('/api/hr/employees', { token: hrLogin.data.token });
+  const hrMe = await req('/api/auth/me', { token: hrLogin.data.token });
+  check('phase-f: forced change blocks workspace APIs but allows /me',
+    hrBlockedApi.status === 403 && hrBlockedApi.data.code === 'MUST_CHANGE_PASSWORD' && hrMe.status === 200,
+    `${hrBlockedApi.status}/${hrMe.status}`);
+  const hrChange = await req('/api/auth/change-password', { method: 'POST', token: hrLogin.data.token, body: { currentPassword: hrTemp, newPassword: 'fatima-own-password-1' } });
+  const hrToken = hrChange.data.token;
+  const hrOldSession = await req('/api/auth/me', { token: hrLogin.data.token });
+  check('phase-f: password change opens workspace, old session invalidated',
+    hrChange.status === 200 && hrChange.data.user.mustChangePassword === false && hrOldSession.status === 401,
+    `${hrChange.status}/${hrOldSession.status}`);
+  const hrEmployees = await req('/api/hr/employees', { token: hrToken });
+  const hrPayroll = await req('/api/payroll/runs', { token: hrToken });
+  const hrSettings = await req('/api/company-settings', { method: 'PUT', token: hrToken, body: { displayName: 'Hijacked Co' } });
+  const hrIntegrations = await req('/api/integrations', { token: hrToken });
+  const hrTeam = await req('/api/team', { token: hrToken });
+  check('phase-f: HR role edits HR/payroll, blocked from settings/integrations/team',
+    hrEmployees.status === 200 && hrPayroll.status === 200 && hrSettings.status === 403
+    && hrIntegrations.status === 403 && hrTeam.status === 403,
+    `${hrEmployees.status}/${hrPayroll.status}/${hrSettings.status}/${hrIntegrations.status}/${hrTeam.status}`);
+  const permMatrixF = await req('/api/permissions', { token: A });
+  check('phase-f: permission matrix includes hr with HR/payroll edit defaults',
+    permMatrixF.data.roles.includes('hr')
+    && permMatrixF.data.matrix.some(m => m.role === 'hr' && m.moduleKey === 'hr' && m.view && m.edit)
+    && permMatrixF.data.matrix.some(m => m.role === 'hr' && m.moduleKey === 'integrations' && !m.view),
+    JSON.stringify(permMatrixF.data.roles));
+  const crossTenant = await req(`/api/team/${hrUser.id}/reset-password`, { method: 'POST', token: B, body: {} });
+  const crossList = await req('/api/team', { token: B });
+  check('phase-f: cross-tenant admin cannot see/reset A staff',
+    crossTenant.status === 404 && !crossList.data.members.some(m => m.id === hrUser.id),
+    `${crossTenant.status}`);
+  const nonAdminCreate = await req('/api/team/staff', { method: 'POST', token: sales.data.token, body: { name: 'Sneaky Person', role: 'admin' } });
+  check('phase-f: non-admin cannot create staff accounts', nonAdminCreate.status === 403, nonAdminCreate.status);
+  const resetF = await req(`/api/team/${hrUser.id}/reset-password`, { method: 'POST', token: A, body: {} });
+  const hrAfterResetOld = await req('/api/auth/me', { token: hrToken });
+  const hrRelogin = await req('/api/auth/login', { method: 'POST', body: { identifier: 'fatima.noor', password: resetF.data.temporaryPassword } });
+  check('phase-f: admin reset shows new temp once, kills sessions, forces change again',
+    resetF.status === 200 && resetF.data.temporaryPassword !== hrTemp && hrAfterResetOld.status === 401
+    && hrRelogin.status === 200 && hrRelogin.data.user.mustChangePassword === true,
+    `${resetF.status}/${hrAfterResetOld.status}/${hrRelogin.status}`);
+  const deactivateF = await req(`/api/team/${hrUser.id}/deactivate`, { method: 'POST', token: A, body: {} });
+  const hrDeactivatedSession = await req('/api/auth/me', { token: hrRelogin.data.token });
+  const hrDeactivatedLogin = await req('/api/auth/login', { method: 'POST', body: { identifier: 'fatima.noor', password: resetF.data.temporaryPassword } });
+  check('phase-f: deactivated login blocked (session + fresh sign-in)',
+    deactivateF.status === 200 && hrDeactivatedSession.status === 401 && hrDeactivatedLogin.status === 403,
+    `${deactivateF.status}/${hrDeactivatedSession.status}/${hrDeactivatedLogin.status}`);
+  await req(`/api/team/${hrUser.id}/reactivate`, { method: 'POST', token: A, body: {} });
+  const hrReactivated = await req('/api/auth/login', { method: 'POST', body: { identifier: 'fatima.noor', password: resetF.data.temporaryPassword } });
+  check('phase-f: reactivated login works again', hrReactivated.status === 200, hrReactivated.status);
+  // Employee marked left auto-deactivates the linked login.
+  const leftEmp = await req('/api/hr/employees', { method: 'POST', token: A, body: { name: 'Leaving Person', designation: 'Cashier', monthlySalary: 1000 } });
+  const leftStaff = await req('/api/team/staff', { method: 'POST', token: A, body: { name: 'Leaving Person', designation: 'Cashier', employeeId: leftEmp.data.employee.id } });
+  const leftLogin = await req('/api/auth/login', { method: 'POST', body: { identifier: leftStaff.data.member.username, password: leftStaff.data.temporaryPassword } });
+  const markLeft = await req(`/api/hr/employees/${leftEmp.data.employee.id}`, { method: 'PATCH', token: A, body: { status: 'left' } });
+  const leftSession = await req('/api/auth/me', { token: leftLogin.data.token });
+  check('phase-f: employee marked left auto-deactivates login (cashier role suggested)',
+    leftStaff.data.member.role === 'cashier' && markLeft.data.loginDeactivated === true && leftSession.status === 401,
+    JSON.stringify(markLeft.data));
+  const removeF = await req(`/api/team/${clashStaff.data.member.id}`, { method: 'DELETE', token: A });
+  const teamAfterRemove = await req('/api/team', { token: A });
+  check('phase-f: remove from company works',
+    removeF.status === 200 && !teamAfterRemove.data.members.some(m => m.id === clashStaff.data.member.id), removeF.status);
+  const auditF = await req('/api/audit-log', { token: A });
+  check('phase-f: staff actions audit-logged without password values',
+    JSON.stringify(auditF.data).includes('staff_account_created')
+    && JSON.stringify(auditF.data).includes('staff_password_reset')
+    && !JSON.stringify(auditF.data).includes(hrTemp) && !JSON.stringify(auditF.data).includes(resetF.data.temporaryPassword),
+    JSON.stringify(auditF.data).slice(0, 200));
+  const emailLoginAgain = await req('/api/auth/login', { method: 'POST', body: { email: `owner-a-${stamp}@example.test`, password: 'smoke-password-2' } });
+  check('phase-f: existing email login still works (legacy field + identifier)',
+    emailLoginAgain.status === 200 && emailLoginAgain.data.user.companyId === companyA, emailLoginAgain.status);
 
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }

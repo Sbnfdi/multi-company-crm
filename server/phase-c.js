@@ -23,15 +23,17 @@ export const PHASE_C_MODULES = ['hr', 'payroll', 'documents', 'storefront', 'app
 const DEFAULT_PERMS = {
   owner: { view: true, edit: true }, admin: { view: true, edit: true },
   manager: { view: true, edit: true }, accountant: { view: true, edit: true },
+  hr: { view: true, edit: false },
   sales: { view: true, edit: false }, cashier: { view: true, edit: false },
   member: { view: true, edit: false }, viewer: { view: true, edit: false },
 };
 const MODULE_DEFAULT_OVERRIDES = {
   // module -> role -> [view, edit] when it differs from DEFAULT_PERMS
-  payroll: { sales: [false, false], cashier: [false, false], member: [false, false], viewer: [false, false] },
-  integrations: { manager: [true, false], accountant: [true, false], sales: [false, false], cashier: [false, false], member: [false, false], viewer: [false, false] },
-  approvals: { sales: [true, false], cashier: [false, false], member: [false, false] },
-  hr: { accountant: [true, false] },
+  hr: { accountant: [true, false], hr: [true, true] },
+  payroll: { sales: [false, false], cashier: [false, false], member: [false, false], viewer: [false, false], hr: [true, true] },
+  documents: { hr: [true, true] },
+  integrations: { manager: [true, false], accountant: [true, false], sales: [false, false], cashier: [false, false], member: [false, false], viewer: [false, false], hr: [false, false] },
+  approvals: { sales: [true, false], cashier: [false, false], member: [false, false], hr: [true, false] },
 };
 export async function permissionFor(companyId, role, moduleKey) {
   if (role === 'owner' || role === 'admin') return { view: true, edit: true };
@@ -105,10 +107,11 @@ export function registerPhaseC(app, H) {
   // ================= Module 22: employees, attendance, leave =================
   app.get('/api/hr/employees', auth, guard('hr'), perm('hr', 'view'), wrap(async (req, res) => {
     const scope = branchClause(req.identity, 'e.');
-    const r = await db.execute({ sql: `SELECT e.*,s.name AS shift_name,b.name AS branch_name FROM employees e
+    const r = await db.execute({ sql: `SELECT e.*,s.name AS shift_name,b.name AS branch_name,u.username AS login_username,m.is_active AS login_active FROM employees e
       LEFT JOIN shifts s ON s.id=e.shift_id LEFT JOIN branches b ON b.id=e.branch_id
+      LEFT JOIN users u ON u.id=e.user_id LEFT JOIN memberships m ON m.company_id=e.company_id AND m.user_id=e.user_id
       WHERE e.company_id=?${scope.sql} ORDER BY e.name LIMIT 500`, args: [req.identity.companyId, ...scope.args] });
-    res.json({ employees: r.rows.map(x => ({ ...x, documents: JSON.parse(x.documents_json || '[]') })) });
+    res.json({ employees: r.rows.map(x => ({ ...x, documents: JSON.parse(x.documents_json || '[]'), loginUsername: x.login_username || '', loginStatus: !x.user_id ? 'none' : (Number(x.login_active) === 1 ? 'active' : 'deactivated') })) });
   }));
   app.post('/api/hr/employees', auth, guard('hr'), perm('hr', 'edit'), wrap(async (req, res) => {
     const d = parse(z.object({ name: z.string().trim().min(2).max(140), email: z.string().trim().max(254).optional(),
@@ -141,7 +144,17 @@ export function registerPhaseC(app, H) {
       args: [d.department ?? cur.department, d.designation ?? cur.designation,
         d.monthlySalary !== undefined ? cents(d.monthlySalary) : cur.monthly_salary, d.status ?? cur.status,
         d.shiftId !== undefined ? d.shiftId : cur.shift_id, d.userId !== undefined ? d.userId : cur.user_id, cur.id, req.identity.companyId] });
-    res.json({ ok: true });
+    // Phase F: marking an employee as left automatically deactivates their
+    // login for this company (sessions stop immediately). Reactivation is a
+    // deliberate admin action in Settings -> Team.
+    let loginDeactivated = false;
+    const linkedUser = d.userId !== undefined ? d.userId : cur.user_id;
+    if ((d.status ?? cur.status) === 'left' && cur.status !== 'left' && linkedUser) {
+      const r = await db.execute({ sql: 'UPDATE memberships SET is_active=0 WHERE company_id=? AND user_id=? AND is_active=1', args: [req.identity.companyId, linkedUser] });
+      loginDeactivated = r.rowsAffected > 0;
+      if (loginDeactivated) await audit(req.identity, 'staff_deactivated', 'users', linkedUser, `employee=${cur.id} marked left`);
+    }
+    res.json({ ok: true, loginDeactivated });
   }));
   app.get('/api/hr/shifts', auth, guard('hr'), perm('hr', 'view'), wrap(async (req, res) => {
     const r = await db.execute({ sql: 'SELECT * FROM shifts WHERE company_id=? ORDER BY name', args: [req.identity.companyId] });
@@ -244,7 +257,7 @@ export function registerPhaseC(app, H) {
       { kind: 'leave', title: `Leave request: ${emp.name}`, body: `${d.startsOn} to ${d.endsOn} (${days} day${days === 1 ? '' : 's'})`, linkView: 'Employees', dedupeKey: `leave:${id}` });
     res.status(201).json({ leaveRequest: { id, days, status: 'pending' } });
   }));
-  app.post('/api/hr/leave-requests/:id/decision', auth, guard('hr'), managers, perm('hr', 'edit'), wrap(async (req, res) => {
+  app.post('/api/hr/leave-requests/:id/decision', auth, guard('hr'), permit('owner', 'admin', 'manager', 'hr'), perm('hr', 'edit'), wrap(async (req, res) => {
     const d = parse(z.object({ decision: z.enum(['approved', 'rejected']) }), req.body, res);
     if (!d) return;
     const scope = branchClause(req.identity);
@@ -400,7 +413,7 @@ export function registerPhaseC(app, H) {
     await audit(req.identity, 'payroll_run_created', 'payroll_run', runId, `${d.month} net=${totalNet}`);
     res.status(201).json({ run: { id: runId, month: d.month, status: 'draft', totalGross, totalDeductions: totalDed, totalNet, employees: emps.rows.length } });
   }));
-  app.post('/api/payroll/runs/:id/post', auth, guard('payroll'), permit('owner', 'admin', 'manager', 'accountant'), perm('payroll', 'edit'), wrap(async (req, res) => {
+  app.post('/api/payroll/runs/:id/post', auth, guard('payroll'), permit('owner', 'admin', 'manager', 'accountant', 'hr'), perm('payroll', 'edit'), wrap(async (req, res) => {
     const run = (await db.execute({ sql: 'SELECT * FROM payroll_runs WHERE id=? AND company_id=?', args: [req.params.id, req.identity.companyId] })).rows[0];
     if (!run) return res.status(404).json({ error: 'Payroll run not found.' });
     if (run.status !== 'draft') return res.status(409).json({ error: `Payroll run is already ${run.status}.` });
@@ -421,7 +434,7 @@ export function registerPhaseC(app, H) {
     await audit(req.identity, 'payroll_posted', 'payroll_run', run.id, `net=${run.total_net}`);
     res.json({ ok: true, status: 'posted', journalEntryId: journalId });
   }));
-  app.post('/api/payroll/runs/:id/pay', auth, guard('payroll'), permit('owner', 'admin', 'manager', 'accountant'), perm('payroll', 'edit'), wrap(async (req, res) => {
+  app.post('/api/payroll/runs/:id/pay', auth, guard('payroll'), permit('owner', 'admin', 'manager', 'accountant', 'hr'), perm('payroll', 'edit'), wrap(async (req, res) => {
     const run = (await db.execute({ sql: 'SELECT * FROM payroll_runs WHERE id=? AND company_id=?', args: [req.params.id, req.identity.companyId] })).rows[0];
     if (!run) return res.status(404).json({ error: 'Payroll run not found.' });
     if (run.status !== 'posted') return res.status(409).json({ error: 'Post the payroll run before paying it.' });
@@ -822,7 +835,7 @@ export function registerPhaseC(app, H) {
     res.json({ ok: true, status: d.decision });
   }));
   app.get('/api/permissions', auth, permit('owner', 'admin'), wrap(async (req, res) => {
-    const roles = ['manager', 'sales', 'cashier', 'accountant', 'viewer', 'member'];
+    const roles = ['manager', 'hr', 'sales', 'cashier', 'accountant', 'viewer', 'member'];
     const saved = await db.execute({ sql: 'SELECT * FROM role_permissions WHERE company_id=?', args: [req.identity.companyId] });
     const savedMap = Object.fromEntries(saved.rows.map(r => [`${r.role}:${r.module_key}`, { view: Number(r.can_view) === 1, edit: Number(r.can_edit) === 1 }]));
     const matrix = [];
@@ -834,7 +847,7 @@ export function registerPhaseC(app, H) {
   }));
   app.put('/api/permissions', auth, permit('owner', 'admin'), wrap(async (req, res) => {
     const d = parse(z.object({ matrix: z.array(z.object({
-      role: z.enum(['manager', 'sales', 'cashier', 'accountant', 'viewer', 'member']),
+      role: z.enum(['manager', 'hr', 'sales', 'cashier', 'accountant', 'viewer', 'member']),
       moduleKey: z.enum(PHASE_C_MODULES), view: z.boolean(), edit: z.boolean() })).max(100) }), req.body, res);
     if (!d) return;
     const ops = d.matrix.map(m => ({ sql: `INSERT INTO role_permissions(company_id,role,module_key,can_view,can_edit,updated_at)
