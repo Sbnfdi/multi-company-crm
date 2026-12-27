@@ -20,8 +20,8 @@ The pasted proposal is the product brief. Module status here describes the repos
 | 12 | Supplier bills & accounts payable | Stage 2 |
 | 13 | Employee expenses & reimbursements | Stage 2 |
 | 14 | Financial reports, budgets & cash flow | Stage 2 |
-| 15 | Inventory & multi-warehouse tracking | Stage 2 |
-| 16 | Barcode & quick scan operations | Stage 2 |
+| 15 | Inventory & multi-warehouse tracking | Stage 2 started: company-scoped product catalog, warehouse balances and append-only opening/count adjustments are implemented. Purchasing receipts, transfers and POS deduction remain. |
+| 16 | Barcode & quick scan operations | Stage 2; barcode values can be stored on products. Camera/scanner workflows and barcode lookup remain. |
 | 17 | Purchasing & supplier orders | Stage 2 |
 | 18 | Manufacturing & assembly tracking | Stage 2 |
 | 19 | Quality checks & equipment maintenance | Stage 2 |
@@ -40,5 +40,5 @@ Companies are separate tenants. A signed session carries the selected company an
 ## Sequence
 
 1. Finish Stage 1: lead board and activity follow-ups, quote-to-order flow, invoice presentation, staff invitation UX, and official WhatsApp integration after provider configuration is available.
-2. Build Stage 2: product catalog and stock movements first, then purchasing/bills, expense capture, ledger postings, close controls and reports. Treat stock and money movements as append-only, auditable operations.
+2. Build Stage 2: the product catalog and stock movement foundation is in place. Next: product-linked POS deduction and scanning, then purchase orders and supplier bills, expense capture, ledger postings, close controls and reports. Treat stock and money movements as append-only, auditable operations.
 3. Build Stage 3 modules on the same customer, company, branch, user and audit foundations.
