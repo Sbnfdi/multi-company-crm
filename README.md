@@ -18,6 +18,7 @@ The Vercel rewrite forwards `/api/*` requests to the Node function in `api/index
 - `TURSO_DATABASE_URL` — the persistent Turso database URL (not `file:`)
 - `TURSO_AUTH_TOKEN` — the matching database token
 - `JWT_SECRET` — a random value of at least 32 characters
+- `APP_ORIGIN` — the deployed application origin used to build teammate invitation links (for example `https://your-app.vercel.app`)
 
 Then redeploy. The API now returns a clear JSON deployment message in the sign-in screen if Vercel serves an HTML error page in place of the API response.
 
@@ -26,13 +27,14 @@ Then redeploy. The API now returns a clear JSON deployment message in the sign-i
 - Email/password account creation and sign-in; account creation also creates a private company workspace.
 - Workspace membership roles, workspace switching, branch creation, branch membership assignment and branch-scoped access for staff records.
 - Tenant-scoped contacts, sales opportunities, quotes, invoices, partial/full payment recording and a counter sale flow.
+- Lead-stage board, scheduled follow-ups and expiring, email-bound workspace invitation links that admins can share with teammates.
 - Internal shared inbox record foundation. There is no live WhatsApp provider connection yet; connect an approved WhatsApp Business number, configure secrets and implement its verified webhook before sending or receiving WhatsApp messages.
 - Owner dashboard and a responsive Stage 1 workspace shell with a custom Three.js scene on authentication.
 - Currency values are stored as integer cents. Dashboard and lists are connected to database records.
-- Stage 2 operating modules: tenant-scoped products, barcode/SKU lookup, branch-aware warehouse balances and transfers, POS stock deduction, purchasing with partial receipts, supplier bills/payments, expense decisions, balanced journal entries, budgets, trial balance, period P&L and balance-sheet summaries, cash-flow summaries, BOM work orders, quality checks and maintenance schedules.
+- Stage 2 operating modules: tenant-scoped products, barcode/SKU lookup, branch-aware warehouse balances and transfers, POS stock deduction and COGS posting, purchasing with partial receipts and weighted-average cost updates, supplier bills with received-quantity matching, payments, expense decisions, balanced journal entries, reversals, period close controls, budgets, trial balance, period P&L and balance-sheet summaries, cash-flow summaries, BOM work orders, quality checks and maintenance schedules.
 
 ## Rollout still to build
 
-The proposal covers 26 modules. Stage 1 and the initial operational slice of Stage 2 are implemented. Formal period close, complete inventory costing/ledger reconciliation, purchasing approvals and matching, production costing, quality plans, preventive maintenance and broader financial controls remain Stage 2 hardening work. Contracts, rentals, campaigns, project work, helpdesk, HR, payroll, document signing, customer portal and configurable approval rules remain future work. See [the rollout map](docs/ROADMAP.md).
+The proposal covers 26 modules. Stage 1 and the initial operational slice of Stage 2 are implemented. Follow-up notifications, invoice tax/PDF delivery, AP aging/reconciliation, full inventory cost layers and returns, purchasing approvals, production accounting, quality plans, preventive maintenance and broader financial controls remain. WhatsApp and email delivery need provider credentials and verified domain setup. Contracts, rentals, campaigns, project work, helpdesk, HR, payroll, document signing, customer portal and configurable approval rules remain future work. See [the rollout map](docs/ROADMAP.md).
 
 Before production deployment, add automated tests, email verification and recovery, invitation delivery, rate limiting, a hardened session/cookie strategy, immutable financial audit events, invoice numbering/period controls, backups and restore drills, observability, provider webhook verification, and an external security review. Do not use the current foundation as a production accounting ledger.
