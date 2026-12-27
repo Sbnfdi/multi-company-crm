@@ -8,6 +8,8 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { db } from './db.js';
 import { notify, notifyRoles, audit } from './phase-a.js';
+import { MODULES, moduleEnabled, effectiveModules, LANDING_VIEW } from './permissions.js';
+export { MODULES, moduleEnabled };
 
 const cents = n => Math.round(Number(n) * 100);
 const today = () => new Date().toISOString().slice(0, 10);
@@ -21,23 +23,6 @@ function addCycle(dateStr, cycle) {
 }
 const merge = (tpl, vars) => String(tpl || '').replace(/\{\{\s*(\w+)\s*\}\}/g, (_, k) => vars[k] ?? '');
 
-export const MODULES = [
-  ['crm', 'Contacts & leads'], ['quotes', 'Quotes'], ['invoices', 'Invoices'],
-  ['pos', 'Point of sale'], ['inbox', 'Inbox'], ['inventory', 'Inventory'],
-  ['purchasing', 'Purchasing & supplier bills'], ['expenses', 'Expenses'],
-  ['accounting', 'Accounting & reports'], ['manufacturing', 'Manufacturing'],
-  ['quality', 'Quality & maintenance'], ['operations', 'Operations'],
-  ['contracts', 'Recurring contracts'], ['rentals', 'Rentals & bookings'],
-  ['campaigns', 'Email/SMS campaigns'], ['automation', 'Follow-up automation'],
-  ['projects', 'Projects & tasks'], ['helpdesk', 'Helpdesk'],
-  ['hr', 'Employees, attendance & leave'], ['payroll', 'Payroll, hiring & reviews'],
-  ['documents', 'Documents, e-sign & wiki'], ['storefront', 'Storefront & customer portal'],
-  ['approvals', 'Approvals & permissions'], ['integrations', 'Integrations (WhatsApp/email/SMS)'],
-];
-export async function moduleEnabled(companyId, key) {
-  const r = await db.execute({ sql: 'SELECT enabled FROM company_modules WHERE company_id=? AND module_key=?', args: [companyId, key] });
-  return !r.rows.length || Number(r.rows[0].enabled) === 1; // no row = enabled (existing companies keep everything)
-}
 
 export function registerPhaseB(app, H) {
   const { auth, permit, branchClause, createDocument, numberFor } = H;
@@ -69,10 +54,10 @@ export function registerPhaseB(app, H) {
   }
 
   // ---------- module activation ----------
+  // Effective modules for THIS user: company toggle AND role permission.
   app.get('/api/modules', auth, wrap(async (req, res) => {
-    const r = await db.execute({ sql: 'SELECT module_key,enabled FROM company_modules WHERE company_id=?', args: [req.identity.companyId] });
-    const saved = Object.fromEntries(r.rows.map(x => [x.module_key, Number(x.enabled) === 1]));
-    res.json({ modules: MODULES.map(([key, label]) => ({ key, label, enabled: saved[key] !== false })) });
+    res.json({ role: req.identity.role, landingView: LANDING_VIEW[req.identity.role] || 'Overview',
+      modules: await effectiveModules(req.identity.companyId, req.identity.role) });
   }));
   app.put('/api/modules', auth, permit('owner', 'admin'), wrap(async (req, res) => {
     const p = z.object({ modules: z.array(z.object({ key: z.string().max(40), enabled: z.boolean() })).max(40) }).safeParse(req.body);

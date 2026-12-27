@@ -16,7 +16,7 @@ const today = () => new Date().toISOString().slice(0, 10);
 export function rateLimit({ windowMs = 60000, max = 300 } = {}) {
   const hits = new Map();
   return (req, res, next) => {
-    const isAuth = (req.originalUrl || req.path).includes('/api/auth');
+    const isAuth = (req.originalUrl || req.path).includes('/api/auth') && !(req.originalUrl || req.path).startsWith('/api/auth/me'); // session check is not a credential attempt
     const key = `${req.ip || 'local'}:${isAuth ? 'auth' : 'api'}`;
     const limit = isAuth ? Math.min(max, 30) : max;
     const now = Date.now();

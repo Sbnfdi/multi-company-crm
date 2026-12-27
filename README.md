@@ -84,10 +84,9 @@ leads/opportunities, customer magic links at `/?portal=<token>` scoped to one
 customer with invoice PDFs and ticket raising), and configurable approvals +
 granular permissions (threshold rules for quote discount %, purchase orders,
 expenses and payroll enforced in those flows, approval inbox with
-no-self-approval, per-role view/edit matrix for the Phase C modules in
+no-self-approval, per-role view/edit matrix for all 24 modules in
 Settings → Role permissions and the Approvals screen). Module activation
-toggles now cover 24 modules. The sidebar rollout card reads
-"All 26 modules · Complete".
+toggles cover 24 modules.
 
 ### Per-company WhatsApp / email / SMS credentials (Settings → Integrations)
 
@@ -183,6 +182,20 @@ employee's designation. Admins can change roles/branch access, reset
 passwords (new temporary password, sessions invalidated), deactivate/reactivate
 logins, and remove members; marking an employee as *left* deactivates their
 login automatically. Email invitations still work as before.
+
+## Role-based clean interface (Phase I)
+
+Each employee sees **only the modules their role needs**: the sidebar,
+mobile nav, dashboard cards/quick actions and search are filtered to the
+role's allowed modules, and the API enforces the same view/edit permissions
+server-side (403 for disallowed modules). Landing views: cashier → Point of
+sale, HR → Employees, accountant → Accounting, sales → Opportunities,
+owner/admin/manager/viewer/member → Overview. Defaults live in
+`server/permissions.js`; admins adjust them per company in
+**Settings → Role permissions** (pick a role, see "what this role sees",
+tick view/edit — applies on the employee's next refresh). Settings, team
+management and integrations are owner/admin-only and cannot be granted to
+other roles; owners/admins always keep full access.
 
 ## ZATCA VAT (Phase G)
 

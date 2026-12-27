@@ -9,7 +9,8 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import { z } from 'zod';
 import { db } from './db.js';
 import { notify, notifyRoles, audit, validImage, buildDocumentPdf } from './phase-a.js';
-import { moduleEnabled } from './phase-b.js';
+import { moduleEnabled, permissionFor, MODULE_KEYS } from './permissions.js';
+export { permissionFor };
 import { encryptSecret, decryptSecret, secretHint, safeEqual, encryptionKeySource } from './integration-crypto.js';
 import { zatcaQrDataUrl } from './zatca.js';
 
@@ -21,29 +22,6 @@ const daysBetween = (a, b) => Math.round((new Date(`${b}T00:00:00Z`) - new Date(
 
 // ---------- granular permissions (Module 26) ----------
 export const PHASE_C_MODULES = ['hr', 'payroll', 'documents', 'storefront', 'approvals', 'integrations'];
-const DEFAULT_PERMS = {
-  owner: { view: true, edit: true }, admin: { view: true, edit: true },
-  manager: { view: true, edit: true }, accountant: { view: true, edit: true },
-  hr: { view: true, edit: false },
-  sales: { view: true, edit: false }, cashier: { view: true, edit: false },
-  member: { view: true, edit: false }, viewer: { view: true, edit: false },
-};
-const MODULE_DEFAULT_OVERRIDES = {
-  // module -> role -> [view, edit] when it differs from DEFAULT_PERMS
-  hr: { accountant: [true, false], hr: [true, true] },
-  payroll: { sales: [false, false], cashier: [false, false], member: [false, false], viewer: [false, false], hr: [true, true] },
-  documents: { hr: [true, true] },
-  integrations: { manager: [true, false], accountant: [true, false], sales: [false, false], cashier: [false, false], member: [false, false], viewer: [false, false], hr: [false, false] },
-  approvals: { sales: [true, false], cashier: [false, false], member: [false, false], hr: [true, false] },
-};
-export async function permissionFor(companyId, role, moduleKey) {
-  if (role === 'owner' || role === 'admin') return { view: true, edit: true };
-  const r = await db.execute({ sql: 'SELECT can_view,can_edit FROM role_permissions WHERE company_id=? AND role=? AND module_key=?', args: [companyId, role, moduleKey] });
-  if (r.rows.length) return { view: Number(r.rows[0].can_view) === 1, edit: Number(r.rows[0].can_edit) === 1 };
-  const o = MODULE_DEFAULT_OVERRIDES[moduleKey]?.[role];
-  if (o) return { view: o[0], edit: o[1] };
-  return DEFAULT_PERMS[role] || { view: false, edit: false };
-}
 
 // ---------- configurable approval gate (Module 26) ----------
 // Returns { blocked:false } when no rule applies / threshold not exceeded /
@@ -258,7 +236,7 @@ export function registerPhaseC(app, H) {
       { kind: 'leave', title: `Leave request: ${emp.name}`, body: `${d.startsOn} to ${d.endsOn} (${days} day${days === 1 ? '' : 's'})`, linkView: 'Employees', dedupeKey: `leave:${id}` });
     res.status(201).json({ leaveRequest: { id, days, status: 'pending' } });
   }));
-  app.post('/api/hr/leave-requests/:id/decision', auth, guard('hr'), permit('owner', 'admin', 'manager', 'hr'), perm('hr', 'edit'), wrap(async (req, res) => {
+  app.post('/api/hr/leave-requests/:id/decision', auth, guard('hr'), permit('owner', 'admin', 'manager', 'hr'), wrap(async (req, res) => {
     const d = parse(z.object({ decision: z.enum(['approved', 'rejected']) }), req.body, res);
     if (!d) return;
     const scope = branchClause(req.identity);
@@ -844,18 +822,18 @@ export function registerPhaseC(app, H) {
     const saved = await db.execute({ sql: 'SELECT * FROM role_permissions WHERE company_id=?', args: [req.identity.companyId] });
     const savedMap = Object.fromEntries(saved.rows.map(r => [`${r.role}:${r.module_key}`, { view: Number(r.can_view) === 1, edit: Number(r.can_edit) === 1 }]));
     const matrix = [];
-    for (const role of roles) for (const moduleKey of PHASE_C_MODULES) {
+    for (const role of roles) for (const moduleKey of MODULE_KEYS) {
       const p = savedMap[`${role}:${moduleKey}`] || await permissionFor(req.identity.companyId, role, moduleKey);
       matrix.push({ role, moduleKey, view: p.view, edit: p.edit, custom: !!savedMap[`${role}:${moduleKey}`] });
     }
-    res.json({ roles, modules: PHASE_C_MODULES, matrix });
+    res.json({ roles, modules: MODULE_KEYS, matrix });
   }));
   app.put('/api/permissions', auth, permit('owner', 'admin'), wrap(async (req, res) => {
     const d = parse(z.object({ matrix: z.array(z.object({
       role: z.enum(['manager', 'hr', 'sales', 'cashier', 'accountant', 'viewer', 'member']),
-      moduleKey: z.enum(PHASE_C_MODULES), view: z.boolean(), edit: z.boolean() })).max(100) }), req.body, res);
+      moduleKey: z.enum(MODULE_KEYS), view: z.boolean(), edit: z.boolean() })).max(200) }), req.body, res);
     if (!d) return;
-    const ops = d.matrix.map(m => ({ sql: `INSERT INTO role_permissions(company_id,role,module_key,can_view,can_edit,updated_at)
+    const ops = d.matrix.filter(m => m.moduleKey !== 'integrations').map(m => ({ sql: `INSERT INTO role_permissions(company_id,role,module_key,can_view,can_edit,updated_at)
       VALUES(?,?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(company_id,role,module_key) DO UPDATE SET
       can_view=excluded.can_view,can_edit=excluded.can_edit,updated_at=CURRENT_TIMESTAMP`,
       args: [req.identity.companyId, m.role, m.moduleKey, m.view ? 1 : 0, m.edit && m.view ? 1 : 0] }));

@@ -1080,6 +1080,78 @@ try {
     JSON.stringify(invOff.data.invoice).slice(0, 200));
 
 
+  // --- Phase I: role-based clean interface (company A staff per role) ---
+  async function staffToken(name, role) {
+    const created = await req('/api/team/staff', { method: 'POST', token: A, body: { name, role } });
+    const login = await req('/api/auth/login', { method: 'POST', body: { identifier: created.data.member.username, password: created.data.temporaryPassword } });
+    const changed = await req('/api/auth/change-password', { method: 'POST', token: login.data.token, body: { currentPassword: created.data.temporaryPassword, newPassword: 'phase-i-own-password-1' } });
+    if(!changed.data.token)throw new Error('staffToken '+role+' '+JSON.stringify({created:created.status,login:login.status,changed:changed.status,err:changed.data}));return changed.data.token;
+  }
+  const iSales = sales.data.token; // existing sales login (auth rate limit budget)
+  const iCashier = await staffToken('Kamran Cashier', 'cashier');
+  const iAccountant = await staffToken('Amna Accountant', 'accountant');
+  const iViewer = await staffToken('Vera Viewer', 'viewer');
+  const viewKeys = async (token, who='?') => {
+    const r = await req('/api/modules', { token });
+    if(!r.data.modules)throw new Error('viewKeys '+who+' '+r.status+' '+JSON.stringify(r.data));return { landing: r.data.landingView, view: r.data.modules.filter(m => m.view).map(m => m.key), edit: r.data.modules.filter(m => m.edit).map(m => m.key) };
+  };
+  const salesMods = await viewKeys(iSales,'sales'), cashierMods = await viewKeys(iCashier,'cashier'),
+    acctMods = await viewKeys(iAccountant,'acct'), viewerMods = await viewKeys(iViewer,'viewer'), ownerMods = await viewKeys(A,'owner');
+  check('phase-i: sales sees only sales modules, lands on Opportunities',
+    salesMods.landing === 'Opportunities' && salesMods.view.includes('crm') && salesMods.view.includes('quotes')
+    && !salesMods.view.includes('payroll') && !salesMods.view.includes('accounting')
+    && !salesMods.view.includes('integrations') && !salesMods.view.includes('hr') && !salesMods.view.includes('pos'),
+    JSON.stringify(salesMods));
+  check('phase-i: cashier sees POS/invoices/inventory only, lands on Point of sale',
+    cashierMods.landing === 'Point of sale' && cashierMods.edit.includes('pos')
+    && !cashierMods.view.includes('quotes') && !cashierMods.view.includes('accounting')
+    && !cashierMods.view.includes('hr') && !cashierMods.view.includes('campaigns'),
+    JSON.stringify(cashierMods));
+  check('phase-i: accountant sees finance, lands on Accounting; viewer read-only',
+    acctMods.landing === 'Accounting' && acctMods.edit.includes('accounting') && acctMods.edit.includes('invoices')
+    && !acctMods.view.includes('pos') && !acctMods.view.includes('integrations')
+    && viewerMods.edit.length === 0 && viewerMods.view.includes('crm'),
+    JSON.stringify({ acctMods, viewerMods }));
+  check('phase-i: owner keeps full access (all 24 modules view+edit)',
+    ownerMods.view.length === 24 && ownerMods.edit.length === 24, JSON.stringify(ownerMods.view.length));
+  const [sPayroll, sAccounting, cQuotes, cAccounting, aPos, vContacts, vCreate] = await Promise.all([
+    req('/api/payroll/runs', { token: iSales }), req('/api/accounting/accounts', { token: iSales }),
+    req('/api/quotes', { token: iCashier }), req('/api/reports/financial', { token: iCashier }),
+    req('/api/pos/sales', { method: 'POST', token: iAccountant, body: { method: 'cash', lines: [{ description: 'X', quantity: 1, unitPrice: 1 }] } }),
+    req('/api/contacts', { token: iViewer }),
+    req('/api/contacts', { method: 'POST', token: iViewer, body: { name: 'Viewer Made This' } }),
+  ]);
+  check('phase-i: API 403 for disallowed modules per role, viewer read-only enforced',
+    sPayroll.status === 403 && sAccounting.status === 403 && cQuotes.status === 403
+    && cAccounting.status === 403 && aPos.status === 403 && vContacts.status === 200 && vCreate.status === 403,
+    `${sPayroll.status}/${sAccounting.status}/${cQuotes.status}/${cAccounting.status}/${aPos.status}/${vContacts.status}/${vCreate.status}`);
+  await req('/api/permissions', { method: 'PUT', token: A, body: { matrix: [{ role: 'cashier', moduleKey: 'crm', view: false, edit: false }] } });
+  const cashierOverview = await req('/api/crm/overview', { token: iCashier });
+  await req('/api/permissions', { method: 'PUT', token: A, body: { matrix: [{ role: 'cashier', moduleKey: 'crm', view: true, edit: false }] } });
+  check('phase-i: dashboard payload scoped (no crm = no pipeline/contacts/activity)',
+    cashierOverview.status === 200 && cashierOverview.data.opportunities.length === 0
+    && cashierOverview.data.contacts.length === 0 && cashierOverview.data.activities.length === 0,
+    JSON.stringify(cashierOverview.data).slice(0, 200));
+  // Matrix change reflects immediately; integrations cannot be granted.
+  await req('/api/permissions', { method: 'PUT', token: A, body: { matrix: [
+    { role: 'cashier', moduleKey: 'quotes', view: true, edit: false },
+    { role: 'cashier', moduleKey: 'integrations', view: true, edit: true }] } });
+  const cashierQuotes2 = await req('/api/quotes', { token: iCashier });
+  const cashierIntegrations = await req('/api/integrations', { token: iCashier });
+  check('phase-i: matrix grant reflects live; integrations hard-blocked for non-admin',
+    cashierQuotes2.status === 200 && cashierIntegrations.status === 403,
+    `${cashierQuotes2.status}/${cashierIntegrations.status}`);
+  await req('/api/permissions', { method: 'PUT', token: A, body: { matrix: [{ role: 'cashier', moduleKey: 'quotes', view: false, edit: false }] } });
+  // Company module toggle off hides even for an allowed role.
+  const modsNow = await req('/api/modules', { token: A });
+  await req('/api/modules', { method: 'PUT', token: A, body: { modules: modsNow.data.modules.map(m => ({ key: m.key, enabled: m.key !== 'quotes' })) } });
+  const salesQuotesOff = await req('/api/quotes', { token: iSales });
+  const salesModsOff = await viewKeys(iSales,'sales');
+  await req('/api/modules', { method: 'PUT', token: A, body: { modules: modsNow.data.modules.map(m => ({ key: m.key, enabled: true })) } });
+  check('phase-i: company toggle off hides module even for allowed role',
+    salesQuotesOff.status === 403 && !salesModsOff.view.includes('quotes'),
+    `${salesQuotesOff.status}/${JSON.stringify(salesModsOff.view)}`);
+
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }
   check('auth rate limiting returns 429', rateLimited, 'no 429 within 40 attempts');

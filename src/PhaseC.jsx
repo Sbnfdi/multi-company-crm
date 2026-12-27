@@ -386,26 +386,30 @@ export function Approvals({ req, money, user, refresh, t = x => x }) {
   </div>;
 }
 export function PermissionsMatrix({ req, canEdit, t = x => x }) {
-  const [matrix, setMatrix] = useState([]), [msg, setMsg] = useState('');
+  const [matrix, setMatrix] = useState([]), [msg, setMsg] = useState(''), [role, setRole] = useState('sales');
   useEffect(() => { if (canEdit) req('/api/permissions').then(d => setMatrix(d.matrix || [])).catch(() => {}); }, [req, canEdit]);
   if (!canEdit || !matrix.length) return null;
-  const roles = [...new Set(matrix.map(m => m.role))], modules = [...new Set(matrix.map(m => m.moduleKey))];
-  const flip = (role, moduleKey, field) => setMatrix(matrix.map(m =>
-    m.role === role && m.moduleKey === moduleKey ? { ...m, [field]: !m[field], ...(field === 'view' && m.view ? { edit: false } : {}) } : m));
-  return <Section title={t('Role permissions')} sub="Granular view/edit per role for HR, payroll, documents, storefront, approvals and integrations. Owners/admins always have full access.">
+  const roles = [...new Set(matrix.map(m => m.role))];
+  const rows = matrix.filter(m => m.role === role);
+  const flip = (moduleKey, field) => setMatrix(matrix.map(m =>
+    m.role === role && m.moduleKey === moduleKey ? { ...m, [field]: !m[field], ...(field === 'view' && m.view ? { edit: false } : {}), ...(field === 'edit' && !m.edit ? { view: true } : {}) } : m));
+  const sees = rows.filter(m => m.view).map(m => label(m.moduleKey));
+  return <Section title={t('Role permissions')} sub="Each employee sees only the modules their role needs. Pick a role, tick View/Edit per module — changes apply on their next refresh. Owners/admins always see everything; Settings, team and integrations stay owner/admin-only.">
     {msg && <p className="ops-msg">{msg}</p>}
+    <div className="ops-form">
+      <label>Role <select value={role} onChange={e => setRole(e.target.value)}>
+        {roles.map(r => <option key={r} value={r}>{label(r)}</option>)}</select></label>
+    </div>
+    <p className="ops-empty"><b>What {label(role)} sees:</b> {sees.length ? sees.join(' · ') : 'nothing yet — tick View below.'}</p>
     <div className="perm-table">
-      <div className="perm-row perm-head"><span>Role</span>{modules.map(m => <span key={m}>{label(m)}</span>)}</div>
-      {roles.map(role => <div className="perm-row" key={role}><span>{label(role)}</span>
-        {modules.map(moduleKey => { const m = matrix.find(x => x.role === role && x.moduleKey === moduleKey) || {};
-          return <span key={moduleKey} className="perm-cell">
-            <label><input type="checkbox" checked={!!m.view} onChange={() => flip(role, moduleKey, 'view')} /> view</label>
-            <label><input type="checkbox" checked={!!m.edit} disabled={!m.view} onChange={() => flip(role, moduleKey, 'edit')} /> edit</label>
-          </span>; })}
-      </div>)}
+      {rows.map(m => <div className="perm-row" key={m.moduleKey}><span>{label(m.moduleKey)}{m.moduleKey === 'integrations' ? ' (owner/admin only)' : ''}</span>
+        <span className="perm-cell">
+          <label><input type="checkbox" disabled={m.moduleKey === 'integrations'} checked={!!m.view} onChange={() => flip(m.moduleKey, 'view')} /> view</label>
+          <label><input type="checkbox" disabled={m.moduleKey === 'integrations' || !m.view} checked={!!m.edit} onChange={() => flip(m.moduleKey, 'edit')} /> edit</label>
+        </span></div>)}
     </div>
     <button className="primary-action" onClick={async () => {
-      try { await req('/api/permissions', { method: 'PUT', body: JSON.stringify({ matrix }) }); setMsg('Permissions saved.'); }
+      try { await req('/api/permissions', { method: 'PUT', body: JSON.stringify({ matrix }) }); setMsg('Permissions saved. Staff see the change on next refresh.'); }
       catch (e) { setMsg(e.message); }
     }}>Save permissions</button>
   </Section>;
