@@ -9,7 +9,32 @@ if (process.env.VERCEL && !process.env.TURSO_AUTH_TOKEN) throw new Error('TURSO_
 if (url.startsWith('file:')) fs.mkdirSync(path.dirname(path.resolve(url.slice(5))), { recursive: true });
 export const db = createClient({ url, authToken: process.env.TURSO_AUTH_TOKEN || undefined });
 
+// Bump this whenever the migration suite below changes. Once a database is
+// stamped with the current version, cold starts skip the whole suite: it is
+// ~100 sequential round trips to Turso, which made serverless cold starts
+// take several seconds and intermittently blow the function time limit
+// (Vercel then returns an HTML error page, and the app shows "Failed to
+// fetch" / "returned a web page instead of API JSON").
+const SCHEMA_VERSION = 'schema_init_v2';
+
 export async function initializeDatabase() {
+  try {
+    const stamped = await db.execute({
+      sql: 'SELECT key FROM schema_migrations WHERE key = ?',
+      args: [SCHEMA_VERSION]
+    });
+    if (stamped.rows.length) return;
+  } catch {
+    // schema_migrations does not exist yet (fresh database): run everything.
+  }
+  await runSchemaMigrations();
+  await db.execute({
+    sql: 'INSERT OR IGNORE INTO schema_migrations(key) VALUES(?)',
+    args: [SCHEMA_VERSION]
+  });
+}
+
+async function runSchemaMigrations() {
   await db.execute('PRAGMA foreign_keys = ON');
   await db.batch([
     `CREATE TABLE IF NOT EXISTS companies (id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
