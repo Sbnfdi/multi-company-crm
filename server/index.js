@@ -11,6 +11,7 @@ import { effectiveModules, permissionFor, LANDING_VIEW } from './permissions.js'
 import { registerPhaseC, approvalGate } from './phase-c.js';
 import { registerPhaseF, publicEmail } from './phase-f.js';
 import { registerStorefronts } from './storefronts.js';
+import { registerPhaseN } from './phase-n.js';
 import { registerPhaseL, sweepInvoiceReminders, countdownSettings, paymentDeadlineFor, normalizePhone, validPhone } from './phase-l.js';
 import { paidDerivedSql, creditedDerivedSql, pendingDerivedSql, withPaymentSummary, withPaymentSummaries, invoiceSummaryAndHistory, paymentSummaryFrom } from './payment-summary.js';
 import { computeDocumentTax, zatcaQrPayload, zatcaQrDataUrl, VAT_LABEL, DEFAULT_VAT_RATE_BPS } from './zatca.js';
@@ -543,6 +544,7 @@ registerPhaseC(app,{auth,permit,branchClause,postJournal,getCompanySettings,numb
 registerStorefronts(app,{auth,getCompanySettings});
 registerPhaseF(app,{auth,permit});
 registerPhaseL(app,{auth,permit,branchClause});
+registerPhaseN(app,{auth,branchClause});
 app.use('/api',(req,res)=>res.status(404).json({error:'API route not found.'}));
 app.use((err,req,res,next)=>{console.error('unhandled API error',err);res.status(500).json({error:'Something went wrong. Please try again.'})});
 await initializeDatabase();

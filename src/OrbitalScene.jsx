@@ -68,6 +68,22 @@ export default function OrbitalScene({ variant = 'auth' }) {
       group.add(sat);
     }
 
+    // Phase N: orbiting module nodes — small faceted gems on the outer ring,
+    // each trailing a faint connector line back to the core.
+    const nodes = [];
+    const nodeGeo = track(new THREE.IcosahedronGeometry(0.11, 0));
+    const lineMat = track(new THREE.LineBasicMaterial({ color: accent, transparent: true, opacity: ambient ? 0.14 : 0.2 }));
+    for (let i = 0; i < (ambient ? 7 : 9); i += 1) {
+      const node = new THREE.Mesh(nodeGeo, track(new THREE.MeshPhysicalMaterial({
+        color: i % 2 ? accent : primary.clone().lerp(new THREE.Color('#ffffff'), 0.45),
+        roughness: 0.22, metalness: 0.1, flatShading: true, transparent: true, opacity: 0.92,
+      })));
+      const lineGeo = track(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]));
+      const line = new THREE.Line(lineGeo, lineMat);
+      nodes.push({ mesh: node, line, radius: 2.9 + (i % 3) * 0.42, speed: 0.05 + (i % 4) * 0.012, phase: i * 0.9, lift: Math.sin(i * 2.1) * 0.85 });
+      group.add(node, line);
+    }
+
     const count = small ? 140 : ambient ? 200 : 320;
     const positions = new Float32Array(count * 3);
     for (let i = 0; i < count; i += 1) {
@@ -115,6 +131,15 @@ export default function OrbitalScene({ variant = 'auth' }) {
       shell.rotation.y = t * 0.045;
       rings.forEach((ring, i) => { ring.rotation.z += 0.0006 * (i + 1); });
       dust.rotation.y = t * 0.016;
+      nodes.forEach(({ mesh, line, radius, speed, phase, lift }, i) => {
+        const a = phase + t * speed;
+        mesh.position.set(Math.cos(a) * radius, lift + Math.sin(t * 0.6 + i) * 0.12, Math.sin(a) * radius * 0.72);
+        mesh.rotation.y = t * (0.4 + i * 0.05);
+        mesh.rotation.x = t * 0.23;
+        const pos = line.geometry.attributes.position;
+        pos.setXYZ(1, mesh.position.x, mesh.position.y, mesh.position.z);
+        pos.needsUpdate = true;
+      });
       satellites.forEach(({ mesh, radius, speed, phase, tilt }) => {
         const a = phase + t * speed;
         mesh.position.set(Math.cos(a) * radius, Math.sin(a) * radius * Math.sin(tilt) * 0.55, Math.sin(a) * radius * Math.cos(tilt));

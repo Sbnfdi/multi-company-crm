@@ -1818,6 +1818,38 @@ try {
     && wReminder.pending === 6000,
     JSON.stringify(wReminder).slice(0, 240));
 
+  // --- Phase N: overview graphs (real data, role-scoped, tenant-isolated) ---
+  const nGraphs = await req('/api/crm/overview/graphs?days=30', { token: A });
+  const nTrendSum = (nGraphs.data.trend || []).reduce((s, r) => s + r.sales, 0);
+  check('phase-n: graphs endpoint returns 30-day trend matching totals, invoice status, top lists, inventory',
+    nGraphs.status === 200 && nGraphs.data.days === 30 && nGraphs.data.trend.length === 30
+    && nTrendSum === nGraphs.data.totals.sales && nGraphs.data.totals.sales > 0
+    && nGraphs.data.totals.collected > 0
+    && nGraphs.data.invoiceStatus.paid + nGraphs.data.invoiceStatus.partial + nGraphs.data.invoiceStatus.unpaid > 0
+    && nGraphs.data.invoiceStatus.pendingTotal > 0 && nGraphs.data.invoiceStatus.overdue >= 1
+    && Array.isArray(nGraphs.data.topProducts) && nGraphs.data.topProducts.length > 0
+    && Array.isArray(nGraphs.data.topCustomers) && nGraphs.data.topCustomers.length > 0
+    && nGraphs.data.inventory.products > 0 && Array.isArray(nGraphs.data.pipeline),
+    `${nGraphs.status}/${JSON.stringify(nGraphs.data.totals)}/${JSON.stringify(nGraphs.data.invoiceStatus)}`);
+  const n7 = await req('/api/crm/overview/graphs?days=7', { token: A });
+  const nBad = await req('/api/crm/overview/graphs?days=999', { token: A });
+  check('phase-n: period selector 7 days honoured, invalid period falls back to 30',
+    n7.data.days === 7 && n7.data.trend.length === 7 && nBad.data.days === 30 && nBad.data.trend.length === 30,
+    `${n7.data.days}/${n7.data.trend?.length}/${nBad.data.days}`);
+  const nViewer = await req('/api/crm/overview/graphs?days=30', { token: iViewer });
+  check('phase-n: viewer graphs are role-scoped (no expenses data leaks)',
+    nViewer.status === 200 && nViewer.data.canExpenses === false
+    && nViewer.data.totals.expenses === 0
+    && nViewer.data.trend.every(r => r.expenses === 0)
+    && !!nViewer.data.invoiceStatus,
+    `${nViewer.status}/${nViewer.data.canExpenses}/${nViewer.data.totals?.expenses}`);
+  const nTenantB = await req('/api/crm/overview/graphs?days=30', { token: B });
+  check('phase-n: other tenant graphs contain none of company A totals',
+    nTenantB.status === 200
+    && nTenantB.data.invoiceStatus.invoicedTotal < nGraphs.data.invoiceStatus.invoicedTotal
+    && nTenantB.data.totals.sales !== nGraphs.data.totals.sales,
+    `${nTenantB.data.invoiceStatus?.invoicedTotal} vs ${nGraphs.data.invoiceStatus.invoicedTotal}`);
+
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }
   check('auth rate limiting returns 429', rateLimited, 'no 429 within 40 attempts');

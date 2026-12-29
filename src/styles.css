@@ -597,3 +597,146 @@ button.danger,.row-action.danger{border-color:#efc9bf;background:#fdf3f0}
 .payment-record-grid input,.payment-record-grid select{min-height:38px;border:1px solid #e4e8e0;border-radius:6px;background:#fff;padding:8px 10px;font:inherit}
 .paid-pending-chips{display:inline-flex;gap:6px;flex-wrap:wrap}
 @media print{.payment-summary{display:none}}
+
+/* ============ Phase N: graphs + elegant 3D depth (colour scheme unchanged) ============ */
+:root{--graph-sales:var(--brand-primary,#405c3d);--graph-collected:#7fae7a;--graph-expenses:#c9937a;--graph-pending:#d9a441;--graph-overdue:#b4552d;--depth-shadow:0 1px 2px rgba(32,41,32,.05),0 10px 28px -12px rgba(32,41,32,.16);--depth-shadow-hover:0 2px 4px rgba(32,41,32,.06),0 22px 44px -16px rgba(32,41,32,.26)}
+.panel,.stat-card,.quick-card{box-shadow:var(--depth-shadow)}
+.panel{transition:box-shadow .35s ease,transform .35s ease}
+.graph-panel:hover{box-shadow:var(--depth-shadow-hover)}
+
+/* Page header ambient: soft orbiting depth behind every module heading.
+   Pure CSS (no extra WebGL canvases); hue shifts subtly per nav group. */
+.workspace-heading{position:relative;isolation:isolate}
+.heading-copy{position:relative;z-index:1}
+.heading-ambient{position:absolute;inset:-26px -10px auto auto;width:min(430px,52vw);height:190px;z-index:0;pointer-events:none;overflow:visible}
+.heading-ambient i{position:absolute;border-radius:50%;border:1px solid color-mix(in srgb,var(--brand-primary,#405c3d) 20%,transparent)}
+.heading-ambient i:nth-child(1){width:210px;height:210px;right:44px;top:-92px;background:radial-gradient(circle at 34% 30%,color-mix(in srgb,var(--brand-accent,#c5dda9) 34%,transparent),transparent 68%);animation:heading-orbit 16s ease-in-out infinite alternate}
+.heading-ambient i:nth-child(2){width:128px;height:128px;right:150px;top:-38px;border-style:dashed;animation:heading-orbit 11s ease-in-out infinite alternate-reverse}
+.heading-ambient i:nth-child(3){width:14px;height:14px;right:96px;top:22px;border:0;background:radial-gradient(circle at 32% 28%,#fff,color-mix(in srgb,var(--brand-accent,#c5dda9) 82%,var(--brand-primary,#405c3d)));box-shadow:0 8px 18px -6px rgba(32,41,32,.4);animation:heading-float 5.5s ease-in-out infinite}
+.workspace-heading[data-group="Sell"] .heading-ambient i:nth-child(1){background:radial-gradient(circle at 34% 30%,rgba(197,221,169,.42),transparent 68%)}
+.workspace-heading[data-group="Finance"] .heading-ambient i:nth-child(1){background:radial-gradient(circle at 34% 30%,rgba(217,164,65,.26),transparent 68%)}
+.workspace-heading[data-group="Operate"] .heading-ambient i:nth-child(1){background:radial-gradient(circle at 34% 30%,rgba(148,176,196,.30),transparent 68%)}
+.workspace-heading[data-group="People & documents"] .heading-ambient i:nth-child(1){background:radial-gradient(circle at 34% 30%,rgba(201,147,122,.28),transparent 68%)}
+.workspace-heading[data-group="Company"] .heading-ambient i:nth-child(1){background:radial-gradient(circle at 34% 30%,rgba(176,164,201,.28),transparent 68%)}
+@keyframes heading-orbit{from{transform:translate3d(0,0,0) rotate(0deg)}to{transform:translate3d(-16px,12px,0) rotate(9deg)}}
+@keyframes heading-float{0%,100%{transform:translateY(0)}50%{transform:translateY(-11px)}}
+[dir="rtl"] .heading-ambient{inset:-26px auto auto -10px}
+[dir="rtl"] .heading-ambient i:nth-child(1){right:auto;left:44px}
+[dir="rtl"] .heading-ambient i:nth-child(2){right:auto;left:150px}
+[dir="rtl"] .heading-ambient i:nth-child(3){right:auto;left:96px}
+
+/* 3D tilt cards with a travelling sheen (pointer vars set in JS) */
+.tilt-card{transform:perspective(900px) rotateY(var(--tilt-x,0deg)) rotateX(var(--tilt-y,0deg));transition:transform .28s ease,box-shadow .35s ease;will-change:transform;position:relative;overflow:hidden}
+.tilt-card:before{content:'';position:absolute;inset:0;background:radial-gradient(420px circle at var(--shine-x,50%) -10%,rgba(255,255,255,.5),transparent 55%);opacity:0;transition:opacity .3s ease;pointer-events:none}
+.tilt-card:hover{box-shadow:var(--depth-shadow-hover)}
+.tilt-card:hover:before{opacity:1}
+.stat-icon,.quick-icon,.graph-panel-icon{box-shadow:inset 0 1px 0 rgba(255,255,255,.65),0 8px 16px -8px rgba(32,41,32,.45);transform:translateZ(24px)}
+.graph-panel-icon{display:grid;place-items:center;width:34px;height:34px;border-radius:11px;background:color-mix(in srgb,var(--brand-accent,#c5dda9) 34%,#fffdf9);color:var(--brand-primary,#405c3d);flex:none}
+
+/* Nav: animated active indicator + icon depth */
+.nav-item{position:relative;transition:background .25s ease,color .25s ease,transform .25s ease}
+.nav-item svg{transition:transform .25s ease}
+.nav-item:hover svg{transform:translateY(-1px) scale(1.08)}
+.nav-item.active:before{transition:all .35s cubic-bezier(.22,1,.36,1)}
+.nav-item.active{box-shadow:inset 0 1px 0 rgba(255,255,255,.14),0 10px 20px -12px rgba(0,0,0,.55)}
+
+/* Buttons + modals + page motion */
+.primary-action{transition:transform .2s ease,box-shadow .25s ease,filter .2s ease;box-shadow:0 12px 24px -12px color-mix(in srgb,var(--brand-primary,#405c3d) 75%,transparent)}
+.primary-action:hover{transform:translateY(-1.5px);filter:brightness(1.05)}
+.primary-action:active{transform:translateY(0) scale(.985)}
+.view-enter{animation:view-in .45s cubic-bezier(.22,1,.36,1) both}
+@keyframes view-in{from{opacity:0;transform:translateY(14px) scale(.997)}to{opacity:1;transform:none}}
+.modal-scrim,.doc-scrim{animation:scrim-in .25s ease both}
+.modal-card,.doc-card{animation:modal-in .38s cubic-bezier(.22,1.2,.36,1) both}
+@keyframes scrim-in{from{opacity:0}to{opacity:1}}
+@keyframes modal-in{from{opacity:0;transform:translateY(22px) scale(.97)}to{opacity:1;transform:none}}
+tbody tr{transition:background .18s ease}
+tbody tr:hover{background:color-mix(in srgb,var(--brand-accent,#c5dda9) 13%,transparent)}
+:focus-visible{outline:2px solid color-mix(in srgb,var(--brand-primary,#405c3d) 65%,#fff);outline-offset:2px}
+
+/* ---- Overview graphs ---- */
+.graphs-section{margin:26px 0 6px}
+.graphs-head{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap;margin-bottom:14px}
+.graphs-head h2{font-family:Fraunces,Georgia,serif;font-weight:560;font-size:clamp(24px,3vw,32px);letter-spacing:-.01em;margin:4px 0 0;color:var(--ink,#202920)}
+.graphs-head h2 em{font-style:italic;color:var(--brand-primary,#405c3d)}
+.graphs-period{display:inline-flex;gap:2px;padding:3px;border:1px solid var(--line,#e9ebe5);border-radius:99px;background:#fffdf9;box-shadow:var(--depth-shadow)}
+.graphs-period button{border:0;background:transparent;padding:7px 15px;border-radius:99px;font-size:12.5px;font-weight:650;color:#6d7568;transition:all .25s ease}
+.graphs-period button.active{background:var(--brand-primary,#405c3d);color:#f7f5ec;box-shadow:0 8px 16px -8px color-mix(in srgb,var(--brand-primary,#405c3d) 80%,transparent)}
+.graphs-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.graph-wide{grid-column:1/-1}
+.graph-panel{animation:view-in .55s cubic-bezier(.22,1,.36,1) both}
+.graph-panel:nth-child(2){animation-delay:.06s}.graph-panel:nth-child(3){animation-delay:.12s}.graph-panel:nth-child(4){animation-delay:.18s}.graph-panel:nth-child(5){animation-delay:.24s}
+.graph-skeleton{min-height:220px;background:linear-gradient(100deg,#f1efe7 40%,#faf8f1 50%,#f1efe7 60%);background-size:200% 100%;animation:skeleton-shimmer 1.4s ease infinite}
+@keyframes skeleton-shimmer{from{background-position:180% 0}to{background-position:-20% 0}}
+.graph-totals{display:flex;gap:20px;flex-wrap:wrap;margin:2px 0 8px;font-size:12.5px;color:#6d7568}
+.graph-totals b{color:var(--ink,#202920);font-variant-numeric:tabular-nums;margin-inline-start:5px}
+.graph-totals i,.graph-legend i,.graph-tooltip i{display:inline-block;width:9px;height:9px;border-radius:3px;margin-inline-end:6px;vertical-align:-1px}
+.dot-sales{background:var(--graph-sales)}.dot-collected{background:var(--graph-collected)}.dot-expenses{background:var(--graph-expenses)}
+.dot-paid{background:#4d7a52}.dot-partial{background:var(--graph-pending)}.dot-unpaid{background:#c9c2ae}.dot-overdue{background:var(--graph-overdue)}
+.graph-trend{position:relative}
+.graph-trend svg{width:100%;height:auto;display:block}
+.graph-stop-a{stop-color:color-mix(in srgb,var(--brand-primary,#405c3d) 30%,transparent)}
+.graph-stop-b{stop-color:color-mix(in srgb,var(--brand-primary,#405c3d) 2%,transparent)}
+.graph-area{animation:graph-fade 1s ease .25s both}
+.graph-line{fill:none;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:1;stroke-dashoffset:1;animation:graph-draw 1.25s cubic-bezier(.4,0,.2,1) forwards}
+.graph-line-sales{stroke:var(--graph-sales)}
+.graph-line-collected{stroke:var(--graph-collected);animation-delay:.18s}
+.graph-line-expenses{stroke:var(--graph-expenses);stroke-width:2;animation-delay:.32s}
+@keyframes graph-draw{to{stroke-dashoffset:0}}
+@keyframes graph-fade{from{opacity:0}to{opacity:1}}
+.graph-grid{stroke:rgba(32,41,32,.08);stroke-dasharray:3 5}
+.graph-axis{font-size:11px;fill:#8a9184;font-variant-numeric:tabular-nums}
+.graph-hover-line{stroke:rgba(32,41,32,.22);stroke-dasharray:3 4}
+.graph-dot{fill:#fffdf9;stroke-width:2.6}
+.graph-dot-sales{stroke:var(--graph-sales)}.graph-dot-collected{stroke:var(--graph-collected)}
+.graph-tooltip{position:absolute;top:2px;transform:translateX(-50%);display:grid;gap:2px;padding:9px 12px;border-radius:12px;background:rgba(20,32,25,.94);color:#f3f5ec;font-size:12px;box-shadow:0 18px 34px -14px rgba(20,32,25,.55);pointer-events:none;white-space:nowrap;z-index:3}
+.graph-tooltip b{font-family:Fraunces,Georgia,serif;font-size:13px}
+.graph-donut-wrap{display:flex;gap:18px;align-items:center;flex-wrap:wrap}
+.graph-donut{width:142px;height:142px;flex:none;transform:rotate(-90deg)}
+.graph-donut-track{fill:none;stroke:#efede4;stroke-width:15}
+.graph-donut-seg{fill:none;stroke-width:15;stroke-linecap:round;transition:stroke-dasharray .9s cubic-bezier(.22,1,.36,1),stroke-dashoffset .9s cubic-bezier(.22,1,.36,1)}
+.seg-paid{stroke:#4d7a52}.seg-partial{stroke:var(--graph-pending)}.seg-unpaid{stroke:#c9c2ae}.seg-overdue{stroke:var(--graph-overdue)}
+.graph-donut-total{font-family:Fraunces,Georgia,serif;font-size:30px;fill:var(--ink,#202920);transform:rotate(90deg);transform-origin:70px 70px}
+.graph-donut-label{font-size:11px;fill:#8a9184;transform:rotate(90deg);transform-origin:70px 70px}
+.graph-legend{list-style:none;margin:0;padding:0;display:grid;gap:9px;flex:1;min-width:170px}
+.graph-legend li{display:flex;align-items:center;gap:7px;font-size:13px;color:#4c5549}
+.graph-legend li span{flex:1}
+.graph-legend li b{font-variant-numeric:tabular-nums;color:var(--ink,#202920)}
+.graph-legend li small{color:#8a9184;font-variant-numeric:tabular-nums;min-width:74px;text-align:end}
+.graph-compare{display:grid;gap:10px;margin-top:16px;padding-top:14px;border-top:1px solid var(--line,#e9ebe5)}
+.graph-compare>div{display:grid;grid-template-columns:118px 1fr auto;align-items:center;gap:10px;font-size:12.5px;color:#6d7568}
+.graph-compare b{font-variant-numeric:tabular-nums;color:var(--ink,#202920)}
+.graph-compare-track{height:10px;border-radius:99px;background:#efede4;overflow:hidden}
+.graph-compare-track i{display:block;height:100%;border-radius:99px;transition:width .9s cubic-bezier(.22,1,.36,1)}
+.graph-compare-track .is-collected{background:linear-gradient(90deg,#4d7a52,var(--graph-collected))}
+.graph-compare-track .is-pending{background:linear-gradient(90deg,#c98f2e,var(--graph-pending))}
+.graph-rank{display:grid;gap:13px;margin-top:6px}
+.graph-rank-row{display:grid;grid-template-columns:minmax(96px,1.1fr) 2fr auto;align-items:center;gap:11px;font-size:13px}
+.graph-rank-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#3d463c;font-weight:600}
+.graph-rank-track{position:relative;height:12px;border-radius:99px;background:#efede4;overflow:hidden}
+.graph-rank-track i{position:absolute;inset:0 auto 0 0;border-radius:99px;background:linear-gradient(90deg,var(--brand-primary,#405c3d),#7fae7a);transform-origin:left;animation:rank-grow .85s cubic-bezier(.22,1,.36,1) both;animation-delay:var(--rank-delay,0ms)}
+.graph-rank-track em{position:absolute;top:0;bottom:0;right:0;border-radius:99px;background:repeating-linear-gradient(45deg,#d9a441,#d9a441 5px,#e5bc6d 5px,#e5bc6d 10px)}
+[dir="rtl"] .graph-rank-track i{inset:0 0 0 auto;transform-origin:right}
+[dir="rtl"] .graph-rank-track em{right:auto;left:0}
+@keyframes rank-grow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+.graph-rank-row b{font-variant-numeric:tabular-nums;color:var(--ink,#202920)}
+.graph-rank-row small{grid-column:2;color:#8a9184;font-size:11.5px;margin-top:-8px}
+.graph-footnote{font-size:12px;color:#8a9184;margin:14px 0 0}
+.graph-inventory{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin:4px 0 14px}
+.graph-inventory>div{padding:14px;border:1px solid var(--line,#e9ebe5);border-radius:14px;background:linear-gradient(160deg,#fffdf9,#f6f4ee);box-shadow:inset 0 1px 0 #fff}
+.graph-inventory small{display:block;font-size:11px;letter-spacing:.5px;text-transform:uppercase;font-weight:700;color:#8a9184;margin-bottom:5px}
+.graph-inventory b{font-family:Fraunces,Georgia,serif;font-size:23px;font-weight:560;color:var(--ink,#202920);font-variant-numeric:tabular-nums}
+.graph-inventory .is-warn{border-color:#f0dfba;background:linear-gradient(160deg,#fffaf0,#fdf3dd)}
+.graph-inventory .is-warn b{color:#9c3d27}
+.graph-empty{display:grid;justify-items:center;gap:8px;padding:34px 16px;color:#9aa292;text-align:center}
+.graph-empty p{margin:0;font-size:13px;max-width:320px;line-height:1.55}
+
+@media (max-width:900px){.graphs-grid{grid-template-columns:1fr}.heading-ambient{opacity:.55}}
+@media (hover:none){.tilt-card{transform:none}.tilt-card:before{display:none}}
+@media (prefers-reduced-motion:reduce){
+  .heading-ambient i,.view-enter,.modal-card,.doc-card,.modal-scrim,.doc-scrim,.graph-panel,.graph-line,.graph-area,.graph-rank-track i,.graph-skeleton{animation:none!important}
+  .graph-line{stroke-dashoffset:0}
+  .tilt-card{transform:none;transition:none}
+  .panel,.nav-item,.nav-item svg,.primary-action,.graph-compare-track i,.graph-donut-seg{transition:none}
+}
+@media print{.graphs-section,.heading-ambient{display:none!important}.tilt-card{transform:none;box-shadow:none}}
