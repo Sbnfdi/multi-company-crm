@@ -558,3 +558,14 @@ button.danger,.row-action.danger{border-color:#efc9bf;background:#fdf3f0}
 .countdown-chip.red{background:#fbe9e3;color:#9c3d27;border-color:#f3d2c6}
 .countdown-chip.neutral{background:#efede8;color:#77705f;border-color:#e2ded2}
 .payment-reminders{margin-bottom:14px;border-color:#f0dfba}
+
+/* Phase M: POS unpaid */
+.pos-pay-modes{display:flex;gap:8px;flex-wrap:wrap}
+.pos-pay-mode{flex:1;min-width:110px;padding:10px 12px;border:1px solid var(--border,#ddd6c8);border-radius:12px;background:var(--surface,#fffdf9);color:var(--ink,#1c2420);font-weight:600;cursor:pointer}
+.pos-pay-mode.selected{background:var(--green,#14532d);color:#fff;border-color:var(--green,#14532d)}
+.pos-tabs{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:14px 0}
+.pos-tabs>button{padding:8px 14px;border:1px solid var(--border,#ddd6c8);border-radius:999px;background:var(--surface,#fffdf9);color:var(--ink,#1c2420);font-weight:600;cursor:pointer}
+.pos-tabs>button.selected{background:var(--green,#14532d);color:#fff;border-color:var(--green,#14532d)}
+.pos-unpaid-total{font-weight:700}
+.pos-unpaid-tools{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:0 20px 14px}
+.pos-unpaid-tools input[type="text"],.pos-unpaid-tools>input:not([type="checkbox"]){flex:1;min-width:200px;padding:10px 12px;border:1px solid var(--border,#ddd6c8);border-radius:12px}

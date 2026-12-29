@@ -41,7 +41,7 @@ export const ROLE_DEFAULTS = {
     helpdesk: V, documents: V, storefront: V, approvals: V,
   },
   cashier: {
-    crm: V, invoices: V, pos: E, inventory: V, expenses: E, documents: V,
+    crm: V, invoices: E, pos: E, inventory: V, expenses: E, documents: V,
   },
   accountant: {
     crm: V, quotes: V, invoices: E, inventory: V, purchasing: E, expenses: E,

@@ -183,7 +183,7 @@ export async function sweepInvoiceReminders(companyId, now = new Date()) {
   return result;
 }
 
-const SEND_ROLES = ['owner', 'admin', 'manager', 'sales', 'accountant'];
+const SEND_ROLES = ['owner', 'admin', 'manager', 'sales', 'accountant', 'cashier']; // cashier: POS unpaid list + reminder send (Phase M)
 
 export function registerPhaseL(app, H) {
   const { auth, permit, branchClause } = H;
@@ -212,6 +212,43 @@ export function registerPhaseL(app, H) {
     snoozedUntil: r.snoozed_until, sentAt: r.sent_at, createdAt: r.created_at,
     whatsappConnected: connected, optedOut: Number(r.whatsapp_opt_out || 0) === 1,
   });
+
+  // Phase M: POS "Unpaid invoices" view — every unpaid/partial invoice
+  // (counter + manual) for this company/branch, with countdown state.
+  app.get('/api/pos/unpaid-invoices', auth, permit('owner', 'admin', 'manager', 'cashier', 'accountant', 'sales'), wrap(async (req, res) => {
+    await sweepInvoiceReminders(req.identity.companyId).catch(e => console.error('reminder sweep failed', e));
+    const scope = branchClause(req.identity, 'i.');
+    const q = String(req.query.q || '').trim();
+    const overdueOnly = req.query.overdue === '1' || req.query.overdue === 'true';
+    const search = q ? ` AND (i.number LIKE ? ESCAPE '\\' OR c.name LIKE ? ESCAPE '\\' OR i.customer_phone LIKE ?)` : '';
+    const like = `%${q.replace(/[%_\\]/g, '\\$&')}%`;
+    const rows = (await db.execute({
+      sql: `SELECT i.id,i.number,i.source,i.status,i.currency,i.total,i.paid,i.credited,i.due_date,i.created_at,i.contact_id,
+          i.payment_deadline,i.customer_phone,i.payment_reminder_count,
+          (SELECT r.id FROM invoice_payment_reminders r WHERE r.invoice_id=i.id AND r.status IN ('open','snoozed') ORDER BY r.cycle DESC LIMIT 1) AS reminder_id,
+          (SELECT r.whatsapp_status FROM invoice_payment_reminders r WHERE r.invoice_id=i.id ORDER BY r.cycle DESC LIMIT 1) AS reminder_whatsapp_status,
+          c.name AS contact_name, c.phone AS contact_phone
+        FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id AND c.company_id=i.company_id
+        WHERE i.company_id=? AND i.status IN ('unpaid','partial')
+          AND i.total - i.paid - COALESCE(i.credited,0) > 0${scope.sql}${search}
+        ORDER BY (i.payment_deadline IS NULL), i.payment_deadline, i.created_at DESC LIMIT 500`,
+      args: [req.identity.companyId, ...scope.args, ...(q ? [like, like, like] : [])],
+    })).rows;
+    const now = Date.now();
+    let invoices = rows.map(i => {
+      const balance = Number(i.total) - Number(i.paid) - Number(i.credited || 0);
+      const phone = normalizePhone(i.customer_phone || i.contact_phone || '');
+      return { ...i, balance, phone, hasNumber: validPhone(phone),
+        overdue: !!i.payment_deadline && new Date(i.payment_deadline).getTime() < now };
+    });
+    const totalCount = invoices.length;
+    const totalOutstanding = invoices.reduce((n, i) => n + i.balance, 0);
+    const overdueCount = invoices.filter(i => i.overdue).length;
+    if (overdueOnly) invoices = invoices.filter(i => i.overdue);
+    const { integration, settings } = await companyRow(req.identity.companyId);
+    res.json({ invoices, count: totalCount, overdueCount, totalOutstanding,
+      whatsappConnected: whatsappConnected(integration), countdownEnabled: settings.paymentCountdownEnabled });
+  }));
 
   // Lazy sweep + open reminders for the inbox panel / invoice badges.
   app.get('/api/payment-reminders', auth, permit(...SEND_ROLES), wrap(async (req, res) => {
@@ -292,6 +329,56 @@ export function registerPhaseL(app, H) {
       { sql: 'UPDATE invoices SET payment_reminder_snoozed_until=? WHERE id=? AND company_id=?', args: [until, r.invoice_id, req.identity.companyId] },
     ], 'write');
     res.json({ ok: true, status: 'snoozed', snoozedUntil: until });
+  }));
+
+  // Phase M: manual WhatsApp reminder for any unpaid invoice (POS unpaid
+  // list), even before the countdown expires. Creates a reminder record,
+  // queues through company WhatsApp when connected, else wa.me fallback.
+  app.post('/api/invoices/:id/whatsapp-reminder', auth, permit(...SEND_ROLES), wrap(async (req, res) => {
+    const p = z.object({ phone: z.string().trim().max(40).optional(), message: z.string().trim().max(4000).optional() }).safeParse(req.body || {});
+    if (!p.success) return res.status(400).json({ error: 'Check the reminder details.' });
+    const scope = branchClause(req.identity, 'i.');
+    const inv = (await db.execute({
+      sql: `SELECT i.*, c.name AS contact_name, c.phone AS contact_phone, c.whatsapp_opt_out
+        FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id AND c.company_id=i.company_id
+        WHERE i.id=? AND i.company_id=?${scope.sql}`,
+      args: [req.params.id, req.identity.companyId, ...scope.args],
+    })).rows[0];
+    if (!inv) return res.status(404).json({ error: 'Invoice not found.' });
+    const balance = balanceOf(inv);
+    if (balance <= 0 || inv.status === 'void') return res.status(400).json({ error: 'This invoice has no unpaid balance.' });
+    if (Number(inv.whatsapp_opt_out || 0) === 1) return res.status(409).json({ error: 'This customer has opted out of WhatsApp messages.' });
+    const phone = normalizePhone(p.data.phone || inv.customer_phone || inv.contact_phone || '');
+    if (!validPhone(phone)) return res.status(400).json({ error: 'Add the customer WhatsApp number (with country code) first.', code: 'no_number' });
+    const { name: companyName, settings, integration } = await companyRow(req.identity.companyId);
+    const message = p.data.message || renderReminder(settings.paymentReminderTemplate, {
+      customer: inv.contact_name || 'Customer', invoice: inv.number, amountCents: balance,
+      currency: inv.currency, company: companyName, deadline: inv.payment_deadline || new Date().toISOString(),
+    });
+    const connected = whatsappConnected(integration);
+    const waMeUrl = `https://wa.me/${phone}?text=${encodeURIComponent(message)}`;
+    await db.execute({ sql: 'UPDATE invoices SET customer_phone=? WHERE id=? AND company_id=?', args: [phone, inv.id, req.identity.companyId] });
+    const cycle = Number((await db.execute({ sql: 'SELECT COALESCE(MAX(cycle),0) AS n FROM invoice_payment_reminders WHERE company_id=? AND invoice_id=?', args: [req.identity.companyId, inv.id] })).rows[0].n) + 1;
+    const reminderId = randomUUID();
+    await db.execute({
+      sql: `INSERT INTO invoice_payment_reminders (id,company_id,branch_id,invoice_id,contact_id,cycle,status,whatsapp_status,phone,message)
+        VALUES(?,?,?,?,?,?,'sent',?,?,?)`,
+      args: [reminderId, req.identity.companyId, inv.branch_id || null, inv.id, inv.contact_id || null, cycle,
+        connected ? 'queued' : 'not_connected', phone, message],
+    });
+    let queueId = null;
+    if (connected) {
+      queueId = randomUUID();
+      await db.execute({
+        sql: `INSERT INTO delivery_queue(id,company_id,channel,recipient,subject,body,kind,reference_id,contact_id,dedupe_key,status,created_by)
+          VALUES(?,?,'whatsapp',?,?,?,'invoice_payment_reminder',?,?,?,'pending_provider',?)`,
+        args: [queueId, req.identity.companyId, phone, `Payment reminder: ${inv.number}`, message,
+          inv.id, inv.contact_id || null, `invoice-manual:${reminderId}`, req.identity.sub],
+      });
+      await db.execute({ sql: 'UPDATE invoice_payment_reminders SET delivery_queue_id=?, sent_at=CURRENT_TIMESTAMP WHERE id=?', args: [queueId, reminderId] });
+    }
+    await audit(req.identity, 'invoice_payment_reminder_sent', 'invoices', inv.id, `${inv.number} manual whatsapp ${connected ? 'queued' : 'wa.me'} to ${phone}`);
+    res.status(201).json({ ok: true, connected, status: connected ? 'queued' : 'not_connected', phone, message, waMeUrl, deliveryQueueId: queueId, reminderId });
   }));
 
   // Quick Add-number from invoice list/detail + reminder panel.

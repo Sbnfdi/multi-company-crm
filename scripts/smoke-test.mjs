@@ -1594,6 +1594,80 @@ try {
     lViewer.status === 403 && lSales.status === 200 && lTenantDismiss.status === 404 && lSalesSettings.status === 403,
     `${lViewer.status}/${lSales.status}/${lTenantDismiss.status}/${lSalesSettings.status}`);
 
+
+  // --- Phase M: POS unpaid (pay later) + unpaid invoices view ---
+  const mProduct = await req('/api/inventory/products', { method: 'POST', token: A, body: {
+    name: 'Phase M Rice', unit: 'each', costPrice: 60, salePrice: 100, openingQuantity: 10 } });
+  const mProductId = mProduct.data.product.id;
+  const mNoCustomer = await req('/api/pos/sales', { method: 'POST', token: iCashier, body: {
+    paymentMode: 'unpaid', lines: [{ description: 'Phase M Rice', quantity: 1, unitPrice: 100, productId: mProductId }] } });
+  const mDrawer = await req('/api/pos/drawer/open', { method: 'POST', token: iCashier, body: { openingCash: 100 } });
+  const mUnpaidBody = { contactId: lContactId, customerPhone: '+966511111111', paymentMode: 'unpaid',
+    idempotencyKey: 'phase-m-unpaid-1', lines: [{ description: 'Phase M Rice', quantity: 2, unitPrice: 100, productId: mProductId }] };
+  const mUnpaid = await req('/api/pos/sales', { method: 'POST', token: iCashier, body: mUnpaidBody });
+  const mUnpaidDup = await req('/api/pos/sales', { method: 'POST', token: iCashier, body: mUnpaidBody });
+  const mSale = mUnpaid.data.sale;
+  const mStock = await req('/api/inventory/products?limit=200&q=Phase%20M%20Rice', { token: A });
+  const mOnHand = Number(mStock.data.products.find(x => x.id === mProductId)?.on_hand);
+  check('phase-m: POS unpaid sale needs customer; creates unpaid invoice w/ countdown+phone, stock deducted once, duplicate safe',
+    mNoCustomer.status === 400 && mUnpaid.status === 201 && mSale.status === 'unpaid' && mSale.paid === 0
+    && mSale.balance === mSale.total && !!mSale.paymentDeadline && mSale.customerPhone === '966511111111'
+    && mUnpaidDup.data.sale.id === mSale.id && mOnHand === 8,
+    `${mNoCustomer.status}/${mUnpaid.status}/${JSON.stringify(mSale).slice(0, 200)}/onHand=${mOnHand}`);
+  const mManual = await req('/api/invoices', { method: 'POST', token: A, body: {
+    contactId: lContactId, customerPhone: '+966511111111', lines: [{ description: 'Manual unpaid goods', quantity: 1, unitPrice: 50 }] } });
+  const mList = await req('/api/pos/unpaid-invoices', { token: iCashier });
+  const mListed = mList.data.invoices.find(i => i.id === mSale.id);
+  const mManualListed = mList.data.invoices.find(i => i.id === mManual.data.invoice.id);
+  check('phase-m: POS unpaid list shows counter + manual unpaid with balance/countdown/phone and totals',
+    mList.status === 200 && !!mListed && mListed.balance === mSale.total && !!mListed.payment_deadline
+    && mListed.hasNumber === true && !!mManualListed && mList.data.count >= 2 && mList.data.totalOutstanding >= mSale.total,
+    `${mList.status}/${JSON.stringify(mListed).slice(0, 200)}`);
+  const mCollectBody = { amount: 50, method: 'cash', idempotencyKey: 'phase-m-collect-1' };
+  const mCollect = await req(`/api/invoices/${mSale.id}/payments`, { method: 'POST', token: iCashier, body: mCollectBody });
+  const mCollectDup = await req(`/api/invoices/${mSale.id}/payments`, { method: 'POST', token: iCashier, body: mCollectBody });
+  const mDrawerClose = await req(`/api/pos/drawer/${mDrawer.data.session.id}/close`, { method: 'POST', token: iCashier, body: { countedCash: 150 } });
+  check('phase-m: collect partial reduces balance (duplicate safe); drawer only got collected cash, not unpaid total',
+    mCollect.status === 201 && mCollect.data.status === 'partial' && mCollect.data.balance === mSale.total - 5000
+    && mCollectDup.data.duplicate === true && mCollectDup.data.balance === mSale.total - 5000
+    && mDrawerClose.data.session.expectedCash === 15000 && mDrawerClose.data.session.variance === 0,
+    `${JSON.stringify(mCollect.data)}/${JSON.stringify(mDrawerClose.data)}`);
+  const mCollectRest = await req(`/api/invoices/${mSale.id}/payments`, { method: 'POST', token: iCashier,
+    body: { amount: (mSale.total - 5000) / 100, method: 'bank' } });
+  const mListAfter = await req('/api/pos/unpaid-invoices', { token: iCashier });
+  check('phase-m: collecting the rest marks paid and leaves the unpaid list',
+    mCollectRest.data.status === 'paid' && mCollectRest.data.balance === 0
+    && !mListAfter.data.invoices.some(i => i.id === mSale.id),
+    `${JSON.stringify(mCollectRest.data)}`);
+  const mPartial = await req('/api/pos/sales', { method: 'POST', token: iCashier, body: {
+    contactId: lContactId, customerPhone: '+966511111111', paymentMode: 'partial', paidAmount: 46, method: 'cash',
+    lines: [{ description: 'Phase M Rice', quantity: 1, unitPrice: 100, productId: mProductId }] } });
+  const mPartialBad = await req('/api/pos/sales', { method: 'POST', token: iCashier, body: {
+    contactId: lContactId, paymentMode: 'partial', paidAmount: 9999, method: 'cash',
+    lines: [{ description: 'Phase M Rice', quantity: 1, unitPrice: 100, productId: mProductId }] } });
+  check('phase-m: POS partial sale records paid part + unpaid balance; overpayment rejected',
+    mPartial.status === 201 && mPartial.data.sale.status === 'partial' && mPartial.data.sale.paid === 4600
+    && mPartial.data.sale.balance === mPartial.data.sale.total - 4600 && mPartialBad.status === 400,
+    `${mPartial.status}/${JSON.stringify(mPartial.data.sale).slice(0, 200)}/${mPartialBad.status}`);
+  await lDb.execute({ sql: 'UPDATE invoices SET payment_deadline=? WHERE id=?',
+    args: [new Date(Date.now() - 3600000).toISOString(), mManual.data.invoice.id] });
+  const mOverdue = await req('/api/pos/unpaid-invoices?overdue=1', { token: iCashier });
+  const mRemind = await req(`/api/invoices/${mManual.data.invoice.id}/whatsapp-reminder`, { method: 'POST', token: iCashier, body: {} });
+  const mInvFilter = await req('/api/invoices?status=unpaid&limit=200', { token: A });
+  check('phase-m: overdue filter + WhatsApp reminder from unpaid list; invoices unpaid filter/count',
+    mOverdue.data.invoices.some(i => i.id === mManual.data.invoice.id && i.overdue === true)
+    && mRemind.status === 201 && mRemind.data.status === 'queued' && mRemind.data.phone === '966511111111'
+    && mInvFilter.data.invoices.every(i => Number(i.total) - Number(i.paid) - Number(i.credited || 0) > 0)
+    && mInvFilter.data.unpaidCount >= 1,
+    `${mOverdue.data.invoices.length}/${mRemind.status}/${JSON.stringify(mRemind.data).slice(0, 160)}/${mInvFilter.data.unpaidCount}`);
+  const mViewer = await req('/api/pos/unpaid-invoices', { token: iViewer });
+  const mTenantList = await req('/api/pos/unpaid-invoices', { token: B });
+  const mTenantCollect = await req(`/api/invoices/${mManual.data.invoice.id}/payments`, { method: 'POST', token: B, body: { amount: 1, method: 'cash' } });
+  check('phase-m: viewer blocked, other tenant cannot see or collect these unpaid invoices',
+    mViewer.status === 403 && !mTenantList.data.invoices.some(i => i.id === mManual.data.invoice.id)
+    && mTenantCollect.status === 404,
+    `${mViewer.status}/${mTenantCollect.status}`);
+
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }
   check('auth rate limiting returns 429', rateLimited, 'no 429 within 40 attempts');
