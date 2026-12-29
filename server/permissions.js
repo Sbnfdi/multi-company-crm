@@ -17,7 +17,7 @@ export const MODULES = [
   ['projects', 'Projects & tasks'], ['helpdesk', 'Helpdesk'],
   ['hr', 'Employees, attendance & leave'], ['payroll', 'Payroll, hiring & reviews'],
   ['documents', 'Documents, e-sign & wiki'], ['storefront', 'Storefront & customer portal'],
-  ['approvals', 'Approvals & permissions'], ['integrations', 'Integrations (WhatsApp/email/SMS)'],
+  ['approvals', 'Approvals & permissions'], ['commissions', 'Commissions & sales targets'], ['integrations', 'Integrations (WhatsApp/email/SMS)'],
 ];
 export const MODULE_KEYS = MODULES.map(([k]) => k);
 export const ROLES = ['owner', 'admin', 'manager', 'hr', 'sales', 'cashier', 'accountant', 'viewer', 'member'];
@@ -33,24 +33,24 @@ export const ROLE_DEFAULTS = {
     crm: E, quotes: E, invoices: E, pos: V, inbox: E, inventory: E, purchasing: E,
     expenses: E, accounting: V, manufacturing: E, quality: E, operations: E,
     contracts: E, rentals: E, campaigns: E, automation: E, projects: E,
-    helpdesk: E, hr: V, payroll: V, documents: E, storefront: E, approvals: E,
+    helpdesk: E, hr: V, payroll: V, documents: E, storefront: E, approvals: E, commissions: E,
   },
   sales: {
     crm: E, quotes: E, invoices: V, inbox: E, inventory: V, expenses: E,
     contracts: V, rentals: V, campaigns: V, automation: V, projects: V,
-    helpdesk: V, documents: V, storefront: V, approvals: V,
+    helpdesk: V, documents: V, storefront: V, approvals: V, commissions: V,
   },
   cashier: {
-    crm: V, invoices: E, pos: E, inventory: V, expenses: E, documents: V,
+    crm: V, invoices: E, pos: E, inventory: V, expenses: E, documents: V, commissions: V,
   },
   accountant: {
     crm: V, quotes: V, invoices: E, inventory: V, purchasing: E, expenses: E,
     accounting: E, operations: V, contracts: V, rentals: V, hr: V, payroll: V,
-    documents: V, storefront: V, approvals: V,
+    documents: V, storefront: V, approvals: V, commissions: V,
   },
   hr: {
     inbox: V, expenses: E, projects: V, helpdesk: V, hr: E, payroll: E,
-    documents: E, approvals: V,
+    documents: E, approvals: V, commissions: V,
   },
   viewer: {
     crm: V, quotes: V, invoices: V, inventory: V, contracts: V, projects: V,

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { downloadAuthed } from './PhaseA.jsx';
 import { CredentialSlip, suggestedRole } from './StaffAccounts.jsx';
+import { HrExpiryBanner, CsvAttendanceImport, expiryBadge, expiryTone } from './HrSaudi.jsx';
+import { PayNowBox } from './OnlinePayments.jsx';
 
 // Phase C screens: Employees (22), Payroll (23), Documents (24),
 // Storefront (25), Approvals (26), Integrations + public store/portal/sign pages.
@@ -41,33 +43,56 @@ export function Employees({ req, money, refresh, t = x => x, user = {} }) {
   const { msg, form, set, post, act } = useOps(req, refresh);
   const members = useMembers(req);
   const [employees, setEmployees] = useState([]), [shifts, setShifts] = useState([]),
-    [leaveTypes, setLeaveTypes] = useState([]), [leave, setLeave] = useState([]), [summary, setSummary] = useState([]);
+    [leaveTypes, setLeaveTypes] = useState([]), [leave, setLeave] = useState([]), [summary, setSummary] = useState([]),
+    [expiryAlerts, setExpiryAlerts] = useState([]), [detail, setDetail] = useState(null), [loaded, setLoaded] = useState(false);
   const load = useCallback(async () => {
-    const [e, s, lt, lr, att] = await Promise.all([
+    const [e, s, lt, lr, att, ex] = await Promise.all([
       req('/api/hr/employees').catch(() => ({})), req('/api/hr/shifts').catch(() => ({})),
       req('/api/hr/leave-types').catch(() => ({})), req('/api/hr/leave-requests').catch(() => ({})),
-      req(`/api/hr/attendance?month=${today().slice(0, 7)}`).catch(() => ({}))]);
+      req(`/api/hr/attendance?month=${today().slice(0, 7)}`).catch(() => ({})),
+      req('/api/hr/expiry-alerts').catch(() => ({}))]);
     setEmployees(e.employees || []); setShifts(s.shifts || []); setLeaveTypes(lt.leaveTypes || []);
-    setLeave(lr.leaveRequests || []); setSummary(att.summary || []);
+    setLeave(lr.leaveRequests || []); setSummary(att.summary || []); setExpiryAlerts(ex.alerts || []); setLoaded(true);
   }, [req]);
   useEffect(() => { load(); }, [load]);
   const empSelect = (key = 'employeeId') => <select value={form[key] || ''} onChange={e => set(key, e.target.value)}>
     <option value="">Choose employee…</option>{employees.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}</select>;
   return <div className="ops-grid">
     {msg && <p className="ops-msg">{msg}</p>}
-    <Section title={t('Employees')} sub="Directory, departments, shifts and monthly salary basics.">
+    <HrExpiryBanner alerts={expiryAlerts} />
+    <Section title={t('Employees')} sub="Directory with Saudi HR details: employee code, Iqama/passport/contract expiry (90/30/7-day alerts), nationality and housing allowance. ID numbers are masked in this list; HR/admin see full numbers in Details.">
       <div className="ops-form">
         <input placeholder="Full name" value={form.name || ''} onChange={e => set('name', e.target.value)} />
         <input placeholder="Department" value={form.department || ''} onChange={e => set('department', e.target.value)} />
         <input placeholder="Designation" value={form.designation || ''} onChange={e => set('designation', e.target.value)} />
-        <input type="number" placeholder="Monthly salary" value={form.salary || ''} onChange={e => set('salary', e.target.value)} />
+        <input type="number" placeholder="Basic salary" value={form.salary || ''} onChange={e => set('salary', e.target.value)} />
+        <input type="number" placeholder="Housing allowance" value={form.housing || ''} onChange={e => set('housing', e.target.value)} />
+        <input placeholder="Employee code (blank = auto)" value={form.employeeCode || ''} onChange={e => set('employeeCode', e.target.value)} />
+        <select value={form.nationalityType || 'non_saudi'} onChange={e => set('nationalityType', e.target.value)}>
+          <option value="non_saudi">Non-Saudi (GOSI employer 2% default)</option>
+          <option value="saudi">Saudi (GOSI 9.75%/11.75% default)</option></select>
+        <input placeholder="Nationality" value={form.nationality || ''} onChange={e => set('nationality', e.target.value)} />
         <MemberSelect members={members} value={form.userId} onChange={v => set('userId', v)} />
         <select value={form.shiftId || ''} onChange={e => set('shiftId', e.target.value)}>
           <option value="">No shift</option>{shifts.map(s => <option key={s.id} value={s.id}>{s.name} {s.starts_at}–{s.ends_at}</option>)}</select>
+      </div>
+      <div className="ops-form">
+        <input placeholder="Iqama number" value={form.iqamaNumber || ''} onChange={e => set('iqamaNumber', e.target.value)} />
+        <label>Iqama expiry <input type="date" value={form.iqamaExpiry || ''} onChange={e => set('iqamaExpiry', e.target.value)} /></label>
+        <input placeholder="Passport number" value={form.passportNumber || ''} onChange={e => set('passportNumber', e.target.value)} />
+        <label>Passport expiry <input type="date" value={form.passportExpiry || ''} onChange={e => set('passportExpiry', e.target.value)} /></label>
+        <label>Contract start <input type="date" value={form.contractStart || ''} onChange={e => set('contractStart', e.target.value)} /></label>
+        <label>Contract end <input type="date" value={form.contractEnd || ''} onChange={e => set('contractEnd', e.target.value)} /></label>
         <button className="primary-action" onClick={() => act('Add employee', () => post('/api/hr/employees', {
           name: form.name, department: form.department, designation: form.designation,
-          monthlySalary: Number(form.salary || 0), userId: form.userId || null, shiftId: form.shiftId || null,
-        }).then(() => 'Employee added.'), load)}>{t('Add employee')}</button>
+          monthlySalary: Number(form.salary || 0), housingAllowance: Number(form.housing || 0),
+          employeeCode: form.employeeCode || undefined, nationalityType: form.nationalityType || 'non_saudi',
+          nationality: form.nationality || undefined,
+          iqamaNumber: form.iqamaNumber || undefined, iqamaExpiry: form.iqamaExpiry || null,
+          passportNumber: form.passportNumber || undefined, passportExpiry: form.passportExpiry || null,
+          contractStart: form.contractStart || null, contractEnd: form.contractEnd || null,
+          userId: form.userId || null, shiftId: form.shiftId || null,
+        }).then(r => `Employee added (${r.employee.employeeCode}).`), load)}>{t('Add employee')}</button>
       </div>
       <div className="ops-form">
         <input placeholder="Shift name (e.g. Morning)" value={form.shiftName || ''} onChange={e => set('shiftName', e.target.value)} />
@@ -76,17 +101,32 @@ export function Employees({ req, money, refresh, t = x => x, user = {} }) {
         <button className="row-action" onClick={() => act('Add shift', () => post('/api/hr/shifts',
           { name: form.shiftName, startsAt: form.shiftStart || '09:00', endsAt: form.shiftEnd || '17:00' }).then(() => 'Shift added.'), load)}>Add shift</button>
       </div>
-      {employees.map(e => <Row key={e.id} main={e.name}
-        sub={`${e.designation || '—'} · ${e.department || '—'} · ${e.shift_name || 'no shift'} · ${label(e.status)}${e.loginUsername ? ` · login @${e.loginUsername} (${e.loginStatus})` : ' · no login'}`}
-        value={money(e.monthly_salary)}
-        actions={!e.user_id && ['owner', 'admin'].includes(user.role) && e.status !== 'left' && (
+      {employees.map(e => <Row key={e.id} main={`${e.name}${e.employee_code ? ` · ${e.employee_code}` : ''}`}
+        sub={`${e.designation || '—'} · ${e.department || '—'} · ${e.nationality_type === 'saudi' ? 'Saudi' : 'Non-Saudi'}${e.nationality ? ` (${e.nationality})` : ''} · Iqama ${e.iqamaNumberMasked || '—'}${e.iqama_expiry ? ` exp ${e.iqama_expiry}` : ''} · Passport ${e.passportNumberMasked || '—'}${e.passport_expiry ? ` exp ${e.passport_expiry}` : ''}${e.contract_end ? ` · contract to ${e.contract_end}` : ''} · ${label(e.status)}${(e.expiryAlerts || []).map(a => ` · ⚠ ${expiryBadge(a)}`).join('')}${e.loginUsername ? ` · login @${e.loginUsername} (${e.loginStatus})` : ' · no login'}`}
+        value={money(Number(e.monthly_salary || 0) + Number(e.housing_allowance || 0))}
+        actions={<span>
+          <button className="row-action" onClick={() => act('Employee details', async () => {
+            const d = await req(`/api/hr/employees/${e.id}`); setDetail(d.employee);
+            return d.employee.idNumbersVisible ? 'Full ID numbers shown (HR/admin).' : 'ID numbers masked for your role.';
+          })}>Details</button>
+          {!e.user_id && ['owner', 'admin'].includes(user.role) && e.status !== 'left' && (
           <button className="row-action" onClick={() => act('Create login', () => req('/api/team/staff', {
             method: 'POST', body: JSON.stringify({ name: e.name, email: e.email || '', designation: e.designation,
               role: suggestedRole(e.designation), employeeId: e.id, branchIds: e.branch_id ? [e.branch_id] : [] }),
           }).then(d => { setSlip(d.credentialSlip); return `Login created: @${d.member.username} (${d.member.role}). Temporary password shown once.`; }), load)}>
-            Create login</button>)} />)}
+            Create login</button>)}</span>} />)}
+      {detail && <div className="ops-msg">
+        <b>{detail.name}</b> · {detail.employee_code || 'no code'} · {detail.nationality_type === 'saudi' ? 'Saudi' : 'Non-Saudi'}
+        {' '}· Iqama {detail.iqama_number || '—'}{detail.iqama_expiry ? ` (exp ${detail.iqama_expiry})` : ''}
+        {' '}· Passport {detail.passport_number || '—'}{detail.passport_expiry ? ` (exp ${detail.passport_expiry})` : ''}
+        {' '}· Contract {detail.contract_start || '—'} → {detail.contract_end || '—'}
+        {' '}· Basic {money(detail.monthly_salary)} + housing {money(detail.housing_allowance || 0)}
+        {(detail.expiryAlerts || []).map((a, i) => <span key={i} style={{ color: expiryTone(a.bucket) }}> · ⚠ {expiryBadge(a)}</span>)}
+        {' '}<button className="row-action" onClick={() => setDetail(null)}>Close</button>
+      </div>}
       <CredentialSlip slip={slip} onClose={() => setSlip(null)} />
-      {!employees.length && <p className="ops-empty">No employees yet.</p>}
+      {!loaded ? <div className="list-skeleton" aria-label="Loading employees"><i /><i /><i /></div>
+        : !employees.length && <p className="ops-empty">No employees yet.</p>}
     </Section>
     <Section title={t('Attendance')} sub="Daily check-in/out and this month's summary.">
       <div className="ops-form">{empSelect()}
@@ -100,6 +140,7 @@ export function Employees({ req, money, refresh, t = x => x, user = {} }) {
       </div>
       {summary.map(s => <Row key={s.employeeId} main={s.employeeName}
         sub={`Present ${s.present} · Absent ${s.absent} · Half day ${s.halfDay} · Leave ${s.leave}`} />)}
+      <CsvAttendanceImport req={req} onDone={load} />
     </Section>
     <Section title={t('Leave requests')} sub="Requests with manager approval; approved leave marks attendance.">
       <div className="ops-form">{empSelect('leaveEmployeeId')}
@@ -128,7 +169,8 @@ export function Payroll({ req, money, token, refresh, t = x => x }) {
   const { msg, form, set, post, patch, act } = useOps(req, refresh);
   const [runs, setRuns] = useState([]), [openings, setOpenings] = useState([]),
     [applicants, setApplicants] = useState([]), [reviews, setReviews] = useState([]),
-    [employees, setEmployees] = useState([]), [detail, setDetail] = useState(null);
+    [employees, setEmployees] = useState([]), [detail, setDetail] = useState(null), [adj, setAdj] = useState({});
+  const setAdjField = (id, k, v) => setAdj(a => ({ ...a, [id]: { ...(a[id] || {}), [k]: v } }));
   const load = useCallback(async () => {
     const [r, o, a, rv, e] = await Promise.all([
       req('/api/payroll/runs').catch(() => ({})), req('/api/payroll/openings').catch(() => ({})),
@@ -140,14 +182,33 @@ export function Payroll({ req, money, token, refresh, t = x => x }) {
   useEffect(() => { load(); }, [load]);
   return <div className="ops-grid">
     {msg && <p className="ops-msg">{msg}</p>}
-    <Section title={t('Payroll')} sub="Monthly run from salary, attendance/leave deductions and approved reimbursements. Post, then pay.">
+    <Section title={t('Payroll')} sub="Monthly run: basic + housing + allowances + overtime + approved commission, less attendance deduction, GOSI employee share and other deductions. Employer GOSI is a separate company cost. Rates in Settings → Saudi HR & payroll (configurable defaults, not legal advice). Post, then pay.">
       <div className="ops-form">
         <input type="month" value={form.month || today().slice(0, 7)} onChange={e => set('month', e.target.value)} />
-        <button className="primary-action" onClick={() => act('Run payroll', () => post('/api/payroll/runs', { month: form.month || today().slice(0, 7) })
-          .then(r => `Payroll ${r.run.month}: ${r.run.employees} employee(s), net ${money(r.run.totalNet)}.`), load)}>{t('Run payroll')}</button>
+        <button className="primary-action" onClick={() => act('Run payroll', () => post('/api/payroll/runs', {
+          month: form.month || today().slice(0, 7),
+          adjustments: employees.filter(e => e.status !== 'left').map(e => { const a = adj[e.id] || {}; return {
+            employeeId: e.id, overtimeHours: Number(a.overtimeHours || 0),
+            allowances: Number(a.allowanceAmount || 0) > 0 ? [{ label: a.allowanceLabel || 'Allowance', amount: Number(a.allowanceAmount) }] : [],
+            deductions: Number(a.deductionAmount || 0) > 0 ? [{ label: a.deductionLabel || 'Deduction', amount: Number(a.deductionAmount) }] : [],
+          }; }).filter(a => a.overtimeHours > 0 || a.allowances.length || a.deductions.length),
+        }).then(r => `Payroll ${r.run.month}: ${r.run.employees} employee(s), net ${money(r.run.totalNet)}, employer GOSI ${money(r.run.totalGosiEmployer || 0)}.`), load)}>{t('Run payroll')}</button>
       </div>
+      {employees.filter(e => e.status !== 'left').map(e => <div className="ops-form" key={e.id}>
+        <span style={{ minWidth: 160 }}><b>{e.name}</b> <small>{e.employee_code || ''} · {e.nationality_type === 'saudi' ? 'Saudi' : 'Non-Saudi'}</small></span>
+        <input type="number" min="0" placeholder="Overtime hours" value={adj[e.id]?.overtimeHours || ''}
+          onChange={ev => setAdjField(e.id, 'overtimeHours', ev.target.value)} />
+        <input placeholder="Allowance label" value={adj[e.id]?.allowanceLabel || ''}
+          onChange={ev => setAdjField(e.id, 'allowanceLabel', ev.target.value)} />
+        <input type="number" min="0" placeholder="Allowance amount" value={adj[e.id]?.allowanceAmount || ''}
+          onChange={ev => setAdjField(e.id, 'allowanceAmount', ev.target.value)} />
+        <input placeholder="Deduction label" value={adj[e.id]?.deductionLabel || ''}
+          onChange={ev => setAdjField(e.id, 'deductionLabel', ev.target.value)} />
+        <input type="number" min="0" placeholder="Deduction amount" value={adj[e.id]?.deductionAmount || ''}
+          onChange={ev => setAdjField(e.id, 'deductionAmount', ev.target.value)} />
+      </div>)}
       {runs.map(r => <Row key={r.id} main={`Payroll ${r.month}`}
-        sub={`Gross ${money(r.total_gross)} · Deductions ${money(r.total_deductions)} · ${label(r.status)}`}
+        sub={`Gross ${money(r.total_gross)} · Attendance deductions ${money(r.total_deductions)} · GOSI employee ${money(r.total_gosi_employee || 0)} · Employer GOSI cost ${money(r.total_gosi_employer || 0)} · ${label(r.status)}`}
         value={money(r.total_net)}
         actions={<span>
           <button className="row-action" onClick={() => act('Payslips', async () => { const d = await req(`/api/payroll/runs/${r.id}`); setDetail(d); return `${d.payslips.length} payslip(s).`; })}>Payslips</button>
@@ -155,7 +216,7 @@ export function Payroll({ req, money, token, refresh, t = x => x }) {
           {r.status === 'posted' && <button className="row-action" onClick={() => act('Pay payroll', () => post(`/api/payroll/runs/${r.id}/pay`).then(() => 'Payroll paid.'), load)}>Pay</button>}
         </span>} />)}
       {detail?.payslips?.map(p => <Row key={p.id} main={p.employee_name}
-        sub={`Gross ${money(p.gross)} · Deductions ${money(p.deductions)} · Reimbursements ${money(p.reimbursements)}`}
+        sub={`Basic ${money(p.basic || 0)} · Housing ${money(p.housing || 0)} · Allowances ${money(p.allowances || 0)} · Overtime ${money(p.overtime || 0)} (${p.overtime_hours || 0}h) · Commission ${money(p.commission || 0)} · Gross ${money(p.gross)} · Attendance deduction −${money(p.deductions)} · GOSI employee −${money(p.gosi_employee || 0)} · Other deductions −${money(p.other_deductions || 0)} · Reimbursements ${money(p.reimbursements)} · Employer GOSI cost ${money(p.gosi_employer || 0)} (not deducted)`}
         value={money(p.net)}
         actions={<button className="row-action" onClick={() => downloadAuthed(token, `/api/payroll/payslips/${p.id}/pdf`, `payslip-${detail.run.month}.pdf`)}>PDF</button>} />)}
     </Section>
@@ -493,7 +554,7 @@ export function PortalPublic({ token }) {
       <div><h1>{portal.companyName}</h1><p>Customer portal · {portal.customerName}</p></div>
     </header>
     {msg && <p className="ops-msg">{msg}</p>}
-    <Section title="Your invoices" sub="Download a PDF copy of any invoice.">
+    <Section title="Your invoices" sub="Pay online (full or part) or download a PDF copy of any invoice.">
       {data.invoices.map(i => <div key={i.id}>
         <Row main={`${i.number} · ${label(i.status)}`}
           sub={`Total ${moneyFmt(i.total, i.currency)} · Paid ${moneyFmt(i.paymentSummary?.paidSoFar ?? i.paid, i.currency)} · ${Number(i.paymentSummary?.pending ?? Math.max(0, i.total - i.paid - (i.credited || 0))) > 0 ? `Pending ${moneyFmt(i.paymentSummary?.pending ?? Math.max(0, i.total - i.paid - (i.credited || 0)), i.currency)}` : 'Paid in full'} · VAT (${(Number(i.tax_rate_bps || 0) / 100).toFixed(2).replace(/\.00$/, '')}%) / ضريبة القيمة المضافة ${moneyFmt(i.tax, i.currency)}${i.due_date ? ` · due ${i.due_date}` : ''}${i.seller_vat_number ? ` · Seller VAT No. ${i.seller_vat_number}` : ''}`}
@@ -503,6 +564,10 @@ export function PortalPublic({ token }) {
           <img src={i.zatca_qr_image} alt="ZATCA QR code" width="96" height="96" />
           <small>ZATCA QR code / رمز الاستجابة السريعة — scan to verify seller, VAT number, total and VAT amount.</small>
         </div>}
+        {Number(i.paymentSummary?.pending ?? 0) > 0 && <PayNowBox onlinePayments={data.onlinePayments}
+          pending={Number(i.paymentSummary.pending)} currency={i.currency}
+          onPay={async body => (await publicFetch(`/api/portal/${encodeURIComponent(token)}/invoices/${i.id}/pay`,
+            { method: 'POST', body: JSON.stringify(body) })).checkout} />}
       </div>)}
       {!data.invoices.length && <p className="ops-empty">No invoices yet.</p>}
     </Section>

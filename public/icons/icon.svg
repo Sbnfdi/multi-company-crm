@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Fieldnote">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#16241b"/>
+      <stop offset="1" stop-color="#0d1711"/>
+    </linearGradient>
+    <linearGradient id="mark" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f7f5ec"/>
+      <stop offset="1" stop-color="#e6e0cd"/>
+    </linearGradient>
+  </defs>
+  <!-- Deep-ink brand tile (maskable-safe: mark sits inside the centre 80%) -->
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <!-- Orbit ring, echoing the Fieldnote orbital scene -->
+  <ellipse cx="256" cy="256" rx="158" ry="64" fill="none" stroke="#8fae94" stroke-width="7" opacity="0.85" transform="rotate(-24 256 256)"/>
+  <circle cx="392" cy="176" r="17" fill="#c8a86a"/>
+  <circle cx="126" cy="344" r="10" fill="#8fae94"/>
+  <!-- Elegant serif-style F: stem, top bar, mid bar, foot serif -->
+  <g fill="url(#mark)">
+    <rect x="206" y="138" width="34" height="236" rx="6"/>
+    <path d="M206 138 h128 a8 8 0 0 1 8 8 v18 a8 8 0 0 1-8 8 H206 z"/>
+    <path d="M206 238 h96 a8 8 0 0 1 8 8 v16 a8 8 0 0 1-8 8 h-96 z"/>
+    <rect x="188" y="366" width="70" height="14" rx="7"/>
+    <rect x="188" y="132" width="70" height="14" rx="7"/>
+  </g>
+</svg>

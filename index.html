@@ -4,6 +4,15 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#101812" />
+    <!-- Phase Q7 PWA: installable, offline POS. SW is network-first for
+         the index/API; see public/sw.js safety rules. -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
+    <link rel="apple-touch-icon" href="/icons/icon.svg" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Fieldnote" />
     <meta name="description" content="Fieldnote — one calm, private workspace for every company: CRM, sales, stock, books, people and documents." />
     <title>Fieldnote — relationships, in focus</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -14,7 +23,7 @@
     <noscript><link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,500;0,9..144,600;1,9..144,400;1,9..144,500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" /></noscript>
   </head>
   <body>
-    <div id="root"><div id="boot-fallback" style="min-height:100vh;display:grid;place-items:center;background:#f6f4ee;color:#202920;font-family:system-ui,sans-serif;text-align:center;padding:24px"><div><div style="font-size:22px;font-weight:700">fieldnote.</div><p id="boot-msg" style="color:#6b7268">Opening your workspace…</p><p id="boot-actions" style="display:none"><button onclick="location.reload()" style="padding:12px 20px;border:0;border-radius:10px;background:#405c3d;color:#fff;font-weight:700">Reload page</button> <button onclick="try{Object.keys(localStorage).filter(k=>k.indexOf('fieldnote')===0).forEach(k=>localStorage.removeItem(k))}catch(e){};location.reload()" style="padding:12px 20px;border:1px solid #c9cec2;border-radius:10px;background:#fff;font-weight:700">Reset &amp; reload</button></p></div></div></div>
+    <div id="root"><div id="boot-fallback" style="min-height:100vh;display:grid;place-items:center;background:#f6f4ee;color:#202920;font-family:system-ui,sans-serif;text-align:center;padding:24px"><div><div style="font-size:22px;font-weight:700">fieldnote.</div><p id="boot-msg" style="color:#6b7268">Opening your workspace…</p><p id="boot-actions" style="display:none"><button onclick="location.reload()" style="padding:12px 20px;border:0;border-radius:10px;background:#405c3d;color:#fff;font-weight:700">Reload page</button> <button onclick="try{Object.keys(localStorage).filter(k=>k.indexOf('fieldnote')===0&&k.indexOf('fieldnote-offline')!==0).forEach(k=>localStorage.removeItem(k))}catch(e){};location.reload()" style="padding:12px 20px;border:1px solid #c9cec2;border-radius:10px;background:#fff;font-weight:700">Reset &amp; reload</button></p></div></div></div>
     <script>
     // Never-blank watchdog: if the app bundle fails to load/run (stale cached
     // index pointing at a deleted chunk after a deploy, corrupt shell state),

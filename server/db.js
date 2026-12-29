@@ -15,7 +15,7 @@ export const db = createClient({ url, authToken: process.env.TURSO_AUTH_TOKEN ||
 // take several seconds and intermittently blow the function time limit
 // (Vercel then returns an HTML error page, and the app shows "Failed to
 // fetch" / "returned a web page instead of API JSON").
-const SCHEMA_VERSION = 'schema_init_v6';
+const SCHEMA_VERSION = 'schema_init_v14';
 
 export async function initializeDatabase() {
   try {
@@ -338,4 +338,238 @@ async function runSchemaMigrations() {
       `CREATE INDEX IF NOT EXISTS idx_invites_company_email ON workspace_invitations(company_id,email,created_at DESC)`
     ], 'write');
   }
+  // Phase Q1: recurring invoice schedules. One run row per
+  // (company,schedule,period_date) is the generation claim, so cron +
+  // lazy sweep + manual run can never duplicate a period's invoice.
+  // Generated invoices link back via invoices.recurring_schedule_id /
+  // recurring_period. Idempotent CREATE/ADD COLUMN, safe on production.
+  const phaseQColumns=[['invoices','recurring_schedule_id','TEXT'],['invoices','recurring_period','TEXT']];
+  for (const [table,name,type] of phaseQColumns){const info=new Set((await db.execute(`PRAGMA table_info(${table})`)).rows.map(r=>r.name));if(!info.has(name))await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);}
+  await db.batch([
+    `CREATE TABLE IF NOT EXISTS recurring_invoice_schedules (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, branch_id TEXT REFERENCES branches(id) ON DELETE SET NULL, contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL, number TEXT NOT NULL, title TEXT NOT NULL, frequency TEXT NOT NULL DEFAULT 'monthly' CHECK(frequency IN ('weekly','monthly','quarterly','yearly')), interval_count INTEGER NOT NULL DEFAULT 1 CHECK(interval_count BETWEEN 1 AND 52), start_date TEXT NOT NULL, next_run_date TEXT NOT NULL, end_date TEXT, max_occurrences INTEGER CHECK(max_occurrences IS NULL OR max_occurrences>=1), occurrences_generated INTEGER NOT NULL DEFAULT 0, lines_json TEXT NOT NULL DEFAULT '[]', discount_cents INTEGER NOT NULL DEFAULT 0 CHECK(discount_cents>=0), customer_phone TEXT NOT NULL DEFAULT '', customer_email TEXT NOT NULL DEFAULT '', auto_send INTEGER NOT NULL DEFAULT 0, auto_send_channels TEXT NOT NULL DEFAULT 'email,whatsapp', due_days INTEGER NOT NULL DEFAULT 14 CHECK(due_days BETWEEN 0 AND 365), status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','paused','completed')), source_invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL, last_generated_at TEXT, last_error TEXT NOT NULL DEFAULT '', last_error_at TEXT, created_by TEXT REFERENCES users(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(company_id,number))`,
+    `CREATE INDEX IF NOT EXISTS idx_recurring_due ON recurring_invoice_schedules(company_id,status,next_run_date)`,
+    `CREATE TABLE IF NOT EXISTS recurring_invoice_runs (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, schedule_id TEXT NOT NULL REFERENCES recurring_invoice_schedules(id) ON DELETE CASCADE, period_date TEXT NOT NULL, invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL, status TEXT NOT NULL DEFAULT 'claimed' CHECK(status IN ('claimed','generated')), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(company_id,schedule_id,period_date))`,
+    `CREATE INDEX IF NOT EXISTS idx_recurring_runs_schedule ON recurring_invoice_runs(company_id,schedule_id,period_date DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_invoices_recurring ON invoices(company_id,recurring_schedule_id) WHERE recurring_schedule_id IS NOT NULL`,
+  ], 'write');
+
+  // Phase Q2: serial + batch/expiry tracking. products.tracking_mode is
+  // 'none' (default, unchanged behaviour) | 'serial' | 'batch'. Tracked
+  // units live in stock_serials / stock_batches under the movement ledger;
+  // stock_allocations records each consumption/restock against its invoice
+  // or source so returns restock the exact serial/batch. Serial numbers are
+  // unique per company (serial_key is the upper-cased lookup key). Expired
+  // batches are blocked from sale unless the company turns the setting off.
+  const phaseQ2Columns=[['products','tracking_mode',"TEXT NOT NULL DEFAULT 'none'"],
+    ['company_settings','expired_stock_blocked','INTEGER NOT NULL DEFAULT 1']];
+  for (const [table,name,type] of phaseQ2Columns){const info=new Set((await db.execute(`PRAGMA table_info(${table})`)).rows.map(r=>r.name));if(!info.has(name))await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);}
+  await db.batch([
+    `CREATE TABLE IF NOT EXISTS stock_batches (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, product_id TEXT NOT NULL REFERENCES products(id), warehouse_id TEXT NOT NULL REFERENCES warehouses(id), branch_id TEXT REFERENCES branches(id) ON DELETE SET NULL, batch_code TEXT NOT NULL, expiry_date TEXT NOT NULL, quantity_received REAL NOT NULL DEFAULT 0 CHECK(quantity_received>=0), quantity_remaining REAL NOT NULL DEFAULT 0 CHECK(quantity_remaining>=-0.000000001), created_by TEXT REFERENCES users(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(company_id,product_id,warehouse_id,batch_code,expiry_date))`,
+    `CREATE INDEX IF NOT EXISTS idx_stock_batches_fefo ON stock_batches(company_id,product_id,warehouse_id,expiry_date)`,
+    `CREATE INDEX IF NOT EXISTS idx_stock_batches_expiry ON stock_batches(company_id,expiry_date,quantity_remaining)`,
+    `CREATE TABLE IF NOT EXISTS stock_serials (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, product_id TEXT NOT NULL REFERENCES products(id), warehouse_id TEXT REFERENCES warehouses(id), branch_id TEXT REFERENCES branches(id) ON DELETE SET NULL, serial_number TEXT NOT NULL, serial_key TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'in_stock' CHECK(status IN ('in_stock','sold','removed')), invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL, contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL, sold_at TEXT, created_by TEXT REFERENCES users(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(company_id,serial_key))`,
+    `CREATE INDEX IF NOT EXISTS idx_stock_serials_product ON stock_serials(company_id,product_id,warehouse_id,status)`,
+    `CREATE TABLE IF NOT EXISTS stock_allocations (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, product_id TEXT NOT NULL REFERENCES products(id), warehouse_id TEXT REFERENCES warehouses(id), branch_id TEXT, batch_id TEXT REFERENCES stock_batches(id), serial_id TEXT REFERENCES stock_serials(id), quantity REAL NOT NULL CHECK(quantity>0), returned_quantity REAL NOT NULL DEFAULT 0 CHECK(returned_quantity>=0), kind TEXT NOT NULL, source_type TEXT, source_id TEXT, invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL, created_by TEXT REFERENCES users(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+    `CREATE INDEX IF NOT EXISTS idx_stock_allocations_invoice ON stock_allocations(company_id,invoice_id,product_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_stock_allocations_serial ON stock_allocations(company_id,serial_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_stock_allocations_batch ON stock_allocations(company_id,batch_id)`,
+  ], 'write');
+
+  // Phase Q3: installment plans (qiston) on an invoice. One ACTIVE plan per
+  // invoice (partial unique index); installments carry their own paid_amount
+  // + reminder claim so an overdue qist alerts exactly once. Payments made
+  // through a plan link back via payments.installment_plan_id and
+  // installment_allocations (which qist each payment filled, earliest first).
+  const phaseQ3Columns=[['payments','installment_plan_id','TEXT']];
+  for (const [table,name,type] of phaseQ3Columns){const info=new Set((await db.execute(`PRAGMA table_info(${table})`)).rows.map(r=>r.name));if(!info.has(name))await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);}
+  await db.batch([
+    `CREATE TABLE IF NOT EXISTS installment_plans (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, branch_id TEXT REFERENCES branches(id) ON DELETE SET NULL, invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE, contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL, number TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','completed','cancelled')), frequency TEXT NOT NULL DEFAULT 'monthly' CHECK(frequency IN ('weekly','monthly')), installment_count INTEGER NOT NULL CHECK(installment_count BETWEEN 1 AND 60), first_due_date TEXT NOT NULL, financed_amount INTEGER NOT NULL CHECK(financed_amount>0), down_payment INTEGER NOT NULL DEFAULT 0 CHECK(down_payment>=0), currency TEXT NOT NULL DEFAULT 'USD', note TEXT NOT NULL DEFAULT '', cancel_reason TEXT NOT NULL DEFAULT '', created_by TEXT REFERENCES users(id), completed_at TEXT, cancelled_at TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(company_id,number))`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_installment_plan_active_invoice ON installment_plans(company_id,invoice_id) WHERE status='active'`,
+    `CREATE INDEX IF NOT EXISTS idx_installment_plans_company ON installment_plans(company_id,status,created_at DESC)`,
+    `CREATE TABLE IF NOT EXISTS installments (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, plan_id TEXT NOT NULL REFERENCES installment_plans(id) ON DELETE CASCADE, invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE, seq INTEGER NOT NULL, due_date TEXT NOT NULL, amount INTEGER NOT NULL CHECK(amount>0), paid_amount INTEGER NOT NULL DEFAULT 0 CHECK(paid_amount>=0), status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','partial','paid','cancelled')), reminder_at TEXT, reminder_whatsapp_status TEXT NOT NULL DEFAULT '', inbox_thread_id TEXT, delivery_queue_id TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(plan_id,seq))`,
+    `CREATE INDEX IF NOT EXISTS idx_installments_due ON installments(company_id,status,due_date)`,
+    `CREATE INDEX IF NOT EXISTS idx_installments_plan ON installments(company_id,plan_id,seq)`,
+    `CREATE TABLE IF NOT EXISTS installment_allocations (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, plan_id TEXT NOT NULL REFERENCES installment_plans(id) ON DELETE CASCADE, installment_id TEXT REFERENCES installments(id) ON DELETE SET NULL, payment_id TEXT REFERENCES payments(id) ON DELETE SET NULL, amount INTEGER NOT NULL CHECK(amount>0), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+    `CREATE INDEX IF NOT EXISTS idx_installment_allocations_plan ON installment_allocations(company_id,plan_id,created_at)`,
+  ], 'write');
+
+  // Phase Q4: salesperson commissions + monthly sales targets.
+  // invoices/quotes.salesperson_id = attribution (default creator,
+  // backfilled below); commission_events mirrors payments (+), POS
+  // refunds (-) and applied credit notes (-) per salesperson/month;
+  // commission_rules are flat or marginal-tiered with active dates;
+  // commission_payouts flow pending -> approved -> in_payroll -> paid
+  // (or straight to paid); payslips.commission is the payroll earning
+  // line. Idempotent CREATE/ADD COLUMN, safe on production.
+  const phaseQ4Columns=[['invoices','salesperson_id','TEXT'],['quotes','salesperson_id','TEXT'],
+    ['payslips','commission','INTEGER NOT NULL DEFAULT 0']];
+  for (const [table,name,type] of phaseQ4Columns){const info=new Set((await db.execute(`PRAGMA table_info(${table})`)).rows.map(r=>r.name));if(!info.has(name))await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);}
+  await db.batch([
+    `UPDATE invoices SET salesperson_id=created_by WHERE salesperson_id IS NULL AND created_by IS NOT NULL`,
+    `UPDATE quotes SET salesperson_id=created_by WHERE salesperson_id IS NULL AND created_by IS NOT NULL`,
+    `CREATE INDEX IF NOT EXISTS idx_invoices_salesperson ON invoices(company_id,salesperson_id,created_at DESC)`,
+    `CREATE TABLE IF NOT EXISTS commission_rules (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, kind TEXT NOT NULL DEFAULT 'flat' CHECK(kind IN ('flat','tiered')), flat_rate_bps INTEGER NOT NULL DEFAULT 0 CHECK(flat_rate_bps BETWEEN 0 AND 10000), tiers_json TEXT NOT NULL DEFAULT '[]', active_from TEXT NOT NULL, active_to TEXT, created_by TEXT REFERENCES users(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+    `CREATE INDEX IF NOT EXISTS idx_commission_rules_user ON commission_rules(company_id,user_id,active_from DESC)`,
+    `CREATE TABLE IF NOT EXISTS commission_events (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, salesperson_id TEXT NOT NULL REFERENCES users(id), invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE, kind TEXT NOT NULL CHECK(kind IN ('payment','refund','credit')), source_id TEXT NOT NULL, collected_delta INTEGER NOT NULL DEFAULT 0, event_date TEXT NOT NULL, month TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(company_id,kind,source_id))`,
+    `CREATE INDEX IF NOT EXISTS idx_commission_events_month ON commission_events(company_id,month,salesperson_id)`,
+    `CREATE TABLE IF NOT EXISTS sales_targets (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, month TEXT NOT NULL, target_cents INTEGER NOT NULL DEFAULT 0 CHECK(target_cents>=0), created_by TEXT REFERENCES users(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(company_id,user_id,month))`,
+    `CREATE TABLE IF NOT EXISTS commission_payouts (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, month TEXT NOT NULL, amount INTEGER NOT NULL CHECK(amount>0), status TEXT NOT NULL DEFAULT 'approved' CHECK(status IN ('approved','in_payroll','paid')), method TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', payroll_run_id TEXT REFERENCES payroll_runs(id) ON DELETE SET NULL, approved_by TEXT REFERENCES users(id), paid_at TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+    `CREATE INDEX IF NOT EXISTS idx_commission_payouts_month ON commission_payouts(company_id,month,user_id,status)`,
+  ], 'write');
+
+  // Phase Q5: Saudi HR. Employee identity/contract fields (Iqama, passport,
+  // contract dates, nationality type, employee code, housing allowance),
+  // per-company GOSI/overtime settings (configurable defaults, not legal
+  // advice), biometric API keys (SHA-256 hashed, shown once) and an
+  // attendance punch ledger whose unique dedupe key makes device retries
+  // and CSV re-imports no-ops. Payslip/run columns carry the full
+  // breakdown (basic/housing/allowances/overtime/GOSI employee+employer).
+  // Idempotent CREATE/ADD COLUMN, safe on production.
+  const phaseQ5Columns=[['employees','employee_code','TEXT'],['employees','iqama_number',"TEXT NOT NULL DEFAULT ''"],
+    ['employees','iqama_expiry','TEXT'],['employees','passport_number',"TEXT NOT NULL DEFAULT ''"],
+    ['employees','passport_expiry','TEXT'],['employees','contract_start','TEXT'],['employees','contract_end','TEXT'],
+    ['employees','nationality_type',"TEXT NOT NULL DEFAULT 'non_saudi'"],['employees','nationality',"TEXT NOT NULL DEFAULT ''"],
+    ['employees','housing_allowance','INTEGER NOT NULL DEFAULT 0'],
+    ['payslips','basic','INTEGER NOT NULL DEFAULT 0'],['payslips','housing','INTEGER NOT NULL DEFAULT 0'],
+    ['payslips','allowances','INTEGER NOT NULL DEFAULT 0'],['payslips','overtime','INTEGER NOT NULL DEFAULT 0'],
+    ['payslips','overtime_hours','REAL NOT NULL DEFAULT 0'],['payslips','gosi_employee','INTEGER NOT NULL DEFAULT 0'],
+    ['payslips','gosi_employer','INTEGER NOT NULL DEFAULT 0'],['payslips','other_deductions','INTEGER NOT NULL DEFAULT 0'],
+    ['payroll_runs','total_gosi_employee','INTEGER NOT NULL DEFAULT 0'],
+    ['payroll_runs','total_gosi_employer','INTEGER NOT NULL DEFAULT 0'],
+    ['payroll_runs','total_allowances','INTEGER NOT NULL DEFAULT 0'],
+    ['payroll_runs','total_overtime','INTEGER NOT NULL DEFAULT 0']];
+  for (const [table,name,type] of phaseQ5Columns){const info=new Set((await db.execute(`PRAGMA table_info(${table})`)).rows.map(r=>r.name));if(!info.has(name))await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);}
+  await db.batch([
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_employees_code ON employees(company_id,employee_code COLLATE NOCASE) WHERE employee_code IS NOT NULL AND employee_code!=''`,
+    `CREATE TABLE IF NOT EXISTS hr_payroll_settings (company_id TEXT PRIMARY KEY REFERENCES companies(id) ON DELETE CASCADE, gosi_saudi_employee_bps INTEGER NOT NULL DEFAULT 975, gosi_saudi_employer_bps INTEGER NOT NULL DEFAULT 1175, gosi_non_saudi_employee_bps INTEGER NOT NULL DEFAULT 0, gosi_non_saudi_employer_bps INTEGER NOT NULL DEFAULT 200, gosi_cap_cents INTEGER NOT NULL DEFAULT 4500000, overtime_multiplier_x100 INTEGER NOT NULL DEFAULT 150, standard_monthly_hours REAL NOT NULL DEFAULT 240, updated_by TEXT REFERENCES users(id), updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+    `CREATE TABLE IF NOT EXISTS biometric_api_keys (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, name TEXT NOT NULL DEFAULT 'Biometric device', key_hash TEXT NOT NULL UNIQUE, key_hint TEXT NOT NULL DEFAULT '', created_by TEXT REFERENCES users(id), last_used_at TEXT, revoked_at TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+    `CREATE INDEX IF NOT EXISTS idx_biometric_keys_company ON biometric_api_keys(company_id,revoked_at)`,
+    `CREATE TABLE IF NOT EXISTS attendance_punches (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, branch_id TEXT, employee_id TEXT NOT NULL REFERENCES employees(id) ON DELETE CASCADE, employee_code TEXT NOT NULL DEFAULT '', punched_at TEXT NOT NULL, direction TEXT NOT NULL CHECK(direction IN ('in','out')), source TEXT NOT NULL DEFAULT 'api' CHECK(source IN ('api','csv')), dedupe_key TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(company_id,dedupe_key))`,
+    `CREATE INDEX IF NOT EXISTS idx_punches_employee ON attendance_punches(company_id,employee_id,punched_at)`,
+  ], 'write');
+
+  // Phase Q6: online payments (Moyasar + Stripe Checkout), per company.
+  // Gateway keys live in payment_gateway_settings, AES-256-GCM encrypted
+  // like Phase D integration secrets (publishable keys too — masked in the
+  // API, never returned). invoice_payment_links are shareable token links
+  // (SHA-256 hashed, expiring, revocable) for one invoice.
+  // payment_attempts is the checkout-session log: one row per session,
+  // claimed exactly once by webhook/return verification, and the recorded
+  // payment carries idempotency_key 'online:<attemptId>' so a duplicate
+  // webhook can never record the money twice. Storefront orders link to
+  // the invoice + attempt they created for pay-online checkout.
+  // Idempotent CREATE/ADD COLUMN, safe on production.
+  const phaseQ6Columns=[['storefront_orders','invoice_id','TEXT'],
+    ['storefront_orders','payment_status',"TEXT NOT NULL DEFAULT ''"],
+    ['storefront_orders','payment_attempt_id','TEXT']];
+  for (const [table,name,type] of phaseQ6Columns){const info=new Set((await db.execute(`PRAGMA table_info(${table})`)).rows.map(r=>r.name));if(!info.has(name))await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);}
+  await db.batch([
+    `CREATE TABLE IF NOT EXISTS payment_gateway_settings (company_id TEXT PRIMARY KEY REFERENCES companies(id) ON DELETE CASCADE,
+      moyasar_enabled INTEGER NOT NULL DEFAULT 0, moyasar_publishable_key_enc TEXT NOT NULL DEFAULT '', moyasar_publishable_key_hint TEXT NOT NULL DEFAULT '',
+      moyasar_secret_key_enc TEXT NOT NULL DEFAULT '', moyasar_secret_key_hint TEXT NOT NULL DEFAULT '',
+      moyasar_webhook_secret_enc TEXT NOT NULL DEFAULT '', moyasar_webhook_secret_hint TEXT NOT NULL DEFAULT '',
+      stripe_enabled INTEGER NOT NULL DEFAULT 0, stripe_publishable_key_enc TEXT NOT NULL DEFAULT '', stripe_publishable_key_hint TEXT NOT NULL DEFAULT '',
+      stripe_secret_key_enc TEXT NOT NULL DEFAULT '', stripe_secret_key_hint TEXT NOT NULL DEFAULT '',
+      stripe_webhook_secret_enc TEXT NOT NULL DEFAULT '', stripe_webhook_secret_hint TEXT NOT NULL DEFAULT '',
+      credentials_updated_at TEXT, updated_by TEXT REFERENCES users(id), updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+    `CREATE TABLE IF NOT EXISTS invoice_payment_links (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      branch_id TEXT, invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE, contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL,
+      token_hash TEXT NOT NULL UNIQUE, amount INTEGER CHECK(amount IS NULL OR amount>0), expires_at TEXT NOT NULL, revoked_at TEXT,
+      last_used_at TEXT, created_by TEXT REFERENCES users(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+    `CREATE INDEX IF NOT EXISTS idx_payment_links_invoice ON invoice_payment_links(company_id,invoice_id,created_at DESC)`,
+    `CREATE TABLE IF NOT EXISTS payment_attempts (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      branch_id TEXT, invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE, contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL,
+      storefront_order_id TEXT, gateway TEXT NOT NULL CHECK(gateway IN ('moyasar','stripe')), mode TEXT NOT NULL DEFAULT 'unknown',
+      source TEXT NOT NULL DEFAULT 'payment_link' CHECK(source IN ('portal','payment_link','storefront')),
+      amount INTEGER NOT NULL CHECK(amount>0), currency TEXT NOT NULL DEFAULT 'USD',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','redirected','paid','failed','cancelled','expired')),
+      provider_session_id TEXT NOT NULL DEFAULT '', provider_payment_id TEXT NOT NULL DEFAULT '', checkout_url TEXT NOT NULL DEFAULT '',
+      payment_id TEXT, error TEXT NOT NULL DEFAULT '', paid_at TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+    `CREATE INDEX IF NOT EXISTS idx_payment_attempts_company ON payment_attempts(company_id,created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_payment_attempts_session ON payment_attempts(company_id,gateway,provider_session_id) WHERE provider_session_id!=''`,
+    `CREATE INDEX IF NOT EXISTS idx_payment_attempts_invoice ON payment_attempts(company_id,invoice_id,created_at DESC)`,
+  ], 'write');
+
+  // Phase Q7: POS offline PWA sync. Offline sales sync into normal POS
+  // invoices (idempotency_key already unique per company); the invoice
+  // keeps its provisional offline number + device sale time for audit.
+  // A paid offline sale is never lost at sync: when stock/tracking no
+  // longer matches (sold elsewhere meanwhile, serial already sold...),
+  // the invoice is still recorded, stock deducts only what is on hand
+  // (never negative), and a pos_stock_exceptions row flags the gap for
+  // a manager to resolve. Idempotent CREATE/ADD COLUMN, safe on prod.
+  const phaseQ7Columns=[['invoices','offline_provisional_number',"TEXT NOT NULL DEFAULT ''"],
+    ['invoices','offline_sold_at','TEXT'],
+    ['invoices','offline_device_id',"TEXT NOT NULL DEFAULT ''"]];
+  for (const [table,name,type] of phaseQ7Columns){const info=new Set((await db.execute(`PRAGMA table_info(${table})`)).rows.map(r=>r.name));if(!info.has(name))await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);}
+  await db.batch([
+    `CREATE TABLE IF NOT EXISTS pos_stock_exceptions (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      branch_id TEXT, invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+      product_id TEXT REFERENCES products(id) ON DELETE SET NULL, product_name TEXT NOT NULL DEFAULT '',
+      kind TEXT NOT NULL CHECK(kind IN ('insufficient_stock','tracking_validation','product_missing','contact_missing','price_changed','total_changed','overpayment')),
+      requested_quantity REAL NOT NULL DEFAULT 0, available_quantity REAL NOT NULL DEFAULT 0,
+      deducted_quantity REAL NOT NULL DEFAULT 0, shortfall_quantity REAL NOT NULL DEFAULT 0,
+      detail TEXT NOT NULL DEFAULT '', provisional_number TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','resolved')),
+      created_by TEXT REFERENCES users(id), resolved_by TEXT REFERENCES users(id), resolved_at TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+    `CREATE INDEX IF NOT EXISTS idx_pos_exceptions_company ON pos_stock_exceptions(company_id,status,created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_pos_exceptions_invoice ON pos_stock_exceptions(company_id,invoice_id)`,
+  ], 'write');
+
+  // Phase Q8: ZATCA Phase 2 (Fatoora). One EGS unit per company:
+  // zatca_phase2_settings holds the environment, CSR profile, the stamp
+  // private key + compliance/production CSID tokens and secrets (all
+  // AES-256-GCM encrypted via integration-crypto, masked in the API) and
+  // the ICV/PIH chain head. zatca_documents is the per-document submission
+  // record + retry queue: signed UBL XML, hash chain values, status
+  // (not_submitted/pending/cleared/reported/rejected), ZATCA errors and
+  // warnings, attempts. Idempotent CREATE, safe on production.
+  await db.batch([
+    `CREATE TABLE IF NOT EXISTS zatca_phase2_settings (company_id TEXT PRIMARY KEY REFERENCES companies(id) ON DELETE CASCADE,
+      environment TEXT NOT NULL DEFAULT 'sandbox' CHECK(environment IN ('sandbox','production')),
+      enabled INTEGER NOT NULL DEFAULT 0, auto_submit INTEGER NOT NULL DEFAULT 0,
+      invoice_types TEXT NOT NULL DEFAULT '1100' CHECK(invoice_types IN ('1000','0100','1100')),
+      organization_unit TEXT NOT NULL DEFAULT '', common_name TEXT NOT NULL DEFAULT '',
+      street TEXT NOT NULL DEFAULT '', building_number TEXT NOT NULL DEFAULT '',
+      district TEXT NOT NULL DEFAULT '', city TEXT NOT NULL DEFAULT '',
+      postal_code TEXT NOT NULL DEFAULT '', country_subentity TEXT NOT NULL DEFAULT '',
+      industry TEXT NOT NULL DEFAULT '',
+      serial_number TEXT NOT NULL DEFAULT '', csr_pem TEXT NOT NULL DEFAULT '',
+      private_key_enc TEXT NOT NULL DEFAULT '', public_key_pem TEXT NOT NULL DEFAULT '',
+      compliance_csid_enc TEXT NOT NULL DEFAULT '', compliance_csid_hint TEXT NOT NULL DEFAULT '',
+      compliance_secret_enc TEXT NOT NULL DEFAULT '', compliance_request_id TEXT NOT NULL DEFAULT '',
+      production_csid_enc TEXT NOT NULL DEFAULT '', production_csid_hint TEXT NOT NULL DEFAULT '',
+      production_secret_enc TEXT NOT NULL DEFAULT '', production_request_id TEXT NOT NULL DEFAULT '',
+      csid_status TEXT NOT NULL DEFAULT 'not_started'
+        CHECK(csid_status IN ('not_started','csr_generated','compliance','compliance_passed','active','rejected')),
+      compliance_results_json TEXT NOT NULL DEFAULT '[]',
+      last_icv INTEGER NOT NULL DEFAULT 0, last_hash TEXT NOT NULL DEFAULT '',
+      updated_by TEXT REFERENCES users(id), updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+    `CREATE TABLE IF NOT EXISTS zatca_documents (id TEXT PRIMARY KEY,
+      company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      branch_id TEXT, invoice_id TEXT REFERENCES invoices(id) ON DELETE CASCADE,
+      credit_note_id TEXT REFERENCES credit_notes(id) ON DELETE CASCADE,
+      document_type TEXT NOT NULL CHECK(document_type IN ('invoice','credit_note','debit_note')),
+      subtype TEXT NOT NULL CHECK(subtype IN ('standard','simplified')),
+      number TEXT NOT NULL DEFAULT '', uuid TEXT NOT NULL, icv INTEGER NOT NULL,
+      pih TEXT NOT NULL DEFAULT '', invoice_hash TEXT NOT NULL DEFAULT '',
+      signed_xml TEXT NOT NULL DEFAULT '', cleared_xml TEXT NOT NULL DEFAULT '',
+      qr_payload TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'not_submitted'
+        CHECK(status IN ('not_submitted','pending','cleared','reported','rejected')),
+      environment TEXT NOT NULL DEFAULT 'sandbox',
+      errors_json TEXT NOT NULL DEFAULT '[]', warnings_json TEXT NOT NULL DEFAULT '[]',
+      attempts INTEGER NOT NULL DEFAULT 0, next_retry_at TEXT, last_attempt_at TEXT,
+      submitted_at TEXT, input_json TEXT NOT NULL DEFAULT '{}',
+      created_by TEXT REFERENCES users(id),
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(company_id, uuid), UNIQUE(company_id, icv))`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_zatca_doc_invoice ON zatca_documents(company_id,invoice_id,document_type) WHERE invoice_id IS NOT NULL AND document_type='invoice'`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_zatca_doc_credit ON zatca_documents(company_id,credit_note_id) WHERE credit_note_id IS NOT NULL`,
+    `CREATE INDEX IF NOT EXISTS idx_zatca_doc_company ON zatca_documents(company_id,status,created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_zatca_doc_queue ON zatca_documents(company_id,status,next_retry_at)`,
+  ], 'write');
 }

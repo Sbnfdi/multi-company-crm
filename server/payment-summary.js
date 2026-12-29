@@ -16,16 +16,21 @@ export const pendingDerivedSql = (alias = 'i') =>
 
 // Row must carry total + paid + credited (derived via the SQL above).
 export function paymentSummaryFrom(row) {
-  const total = Number(row?.total || 0);
-  const paidSoFar = Number(row?.paid_derived ?? row?.paid ?? 0);
-  const credited = Number(row?.credited_derived ?? row?.credited ?? 0);
+  // Money is integer cents; round every input to whole cents so a legacy
+  // float amount (e.g. 6498.00033) can never surface as 64.9800033 or
+  // leave a phantom fraction-of-a-cent pending balance.
+  const total = Math.round(Number(row?.total || 0));
+  const paidSoFar = Math.round(Number(row?.paid_derived ?? row?.paid ?? 0));
+  const credited = Math.round(Number(row?.credited_derived ?? row?.credited ?? 0));
   const pending = Math.max(0, total - paidSoFar - credited);
   const status = row?.status === 'void' ? 'void'
     : pending <= 0 ? 'paid' : paidSoFar > 0 ? 'partial' : 'unpaid';
   return {
     total, paidSoFar, credited, pending, balance: pending,
-    percentPaid: total > 0 ? Math.min(100, Math.max(0, Math.round(paidSoFar / total * 100))) : 100,
-    percentSettled: total > 0 ? Math.min(100, Math.max(0, Math.round((paidSoFar + credited) / total * 100))) : 100,
+    // Never show 100% while money is still pending (0.02 pending read as
+    // "100% settled" in the 2026-12-29 live test).
+    percentPaid: total > 0 ? Math.min(pending > 0 ? 99 : 100, Math.max(0, Math.round(paidSoFar / total * 100))) : 100,
+    percentSettled: total > 0 ? Math.min(pending > 0 ? 99 : 100, Math.max(0, Math.round((paidSoFar + credited) / total * 100))) : 100,
     status,
     statusLabel: status === 'paid' ? 'Paid in full' : status === 'partial' ? 'Partially paid' : status === 'void' ? 'Void' : 'Unpaid',
   };

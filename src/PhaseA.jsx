@@ -108,7 +108,8 @@ export function Operations({ req, data, money, token, user, refresh }) {
           {invoices.map(i => <option key={i.id} value={i.id}>{i.number} · {money(i.total)}</option>)}</select>
         <input type="number" min="0" step="0.01" placeholder="Credit amount" value={form.cnAmount || ''} onChange={e => set('cnAmount', e.target.value)} />
         <input placeholder="Reason" value={form.cnReason || ''} onChange={e => set('cnReason', e.target.value)} />
-        <button className="primary-action" onClick={() => act('Credit note', () => post(`/api/invoices/${form.cnInvoice}/credit-notes`, { amount: Number(form.cnAmount), reason: form.cnReason, apply: true, restock: true }))}>Issue & apply</button>
+        <input placeholder="Returned serials (serial products, optional)" value={form.cnSerials || ''} onChange={e => set('cnSerials', e.target.value)} />
+        <button className="primary-action" onClick={() => act('Credit note', () => post(`/api/invoices/${form.cnInvoice}/credit-notes`, { amount: Number(form.cnAmount), reason: form.cnReason, apply: true, restock: true, ...(form.cnSerials?.trim() ? { serialNumbers: form.cnSerials } : {}) }))}>Issue & apply (restock)</button>
       </div>
       {(state.creditNotes?.creditNotes || []).slice(0, 5).map(c => <Row key={c.id} main={`${c.number} · ${c.invoice_number}`} sub={`${c.status} · ${c.reason || ''}`} value={money(c.amount)} />)}
       {(state.reminders?.reminders || []).map(i => <Row key={i.id} main={`${i.number} · ${i.contact_name || 'Customer'}`}
@@ -126,7 +127,8 @@ export function Operations({ req, data, money, token, user, refresh }) {
         <select value={form.refundInvoice || ''} onChange={e => set('refundInvoice', e.target.value)}><option value="">Choose sale…</option>
           {invoices.map(i => <option key={i.id} value={i.id}>{i.number} · paid {money(i.paid)}</option>)}</select>
         <input type="number" min="0" step="0.01" placeholder="Refund amount" value={form.refundAmount || ''} onChange={e => set('refundAmount', e.target.value)} />
-        <button className="primary-action" onClick={() => act('Refund', () => post('/api/pos/refunds', { invoiceId: form.refundInvoice, amount: Number(form.refundAmount), method: 'cash', restock: true }))}>Refund cash</button>
+        <input placeholder="Returned serials (optional)" value={form.refundSerials || ''} onChange={e => set('refundSerials', e.target.value)} />
+        <button className="primary-action" onClick={() => act('Refund', () => post('/api/pos/refunds', { invoiceId: form.refundInvoice, amount: Number(form.refundAmount), method: 'cash', restock: true, ...(form.refundSerials?.trim() ? { serialNumbers: form.refundSerials } : {}) }))}>Refund cash (restock)</button>
         <button className="row-action" onClick={() => act('Receipt', async () => { const r = await req(`/api/pos/sales/${form.refundInvoice}/receipt`); setReceipt(r.receipt); setMsg(`Receipt ${r.receipt.invoice.number}: total ${money(r.receipt.invoice.total)} incl. VAT ${money(r.receipt.invoice.tax)}`); })}><Printer size={13} /> Receipt</button>
       </div>
       {receipt && <div className="print-area" style={{ marginTop: 12 }}>
@@ -135,6 +137,9 @@ export function Operations({ req, data, money, token, user, refresh }) {
         <div><small>{receipt.invoice.number} · {String(receipt.invoice.created_at || '').replace('T', ' ').slice(0, 19)}</small></div>
         {receipt.lines.map((l, i) => <Row key={i} main={`${l.description} × ${Number(l.quantity)}`}
           sub={`net ${money(l.line_total)} · VAT ${money(l.tax_amount || 0)}`} value={money(Number(l.line_total) + Number(l.tax_amount || 0))} />)}
+        {(receipt.tracking || []).filter(t => t.kind === 'sale').map((t, i) => <Row key={`trk-${i}`}
+          main={t.serial_number ? `Serial ${t.serial_number}` : `Batch ${t.batch_code} · expires ${t.expiry_date}`}
+          sub={t.product_name} value={t.serial_number ? undefined : `× ${Number(t.quantity)}`} />)}
         <Row main="Subtotal (net)" value={money(receipt.invoice.subtotal)} />
         <Row main={`VAT (${(Number(receipt.invoice.tax_rate_bps || 0) / 100).toFixed(2).replace(/\.00$/, '')}%) / ضريبة القيمة المضافة`} value={money(receipt.invoice.tax)} />
         <Row main="Total" value={money(receipt.invoice.total)} />
@@ -163,10 +168,15 @@ export function Operations({ req, data, money, token, user, refresh }) {
     <Section title="Stock reservations, returns & low stock" sub="Reserve stock for a quote/order, restock customer returns, watch reorder points.">
       <div className="ops-form">
         <select value={form.resProduct || ''} onChange={e => set('resProduct', e.target.value)}><option value="">Choose product…</option>
-          {products.map(p => <option key={p.id} value={p.id}>{p.name} · on hand {p.on_hand ?? ''}</option>)}</select>
+          {products.map(p => <option key={p.id} value={p.id}>{p.name} · on hand {p.on_hand ?? ''}{p.tracking_mode && p.tracking_mode !== 'none' ? ` · ${p.tracking_mode}` : ''}</option>)}</select>
         <input type="number" min="0" step="1" placeholder="Quantity" value={form.resQty || ''} onChange={e => set('resQty', e.target.value)} />
+        <input placeholder="Returned serials (serial products)" value={form.returnSerials || ''} onChange={e => set('returnSerials', e.target.value)} />
+        <input placeholder="Batch code (batch products)" value={form.returnBatch || ''} onChange={e => set('returnBatch', e.target.value)} />
+        <input type="date" aria-label="Batch expiry date" value={form.returnExpiry || ''} onChange={e => set('returnExpiry', e.target.value)} />
         <button className="primary-action" onClick={() => act('Reservation', () => post('/api/inventory/reservations', { productId: form.resProduct, quantity: Number(form.resQty), referenceType: 'manual' }))}>Reserve</button>
-        <button className="row-action" onClick={() => act('Customer return', () => post('/api/inventory/returns', { productId: form.resProduct, quantity: Number(form.resQty) }))}>Return / restock</button>
+        <button className="row-action" onClick={() => act('Customer return', () => post('/api/inventory/returns', { productId: form.resProduct, quantity: Number(form.resQty),
+          ...(form.returnSerials?.trim() ? { serialNumbers: form.returnSerials } : {}),
+          ...(form.returnBatch?.trim() ? { batchCode: form.returnBatch.trim(), expiryDate: form.returnExpiry || undefined } : {}) }))}>Return / restock</button>
       </div>
       {(state.reservations?.reservations || []).filter(r => r.status === 'active').slice(0, 6).map(r => <Row key={r.id}
         main={`${r.product_name} · ${r.quantity}`} sub={`${r.warehouse_name} · ${r.reference_type}`}

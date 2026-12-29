@@ -4,6 +4,11 @@ import { downloadAuthed } from './PhaseA.jsx';
 import { LANGUAGES } from './i18n.js';
 import { PermissionsMatrix } from './PhaseC.jsx';
 import TeamManagement from './StaffAccounts.jsx';
+import { InstallmentPlanPanel } from './Installments.jsx';
+import { CommissionSettings } from './Commissions.jsx';
+import { HrSaudiSettings } from './HrSaudi.jsx';
+import { PaymentGatewaySettings, InvoicePaymentLinkPanel } from './OnlinePayments.jsx';
+import { ZatcaPhase2Settings, ZatcaInvoicePanel } from './ZatcaPhase2.jsx';
 
 const LOGO_MAX_BYTES = 512 * 1024;
 const CURRENCIES = [
@@ -241,8 +246,15 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
                 <span>Prices already include VAT (extract VAT from totals)</span>
               </label>
             </div>
-            <p className="ops-msg">Every new invoice (manual, POS, contract, rental, quote conversion) automatically adds VAT and prints the ZATCA QR code. VAT collected is tracked as payable in the ledger (account 2100) and in the VAT summary — it is not sent to ZATCA automatically; your company files and pays it through the ZATCA portal. This is ZATCA Phase 1 (QR generation); Phase 2 Fatoora clearance/reporting is not included. Turn this off only if the company is not Saudi VAT-registered.</p>
+            <p className="ops-msg">Every new invoice (manual, POS, contract, rental, quote conversion) automatically adds VAT and prints the ZATCA QR code. VAT collected is tracked as payable in the ledger (account 2100) and in the VAT summary — it is not sent to ZATCA automatically; your company files and pays it through the ZATCA portal. Until Phase 2 onboarding below is complete this is ZATCA Phase 1 (QR generation) and invoices are not sent to ZATCA; after the production CSID is active, Phase 2 Fatoora clearance (B2B) / reporting (B2C) applies. Turn this off only if the company is not Saudi VAT-registered.</p>
           </>}
+          <div className="settings-subhead">Inventory / Serial &amp; batch tracking</div>
+          <label className="work-field" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <input type="checkbox" checked={form.expiredStockBlocked !== false}
+              onChange={e => set('expiredStockBlocked', e.target.checked)} />
+            <span>Block expired batch stock from sale (recommended)</span>
+          </label>
+          <p className="ops-msg">Products can be tracked by serial number (one unique serial per unit, chosen at sale) or by batch/lot with an expiry date (sold FEFO — earliest expiry first). Expiry alerts appear on the dashboard and in Inventory at 30 days, 7 days and when expired. With blocking on, expired batches cannot be sold on invoices or POS; turn it off only if you deliberately sell short-dated/expired goods. Expired stock can still be adjusted out (write-off) either way.</p>
           <div className="settings-subhead">Payments / Invoice countdown</div>
           <label className="work-field" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             <input type="checkbox" checked={form.paymentCountdownEnabled !== false}
@@ -310,6 +322,10 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
       </form>
 
       <TeamManagement req={req} user={user} t={t} />
+      <CommissionSettings req={req} money={money} user={user} />
+      <HrSaudiSettings req={req} user={user} />
+      <PaymentGatewaySettings req={req} user={user} />
+      <ZatcaPhase2Settings req={req} user={user} />
       <ModuleToggles req={req} canEdit={canEdit} onModules={onModules} />
       <PermissionsMatrix req={req} canEdit={canEdit} t={t} />
       <aside className="settings-preview">
@@ -348,7 +364,9 @@ export function DocumentSheet({ kind, doc, settings, t, money, date }) {
         <span><small>{kind === 'quote' ? t('Prepared for') : t('Billed to')}</small><b>{contact}</b>
           {doc.contact_organization && <small>{doc.contact_organization}</small>}
           {(doc.buyer_vat_number || doc.contact_vat_number) &&
-            <small>Buyer VAT No. / الرقم الضريبي للمشتري: {doc.buyer_vat_number || doc.contact_vat_number}</small>}</span>
+            <small>Buyer VAT No. / الرقم الضريبي للمشتري: {doc.buyer_vat_number || doc.contact_vat_number}</small>}
+          {(doc.customer_phone || doc.contact_phone) &&
+            <small>WhatsApp +{String(doc.customer_phone || doc.contact_phone).replace(/[^0-9]/g, '')}</small>}</span>
         <span><small>{t('Date')}</small><b>{fmtDate(doc.created_at?.slice(0, 10))}</b>
           {doc.created_at && <small>{String(doc.created_at).replace('T', ' ').slice(11, 19)}</small>}</span>
         {kind === 'quote'
@@ -394,7 +412,7 @@ export function DocumentSheet({ kind, doc, settings, t, money, date }) {
         <p className="ops-msg">{new Date(doc.payment_deadline) < new Date()
           ? `⚠ Payment overdue since ${String(doc.payment_deadline).slice(0, 10)}`
           : `⏳ Payment countdown ends ${String(doc.payment_deadline).slice(0, 10)}`}
-          {doc.customer_phone ? ` · Customer WhatsApp +${doc.customer_phone}` : ' · No WhatsApp number on this invoice'}</p>
+          {(doc.customer_phone || doc.contact_phone) ? ` · Customer WhatsApp +${String(doc.customer_phone || doc.contact_phone).replace(/[^0-9]/g, '')}` : ' · No WhatsApp number on this invoice'}</p>
       )}
       {kind === 'invoice' && settings.zatcaEnabled !== false && (
         <div className="doc-zatca" style={{ display: 'flex', gap: 14, alignItems: 'center', marginTop: 14 }}>
@@ -418,7 +436,10 @@ export function DocumentSheet({ kind, doc, settings, t, money, date }) {
   );
 }
 
-export function PaymentSummarySection({ doc, money, req, canPay, onChanged }) {
+const sanitizeMoneyInput = v => { let x = String(v ?? '').replace(/[^0-9.]/g, ''); const i = x.indexOf('.'); if (i >= 0) x = x.slice(0, i + 1) + x.slice(i + 1).replaceAll('.', '').slice(0, 2); return x; };
+const round2 = v => Math.round(Number(v || 0) * 100) / 100;
+
+export function PaymentSummarySection({ doc, money, req, canPay, onChanged, userRole }) {
   const [current, setCurrent] = useState(doc);
   const [form, setForm] = useState({ amount: '', method: 'cash', paymentDate: new Date().toISOString().slice(0, 10), reference: '', note: '' });
   const [busy, setBusy] = useState(false);
@@ -439,7 +460,7 @@ export function PaymentSummarySection({ doc, money, req, canPay, onChanged }) {
       await req(`/api/invoices/${current.id}/payments`, {
         method: 'POST',
         body: JSON.stringify({
-          amount: Number(form.amount), method: form.method,
+          amount: round2(form.amount), method: form.method,
           paymentDate: form.paymentDate || undefined,
           reference: form.reference || undefined, note: form.note || undefined,
           idempotencyKey: 'detail-' + (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2)),
@@ -500,7 +521,8 @@ export function PaymentSummarySection({ doc, money, req, canPay, onChanged }) {
           <div className="payment-record-grid">
             <label>Amount received
               <input required type="number" min="0.01" step="0.01" max={(sum.pending / 100).toFixed(2)}
-                value={form.amount} onChange={e => setForm({ ...form, amount: e.target.value })}
+                value={form.amount} onChange={e => setForm({ ...form, amount: sanitizeMoneyInput(e.target.value) })}
+                onBlur={e => setForm(f => ({ ...f, amount: e.target.value === '' ? '' : round2(e.target.value).toFixed(2) }))}
                 placeholder={(sum.pending / 100).toFixed(2)} />
             </label>
             <label>Method
@@ -523,12 +545,73 @@ export function PaymentSummarySection({ doc, money, req, canPay, onChanged }) {
           <button className="primary-action" disabled={busy}>{busy ? 'Recording…' : 'Record payment'}</button>
         </form>
       )}
-      {(!canPay || !req) && msg && <p className="ops-msg">{msg}</p>}
+      {req && current.status !== 'void' && canPay && (
+        <div className="modal-actions invoice-danger-actions">
+          <button type="button" className="quiet-action danger" disabled={busy} onClick={async () => {
+            const hasMoney = sum.paidSoFar > 0 || sum.credited > 0;
+            if (hasMoney && !['owner', 'admin', 'manager'].includes(userRole)) { setMsg('This invoice already has payments or credits, so only a manager, admin or owner can void it.'); return; }
+            const reason = window.prompt(`Void ${current.number}? Stock returns to inventory and the sale journal is reversed.${hasMoney ? ' Collected money becomes a refund payable.' : ''} Reason (optional):`, '');
+            if (reason === null) return;
+            setBusy(true);
+            try {
+              const d = await req(`/api/invoices/${current.id}/void`, { method: 'POST', body: JSON.stringify({ reason: reason.trim() }) });
+              const fresh = await req(`/api/invoices/${current.id}`, { fresh: true });
+              setCurrent(fresh.invoice);
+              setMsg(`${d.invoice.number} voided.${d.refundPayable ? ` Refund payable: ${money(d.refundPayable, current.currency)}.` : ''}`);
+              onChanged?.();
+            } catch (err) { setMsg(err.message || 'Could not void this invoice.'); }
+            finally { setBusy(false); }
+          }}>Void invoice</button>
+          {['owner', 'admin', 'manager'].includes(userRole) && sum.paidSoFar === 0 && sum.credited === 0 && current.status === 'unpaid' && (
+            <button type="button" className="quiet-action danger" disabled={busy} onClick={async () => {
+              if (!window.confirm(`Delete ${current.number} permanently? Stock and journal entries are reversed first.`)) return;
+              setBusy(true);
+              try {
+                await req(`/api/invoices/${current.id}`, { method: 'DELETE' });
+                setMsg(`${current.number} deleted. Close this view to return to the list.`);
+                onChanged?.();
+              } catch (err) { setMsg(err.message || 'Could not delete this invoice.'); }
+              finally { setBusy(false); }
+            }}>Delete invoice</button>)}
+        </div>
+      )}
+      {current.status === 'void' && <p className="ops-msg">This invoice is void. Stock and journal entries were reversed; it no longer counts in totals.</p>}
+      {msg && !(canPay && req && sum.pending > 0) && <p className="ops-msg">{msg}</p>}
+      {req && <InvoicePaymentLinkPanel doc={current} req={req} money={money} />}
     </section>
   );
 }
 
-export function DocumentPreview({ kind, doc, settings, t, money, date, onClose, token, req, canPay, onChanged }) {
+function SalespersonPanel({ kind, doc, req, userRole, onChanged }) {
+  const [people, setPeople] = useState([]);
+  const [msg, setMsg] = useState('');
+  const canManage = ['owner', 'admin', 'manager'].includes(userRole);
+  useEffect(() => {
+    if (canManage) req('/api/commissions/salespeople').then(d => setPeople(d.salespeople || [])).catch(() => {});
+  }, [req, canManage]);
+  const currentId = doc.salesperson_id || doc.created_by || '';
+  return (
+    <div className="ops-form" aria-label="Salesperson attribution">
+      <span><b>Salesperson:</b> {doc.salesperson_name || 'Creator (default)'}</span>
+      {canManage && (
+        <select value={currentId} aria-label="Reassign salesperson"
+          onChange={async e => {
+            try {
+              await req(`/api/${kind === 'quote' ? 'quotes' : 'invoices'}/${doc.id}/salesperson`,
+                { method: 'PATCH', body: JSON.stringify({ salespersonId: e.target.value }) });
+              setMsg('Salesperson updated — commission history moved with it.');
+              onChanged?.();
+            } catch (err) { setMsg(err.message || 'Could not reassign.'); }
+          }}>
+          {people.map(p => <option key={p.id} value={p.id}>{p.name} ({p.role})</option>)}
+        </select>
+      )}
+      {msg && <small>{msg}</small>}
+    </div>
+  );
+}
+
+export function DocumentPreview({ kind, doc, settings, t, money, date, onClose, token, req, canPay, onChanged, userRole }) {
   const [current, setCurrent] = useState(doc);
   useEffect(() => { setCurrent(doc); }, [doc]);
   if (!current) return null;
@@ -545,13 +628,28 @@ export function DocumentPreview({ kind, doc, settings, t, money, date, onClose, 
         <div className="print-area">
           <DocumentSheet kind={kind} doc={current} settings={settings} t={t} money={money} date={date} />
         </div>
-        {kind === 'invoice' && (
-          <PaymentSummarySection doc={current} money={money} req={req} canPay={canPay}
+        {req && current.id && !current._loading && (
+          <SalespersonPanel kind={kind} doc={current} req={req} userRole={userRole}
+            onChanged={async () => {
+              try { const fresh = await req(`/api/${kind === 'quote' ? 'quotes' : 'invoices'}/${current.id}`, { fresh: true }); setCurrent(fresh[kind]); } catch {}
+              onChanged?.();
+            }} />
+        )}
+        {kind === 'invoice' && req && current.id && !current._loading && (
+          <ZatcaInvoicePanel req={req} invoice={current} token={token} />
+        )}
+        {kind === 'invoice' && (<>
+          <PaymentSummarySection doc={current} money={money} req={req} canPay={canPay} userRole={userRole}
             onChanged={async () => {
               if (req) { try { const fresh = await req(`/api/invoices/${current.id}`, { fresh: true }); setCurrent(fresh.invoice); } catch {} }
               onChanged?.();
             }} />
-        )}
+          {req && current.id && !current._loading && (
+            <InstallmentPlanPanel req={req} money={money} date={date} invoice={current}
+              canEdit={canPay} canManage={['owner', 'admin', 'manager', 'accountant'].includes(userRole)}
+              onChanged={onChanged} />
+          )}
+        </>)}
       </div>
     </div>
   );

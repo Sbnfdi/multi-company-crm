@@ -34,7 +34,7 @@ function draftFrom(sf) {
 
 /* ---------------- Manager ---------------- */
 export function StorefrontManager({ req, data, money, refresh, t = x => x, user = {} }) {
-  const [msg, setMsg] = useState(''), [stores, setStores] = useState([]), [canManage, setCanManage] = useState(false),
+  const [msg, setMsg] = useState(''), [stores, setStores] = useState([]), [loaded, setLoaded] = useState(false), [canManage, setCanManage] = useState(['owner', 'admin'].includes(user.role)),
     [suggestedSlug, setSuggestedSlug] = useState(''), [portalEnabled, setPortalEnabled] = useState(true),
     [orders, setOrders] = useState([]), [links, setLinks] = useState([]), [branches, setBranches] = useState([]),
     [draft, setDraft] = useState(null), [slugCheck, setSlugCheck] = useState(null), [qr, setQr] = useState(null),
@@ -48,7 +48,7 @@ export function StorefrontManager({ req, data, money, refresh, t = x => x, user 
     // Owner/admin can always manage; never let a failed load hide the button.
     setCanManage(s.canManage !== undefined ? !!s.canManage : ['owner', 'admin'].includes(user.role));
     setSuggestedSlug(s.suggestedSlug || ''); setPortalEnabled(s.portalEnabled !== false);
-    setOrders(o.orders || []); setLinks(l.links || []); setBranches(b.branches || []);
+    setOrders(o.orders || []); setLinks(l.links || []); setBranches(b.branches || []); setLoaded(true);
   }, [req, user.role]);
   useEffect(() => { load(); }, [load]);
   const set = (k, v) => setDraft(d => ({ ...d, [k]: v }));
@@ -113,8 +113,9 @@ export function StorefrontManager({ req, data, money, refresh, t = x => x, user 
 
   return <div className="ops-grid sf-manager">
     {msg && <p className="ops-msg">{msg}</p>}
-    <Section title={t('Storefronts')} sub="Each storefront is your company's public website with its own separate link. Add one for the main company, and more for branches or campaigns. Order requests become leads in this workspace — no payment gateway.">
-      {!canManage && <p className="ops-empty">You can view storefronts and order requests. Only the owner or an admin can add or edit a storefront.</p>}
+    <Section title={t('Storefronts')} sub="Each storefront is your company's public website with its own separate link. Add one for the main company, and more for branches or campaigns. Order requests become leads in this workspace; with Moyasar/Stripe keys in Settings → Online payments, customers can also pay online at checkout.">
+      {loaded && !canManage && <p className="ops-empty">You can view storefronts and order requests. Only the owner or an admin can add or edit a storefront.</p>}
+      {!loaded && <div className="list-skeleton" aria-label="Loading storefronts"><i /><i /></div>}
       {canManage && !draft && <div className="ops-form">
         <button className="primary-action" onClick={() => setDraft(blankDraft(suggestedSlug))}>Add storefront</button>
         <label><input type="checkbox" checked={portalEnabled} onChange={e => act('Customer portal',
@@ -156,7 +157,7 @@ export function StorefrontManager({ req, data, money, refresh, t = x => x, user 
           </div>
         </div>;
       })}
-      {!stores.length && !draft && <p className="ops-empty">No storefront yet. {canManage ? 'Add your first storefront to get a public link for this company.' : 'Ask an admin to add one.'}</p>}
+      {loaded && !stores.length && !draft && <p className="ops-empty">No storefront yet. {canManage ? 'Add your first storefront to get a public link for this company.' : 'Ask an admin to add one.'}</p>}
       {qr && <div className="sf-qr">
         <img src={qr.qrDataUrl} alt={`QR code for ${qr.name}`} width="180" height="180" />
         <span><b>{qr.name}</b><small>{qr.url}</small>
@@ -285,14 +286,14 @@ export function StorefrontManager({ req, data, money, refresh, t = x => x, user 
     </Section>}
 
     <Section title="Order requests" sub="Requests from every storefront link of this company. Confirm availability and pricing with the customer.">
-      {orders.map(o => <Row key={o.id} main={`${o.customer_name} · ${label(o.status)}${o.storefront_name ? ` · via ${o.storefront_name}` : ''}`}
+      {orders.map(o => <Row key={o.id} main={`${o.customer_name} · ${label(o.status)}${o.storefront_name ? ` · via ${o.storefront_name}` : ''}${o.payment_status ? ` · online payment ${o.payment_status}` : ''}`}
         sub={`${o.items.map(i => `${i.name}${i.packSize ? ` (${i.packSize})` : ''} × ${i.quantity}`).join(', ')} · ${[o.phone, o.email, o.city].filter(Boolean).join(' · ')}${o.note ? ` · ${o.note}` : ''}`}
         value={money(o.total)}
         actions={o.status === 'new' && <span>
           <button className="row-action" onClick={() => act('Confirm order', () => patch(`/api/storefront/orders/${o.id}`, { status: 'confirmed' }).then(() => 'Order confirmed.'))}>Confirm</button>
           <button className="row-action" onClick={() => act('Cancel order', () => patch(`/api/storefront/orders/${o.id}`, { status: 'cancelled' }).then(() => 'Order cancelled.'))}>Cancel</button>
         </span>} />)}
-      {!orders.length && <p className="ops-empty">No storefront order requests yet.</p>}
+      {loaded && !orders.length && <p className="ops-empty">No storefront order requests yet.</p>}
     </Section>
 
     <Section title={t('Customer portal')} sub="Secure magic links: each customer sees only their own invoices, quotes, bookings and tickets.">
@@ -348,13 +349,16 @@ export function StorefrontPublic({ slug }) {
   const visible = products.filter(p => (!category || p.category === category)
     && (!query || `${p.name} ${p.category} ${p.packSize} ${p.specification} ${p.sku || ''}`.toLowerCase().includes(query.toLowerCase())));
   const setQty = (id, q) => setCart(c => ({ ...c, [id]: Math.max(0, Math.min(10000, Number(q) || 0)) }));
+  const payOnline = store.onlinePayments?.available && form.paymentMethod === 'online';
   async function order() {
     setBusy(true);
     try {
       const r = await publicFetch(`/api/store/${encodeURIComponent(store.canonicalSlug || slug)}/order`, {
         method: 'POST', body: JSON.stringify({ name: form.name, email: form.email, phone: form.phone,
           whatsapp: form.whatsapp || form.phone, city: form.city, address: form.address, note: form.note,
-          website: form.website || '', items: items.map(([productId, quantity]) => ({ productId, quantity })) }) });
+          website: form.website || '', paymentMethod: payOnline ? 'online' : 'request',
+          items: items.map(([productId, quantity]) => ({ productId, quantity })) }) });
+      if (r.payment?.checkoutUrl) { window.location.href = r.payment.checkoutUrl; return; }
       setMsg(r.message); setCart({});
     } catch (e) { setMsg(e.message); }
     finally { setBusy(false); }
@@ -454,9 +458,14 @@ export function StorefrontPublic({ slug }) {
     <section className="sf-section"><h2>{s.aboutTitle}</h2><p>{s.aboutText}</p></section>
 
     <section className="sf-section sf-order" id="order">
-      <h2>Send your order request</h2>
-      <p>No account and no payment now — our sales team reviews your request and contacts you to confirm
-        availability, pricing and delivery.{store.showPrices && items.length
+      <h2>{store.onlinePayments?.available ? 'Order & pay online, or send a request' : 'Send your order request'}</h2>
+      <p>{store.onlinePayments?.available
+        ? <>Pay online now through {store.onlinePayments.gateways.map(g => g.label).join(' / ')}
+            {store.onlinePayments.gateways.some(g => g.mode === 'test') ? ' (test mode — no real money moves)' : ''},
+            or send an order request and our sales team confirms availability, pricing and delivery first.</>
+        : <>No account and no payment now — online payment is not set up for this store yet.
+            Our sales team reviews your request and contacts you to confirm availability, pricing and delivery.</>}
+        {store.showPrices && items.length
           ? <> Estimated total: <b>{moneyFmt(total, store.currencyCode)}</b>{store.vat?.note ? ` (${store.vat.note})` : ''}</> : ''}</p>
       {!!items.length && <ul className="sf-summary">{items.map(([id, q]) => {
         const p = products.find(x => x.id === id);
@@ -472,8 +481,17 @@ export function StorefrontPublic({ slug }) {
         <input placeholder="Note (optional)" value={form.note || ''} onChange={e => setForm({ ...form, note: e.target.value })} />
         <input className="sf-honeypot" tabIndex="-1" autoComplete="off" aria-hidden="true" placeholder="Website"
           value={form.website || ''} onChange={e => setForm({ ...form, website: e.target.value })} />
+        {store.onlinePayments?.available && <div className="sf-pay-choice" role="radiogroup" aria-label="Payment method">
+          <label><input type="radio" name="paymentMethod" checked={form.paymentMethod !== 'online'}
+            onChange={() => setForm({ ...form, paymentMethod: 'request' })} /> Send order request (pay later)</label>
+          <label><input type="radio" name="paymentMethod" checked={form.paymentMethod === 'online'}
+            onChange={() => setForm({ ...form, paymentMethod: 'online' })} /> Pay online now
+            via {store.onlinePayments.gateways.map(g => g.label).join(' / ')}</label>
+        </div>}
         <button className="sf-cta" disabled={busy || !items.length || !form.name || !form.phone}>
-          {busy ? 'Sending…' : items.length ? `Send request (${items.length} item${items.length > 1 ? 's' : ''})` : 'Choose products above first'}</button>
+          {busy ? 'Sending…' : !items.length ? 'Choose products above first'
+            : payOnline ? `Pay online (${items.length} item${items.length > 1 ? 's' : ''})`
+            : `Send request (${items.length} item${items.length > 1 ? 's' : ''})`}</button>
       </form>
     </section>
 

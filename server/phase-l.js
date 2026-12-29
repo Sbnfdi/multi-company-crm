@@ -126,6 +126,7 @@ export async function sweepInvoiceReminders(companyId, now = new Date(), { force
                  FROM invoice_payment_reminders WHERE company_id=? GROUP BY invoice_id) rem
         ON rem.invoice_id=i.id
       WHERE i.company_id=? AND i.status != 'void' AND ${pendingDerivedSql('i')} > 0
+        AND NOT EXISTS (SELECT 1 FROM installment_plans ip WHERE ip.invoice_id=i.id AND ip.company_id=i.company_id AND ip.status='active')
         AND (i.payment_reminder_snoozed_until IS NULL OR i.payment_reminder_snoozed_until <= ?)
         AND ((i.payment_deadline IS NOT NULL AND i.payment_deadline <= ?)
           OR (i.payment_deadline IS NULL AND i.due_date IS NOT NULL AND i.due_date < date(?))
@@ -265,6 +266,7 @@ export function registerPhaseL(app, H) {
           i.payment_deadline,i.customer_phone,i.payment_reminder_count,
           (SELECT r.id FROM invoice_payment_reminders r WHERE r.invoice_id=i.id AND r.status IN ('open','snoozed') ORDER BY r.cycle DESC LIMIT 1) AS reminder_id,
           (SELECT r.whatsapp_status FROM invoice_payment_reminders r WHERE r.invoice_id=i.id ORDER BY r.cycle DESC LIMIT 1) AS reminder_whatsapp_status,
+          (SELECT ip.number FROM installment_plans ip WHERE ip.invoice_id=i.id AND ip.company_id=i.company_id AND ip.status='active' LIMIT 1) AS installment_plan_number,
           c.name AS contact_name, c.phone AS contact_phone
         FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id AND c.company_id=i.company_id
         WHERE i.company_id=? AND i.status != 'void'

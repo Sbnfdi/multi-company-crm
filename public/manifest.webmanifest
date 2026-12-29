@@ -1,0 +1,26 @@
+{
+  "name": "Fieldnote — POS & workspace",
+  "short_name": "Fieldnote",
+  "description": "Fieldnote multi-company workspace with offline point of sale. Counter sales queue on the device and sync when the connection returns.",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f6f4ee",
+  "theme_color": "#101812",
+  "icons": [
+    {
+      "src": "/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    }
+  ]
+}

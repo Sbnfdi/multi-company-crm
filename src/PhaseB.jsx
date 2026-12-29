@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 // Phase B (Stage 3) screens: Contracts, Rentals, Campaigns, Automation, Projects, Helpdesk.
 // Same design language as PhaseA.jsx (ops-grid / ops-panel / ops-form / record-row).
@@ -15,6 +15,7 @@ const dOnly = v => (v ? String(v).slice(0, 10) : '—');
 const dt = v => (v ? String(v).replace('T', ' ').slice(0, 16) : '—');
 const iso = v => (v ? new Date(v).toISOString() : undefined);
 const label = v => String(v || '').replaceAll('_', ' ');
+const Skeleton = ({ label: aria }) => <div className="list-skeleton" aria-label={aria}><i /><i /><i /></div>;
 
 function useOps(req, refresh) {
   const [msg, setMsg] = useState(''), [form, setForm] = useState({});
@@ -248,7 +249,7 @@ export function Campaigns({ req, data, money, user, refresh }) {
     <Section title="New campaign" sub="Message a contact segment by stage and/or tag. Opted-out contacts are always skipped.">
       <div className="ops-form">
         <input placeholder="Campaign name" value={form.name || ''} onChange={e => set('name', e.target.value)} />
-        <select value={form.channel || 'email'} onChange={e => set('channel', e.target.value)}>
+        <select value={form.channel || 'email'} onChange={e => { set('channel', e.target.value); setMsg(''); }}>
           <option value="email">Email</option><option value="sms">SMS</option><option value="whatsapp">WhatsApp</option></select>
         {(form.channel || 'email') === 'email' &&
           <input placeholder="Subject" value={form.subject || ''} onChange={e => set('subject', e.target.value)} />}
@@ -293,19 +294,22 @@ const TRIGGERS = [
 ];
 
 export function Automation({ req, data, money, user, refresh }) {
-  const { msg, form, set, post, patch, del, act } = useOps(req, refresh);
-  const [rules, setRules] = useState([]);
+  const { msg, setMsg, form, set, post, patch, del, act } = useOps(req, refresh);
+  const [rules, setRules] = useState([]), [loaded, setLoaded] = useState(false);
   const load = useCallback(async () => {
     const d = await req('/api/automation/rules').catch(() => ({}));
-    setRules(d.rules || []);
+    setRules(d.rules || []); setLoaded(true);
   }, [req]);
   useEffect(() => { load(); }, [load]);
 
   function create() {
-    if (!form.name || !form.template) return 'New rule: name and template are required.';
+    const channel = form.channel || 'email';
+    if (!form.name) return 'New rule: name is required.';
+    // Task-only automation sends no message, so no template is required.
+    if (channel !== 'none' && !form.template) return 'New rule: add a message template, or choose "No message (task only)".';
     return post('/api/automation/rules', {
       name: form.name, trigger: form.trigger || 'quote_unanswered',
-      days: Number(form.days || 0), channel: form.channel || 'email', template: form.template,
+      days: Number(form.days || 0), channel, template: channel === 'none' ? '' : form.template,
     }).then(() => `Rule “${form.name}” created.`);
   }
   async function run() {
@@ -329,7 +333,9 @@ export function Automation({ req, data, money, user, refresh }) {
           <option value="whatsapp">WhatsApp</option><option value="none">No message (task only)</option></select>
       </div>
       <div className="ops-form">
-        <textarea placeholder="Message template" value={form.template || ''} onChange={e => set('template', e.target.value)} />
+        {(form.channel || 'email') === 'none'
+          ? <p className="ops-empty">Task only — a follow-up task is created, no message is sent, so no template is needed.</p>
+          : <textarea placeholder="Message template" value={form.template || ''} onChange={e => set('template', e.target.value)} />}
         <button className="primary-action" onClick={() => act('New rule', create, load)}>Create rule</button>
         <button className="row-action" onClick={() => act('Automation run', run, load)}>Run automation now</button>
       </div>
@@ -342,7 +348,8 @@ export function Automation({ req, data, money, user, refresh }) {
             () => patch(`/api/automation/rules/${r.id}`, { enabled: !r.enabled }), load)}>{r.enabled ? 'Disable' : 'Enable'}</button>
           <button className="row-action" onClick={() => act('Delete rule', () => del(`/api/automation/rules/${r.id}`), load)}>Delete</button>
         </>} />)}
-      {!rules.length && <p className="bell-empty">No automation rules yet. Create the first one above.</p>}
+      {!loaded ? <Skeleton label="Loading automation rules" />
+        : !rules.length && <p className="bell-empty">No automation rules yet. Create the first one above.</p>}
     </Section>
   </div>;
 }
@@ -352,10 +359,10 @@ export function Automation({ req, data, money, user, refresh }) {
 export function Projects({ req, data, money, user, refresh }) {
   const { msg, form, set, post, patch, act } = useOps(req, refresh);
   const members = useMembers(req);
-  const [projects, setProjects] = useState([]), [selected, setSelected] = useState(null), [tasks, setTasks] = useState([]);
+  const [projects, setProjects] = useState([]), [selected, setSelected] = useState(null), [tasks, setTasks] = useState([]), [loaded, setLoaded] = useState(false);
   const load = useCallback(async () => {
     const d = await req('/api/projects').catch(() => ({}));
-    setProjects(d.projects || []);
+    setProjects(d.projects || []); setLoaded(true);
   }, [req]);
   const loadTasks = useCallback(async id => {
     const d = await req(`/api/projects/${id}/tasks`).catch(() => ({}));
@@ -405,11 +412,12 @@ export function Projects({ req, data, money, user, refresh }) {
       </div>
     </Section>
     <Section title="Projects" sub="Open a project to manage its tasks and time.">
-      {projects.map(p => { const t = p.task_counts || {}; return <Row key={p.id} main={p.name}
-        sub={`${p.contact_name || 'Internal'} · ${label(p.status)} · tasks ${t.todo ?? 0} to do / ${t.in_progress ?? 0} in progress / ${t.done ?? 0} done · ${p.hours ?? 0}h logged · labour ${money(p.labour_cost)}`}
+      {projects.map(p => { const t = p.task_counts || {}; return <Row key={p.id} main={p.name || 'Untitled project'}
+        sub={`${p.contact_name || 'Internal project'} · ${label(p.status)} · tasks ${t.todo ?? 0} to do / ${t.in_progress ?? 0} in progress / ${t.done ?? 0} done · ${p.hours ?? 0}h logged · labour ${money(p.labour_cost)}`}
         value={money(p.budget)}
         actions={<button className="row-action" onClick={() => openProject(p)}>{selected?.id === p.id ? 'Open ✓' : 'Tasks'}</button>} />; })}
-      {!projects.length && <p className="bell-empty">No projects yet. Create the first one above.</p>}
+      {!loaded ? <Skeleton label="Loading projects" />
+        : !projects.length && <p className="bell-empty">No projects yet. Create the first one above.</p>}
     </Section>
     {selected && <Section title={`Tasks · ${selected.name}`} sub="Add tasks, move them along, and log time (minutes/note/date apply to the row you log on).">
       <div className="ops-form">
@@ -438,16 +446,25 @@ export function Projects({ req, data, money, user, refresh }) {
 /* ---------------- Helpdesk ---------------- */
 
 export function Helpdesk({ req, data, money, user, refresh }) {
-  const { msg, form, set, post, patch, act } = useOps(req, refresh);
+  const { msg, setMsg, form, set, post, patch, act } = useOps(req, refresh);
   const members = useMembers(req);
-  const [tickets, setTickets] = useState([]), [ticket, setTicket] = useState(null);
+  const [tickets, setTickets] = useState([]), [ticket, setTicket] = useState(null), [loaded, setLoaded] = useState(false), [detailLoading, setDetailLoading] = useState(false);
+  const detailRef = useRef(null);
   const load = useCallback(async () => {
     const d = await req('/api/helpdesk/tickets').catch(() => ({}));
-    setTickets(d.tickets || []);
+    setTickets(d.tickets || []); setLoaded(true);
   }, [req]);
   const loadTicket = useCallback(async id => {
-    const d = await req(`/api/helpdesk/tickets/${id}`).catch(() => ({}));
-    setTicket(d.ticket || null);
+    setDetailLoading(true);
+    try {
+      const d = await req(`/api/helpdesk/tickets/${id}`);
+      setTicket(d.ticket || null);
+      // Detail renders below the list — bring it into view so View
+      // never looks like it did nothing.
+      requestAnimationFrame(() => detailRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+    } catch (e) {
+      setTicket(null); setMsg(`Ticket details: ${e?.message || 'could not load'}`);
+    } finally { setDetailLoading(false); }
   }, [req]);
   useEffect(() => { load(); }, [load]);
   const reloadAll = async () => { await load(); if (ticket) await loadTicket(ticket.id); };
@@ -477,6 +494,9 @@ export function Helpdesk({ req, data, money, user, refresh }) {
     if (!Object.keys(body).length) return 'Update ticket: choose a status, priority or assignee first.';
     return patch(`/api/helpdesk/tickets/${ticket.id}`, body).then(() => 'Ticket updated.');
   }
+  const setTicketStatus = (t, status) => act(status === 'closed' ? 'Close ticket' : 'Reopen ticket',
+    () => patch(`/api/helpdesk/tickets/${t.id}`, { status }).then(() => `Ticket ${t.number || ''} ${status === 'closed' ? 'closed' : 'reopened'}.`),
+    async () => { await load(); if (ticket?.id === t.id) await loadTicket(t.id); });
 
   return <div className="ops-grid">
     {msg && <p className="ops-msg">{msg}</p>}
@@ -498,10 +518,17 @@ export function Helpdesk({ req, data, money, user, refresh }) {
     <Section title="Tickets" sub="SLA due times shown; overdue tickets are flagged.">
       {tickets.map(t => <Row key={t.id} main={`${t.number || ''} · ${t.subject}`}
         sub={`${t.contact_name || 'No contact'} · ${label(t.priority)} · ${t.category || 'general'} · ${label(t.status)} · ${t.assignee_name || 'Unassigned'} · SLA ${dt(t.sla_due_at)}${t.overdue ? ' · OVERDUE' : ''}`}
-        actions={<button className="row-action" onClick={() => loadTicket(t.id)}>{ticket?.id === t.id ? 'Open ✓' : 'View'}</button>} />)}
-      {!tickets.length && <p className="bell-empty">No tickets yet. All quiet.</p>}
+        actions={<>
+          <button className="row-action" onClick={() => loadTicket(t.id)}>{detailLoading && ticket?.id !== t.id ? 'Loading…' : ticket?.id === t.id ? 'Open ✓' : 'View'}</button>
+          {t.status !== 'closed'
+            ? <button className="row-action" onClick={() => setTicketStatus(t, 'closed')}>Close ticket</button>
+            : <button className="row-action" onClick={() => setTicketStatus(t, 'open')}>Reopen</button>}
+        </>} />)}
+      {!loaded ? <Skeleton label="Loading tickets" />
+        : !tickets.length && <p className="bell-empty">No tickets yet. All quiet.</p>}
     </Section>
-    {ticket && <Section title={`${ticket.number || ''} · ${ticket.subject}`}
+    {detailLoading && !ticket && <Section title="Ticket details" sub="Loading…"><Skeleton label="Loading ticket details" /></Section>}
+    {ticket && <div ref={detailRef}><Section title={`${ticket.number || ''} · ${ticket.subject}`}
       sub={`${ticket.contact_name || 'No contact'} · ${label(ticket.priority)} · ${ticket.category || 'general'} · ${label(ticket.status)} · ${ticket.assignee_name || 'Unassigned'} · SLA ${dt(ticket.sla_due_at)}${ticket.overdue ? ' · OVERDUE' : ''}`}>
       {ticket.description && <p className="bell-empty">{ticket.description}</p>}
       {(ticket.replies || []).map(r => <Row key={r.id} main={r.body}
@@ -522,7 +549,11 @@ export function Helpdesk({ req, data, money, user, refresh }) {
           <option value="high">High</option><option value="urgent">Urgent</option></select>
         <MemberSelect members={members} value={form.tAssignee} onChange={v => set('tAssignee', v)} placeholder="Assignee…" />
         <button className="row-action" onClick={() => act('Update ticket', updateTicket, reloadAll)}>Update ticket</button>
+        {ticket.status !== 'closed'
+          ? <button className="primary-action" onClick={() => setTicketStatus(ticket, 'closed')}>Close ticket</button>
+          : <button className="primary-action" onClick={() => setTicketStatus(ticket, 'open')}>Reopen ticket</button>}
+        <button className="quiet-action" onClick={() => setTicket(null)}>Hide details</button>
       </div>
-    </Section>}
+    </Section></div>}
   </div>;
 }

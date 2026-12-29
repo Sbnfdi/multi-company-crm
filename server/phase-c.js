@@ -15,8 +15,14 @@ export { permissionFor };
 import { encryptSecret, decryptSecret, secretHint, safeEqual, encryptionKeySource } from './integration-crypto.js';
 import { zatcaQrDataUrl } from './zatca.js';
 import { sweepInvoiceReminders } from './phase-l.js';
+import { sweepRecurringInvoices } from './phase-q.js';
+import { sweepExpiryAlerts } from './tracking.js';
+import { sweepInstallmentReminders } from './installments.js';
+import { approvedCommissionForPayroll, markCommissionInPayroll, markPayrollCommissionPaid } from './commissions.js';
+import { getHrSettings, computeGosi, computeOvertime, maskId, employeeExpiryAlerts, sweepHrExpiryAlerts, HR_ADMIN_ROLES } from './hr-saudi.js';
+import { gatewayPublicState } from './online-payments.js';
 
-const cents = n => Math.round(Number(n) * 100);
+const cents = n => Math.round(Number((Number(n) * 100).toFixed(6))); // 2dp money, float-safe
 const today = () => new Date().toISOString().slice(0, 10);
 const sha256 = s => createHash('sha256').update(String(s)).digest('hex');
 const newToken = () => randomBytes(32).toString('base64url');
@@ -87,44 +93,107 @@ export function registerPhaseC(app, H) {
 
   // ================= Module 22: employees, attendance, leave =================
   app.get('/api/hr/employees', auth, guard('hr'), perm('hr', 'view'), wrap(async (req, res) => {
+    await sweepHrExpiryAlerts(req.identity.companyId).catch(e => console.error('hr expiry sweep failed', e));
     const scope = branchClause(req.identity, 'e.');
     const r = await db.execute({ sql: `SELECT e.*,s.name AS shift_name,b.name AS branch_name,u.username AS login_username,m.is_active AS login_active FROM employees e
       LEFT JOIN shifts s ON s.id=e.shift_id LEFT JOIN branches b ON b.id=e.branch_id
       LEFT JOIN users u ON u.id=e.user_id LEFT JOIN memberships m ON m.company_id=e.company_id AND m.user_id=e.user_id
       WHERE e.company_id=?${scope.sql} ORDER BY e.name LIMIT 500`, args: [req.identity.companyId, ...scope.args] });
-    res.json({ employees: r.rows.map(x => ({ ...x, documents: JSON.parse(x.documents_json || '[]'), loginUsername: x.login_username || '', loginStatus: !x.user_id ? 'none' : (Number(x.login_active) === 1 ? 'active' : 'deactivated') })) });
+    // Phase Q5: ID numbers are masked in lists for every role (last 4);
+    // full numbers only on the HR/admin employee detail endpoint.
+    res.json({ employees: r.rows.map(x => ({ ...x,
+      iqama_number: maskId(x.iqama_number), passport_number: maskId(x.passport_number),
+      iqamaNumberMasked: maskId(x.iqama_number), passportNumberMasked: maskId(x.passport_number),
+      expiryAlerts: employeeExpiryAlerts(x),
+      documents: JSON.parse(x.documents_json || '[]'), loginUsername: x.login_username || '', loginStatus: !x.user_id ? 'none' : (Number(x.login_active) === 1 ? 'active' : 'deactivated') })) });
   }));
   app.post('/api/hr/employees', auth, guard('hr'), perm('hr', 'edit'), wrap(async (req, res) => {
     const d = parse(z.object({ name: z.string().trim().min(2).max(140), email: z.string().trim().max(254).optional(),
       phone: z.string().trim().max(40).optional(), department: z.string().trim().max(100).optional(),
       designation: z.string().trim().max(100).optional(), userId: z.string().uuid().nullable().optional(),
       shiftId: z.string().uuid().nullable().optional(), monthlySalary: z.number().nonnegative().max(1e9).default(0),
+      housingAllowance: z.number().nonnegative().max(1e9).default(0),
+      employeeCode: z.string().trim().max(60).optional(),
+      iqamaNumber: z.string().trim().max(40).optional(), iqamaExpiry: z.string().date().nullable().optional(),
+      passportNumber: z.string().trim().max(40).optional(), passportExpiry: z.string().date().nullable().optional(),
+      contractStart: z.string().date().nullable().optional(), contractEnd: z.string().date().nullable().optional(),
+      nationalityType: z.enum(['saudi', 'non_saudi']).default('non_saudi'),
+      nationality: z.string().trim().max(80).optional(),
       joinedOn: z.string().date().nullable().optional(),
       documents: z.array(z.object({ name: z.string().trim().min(1).max(160), url: z.string().trim().max(500).optional() })).max(30).optional() }), req.body, res);
     if (!d) return;
     if (!await memberOk(req.identity.companyId, d.userId)) return res.status(400).json({ error: 'Linked user is not a member of this workspace.' });
     if (d.shiftId) { const s = await db.execute({ sql: 'SELECT id FROM shifts WHERE id=? AND company_id=?', args: [d.shiftId, req.identity.companyId] }); if (!s.rows.length) return res.status(400).json({ error: 'Shift not found.' }); }
+    if (d.contractStart && d.contractEnd && d.contractEnd < d.contractStart)
+      return res.status(400).json({ error: 'Contract end must be on or after contract start.' });
     const id = randomUUID();
-    await db.execute({ sql: `INSERT INTO employees(id,company_id,branch_id,user_id,name,email,phone,department,designation,shift_id,monthly_salary,joined_on,documents_json)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    // Employee code: caller-supplied (biometric devices punch by code) or
+    // auto EMP-####; unique per company either way.
+    let employeeCode = (d.employeeCode || '').trim();
+    if (employeeCode) {
+      const clash = await db.execute({ sql: 'SELECT id FROM employees WHERE company_id=? AND employee_code=? COLLATE NOCASE', args: [req.identity.companyId, employeeCode] });
+      if (clash.rows.length) return res.status(409).json({ error: `Employee code ${employeeCode} is already used in this company.` });
+    } else {
+      const n = Number((await db.execute({ sql: 'SELECT COUNT(*) AS n FROM employees WHERE company_id=?', args: [req.identity.companyId] })).rows[0].n);
+      for (let i = n + 1; ; i++) {
+        employeeCode = `EMP-${String(i).padStart(4, '0')}`;
+        const clash = await db.execute({ sql: 'SELECT id FROM employees WHERE company_id=? AND employee_code=? COLLATE NOCASE', args: [req.identity.companyId, employeeCode] });
+        if (!clash.rows.length) break;
+      }
+    }
+    await db.execute({ sql: `INSERT INTO employees(id,company_id,branch_id,user_id,name,email,phone,department,designation,shift_id,monthly_salary,housing_allowance,employee_code,iqama_number,iqama_expiry,passport_number,passport_expiry,contract_start,contract_end,nationality_type,nationality,joined_on,documents_json)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       args: [id, req.identity.companyId, req.identity.branchId || null, d.userId || null, d.name, d.email || '', d.phone || '',
-        d.department || '', d.designation || '', d.shiftId || null, cents(d.monthlySalary), d.joinedOn || null, JSON.stringify(d.documents || [])] });
+        d.department || '', d.designation || '', d.shiftId || null, cents(d.monthlySalary), cents(d.housingAllowance), employeeCode,
+        d.iqamaNumber || '', d.iqamaExpiry || null, d.passportNumber || '', d.passportExpiry || null,
+        d.contractStart || null, d.contractEnd || null, d.nationalityType, d.nationality || '',
+        d.joinedOn || null, JSON.stringify(d.documents || [])] });
     await audit(req.identity, 'employee_created', 'employee', id, d.name);
-    res.status(201).json({ employee: { id, name: d.name } });
+    await sweepHrExpiryAlerts(req.identity.companyId, { force: true }).catch(e => console.error('hr expiry sweep failed', e));
+    res.status(201).json({ employee: { id, name: d.name, employeeCode } });
   }));
   app.patch('/api/hr/employees/:id', auth, guard('hr'), perm('hr', 'edit'), wrap(async (req, res) => {
     const d = parse(z.object({ department: z.string().trim().max(100).optional(), designation: z.string().trim().max(100).optional(),
-      monthlySalary: z.number().nonnegative().max(1e9).optional(), status: z.enum(['active', 'on_leave', 'left']).optional(),
+      monthlySalary: z.number().nonnegative().max(1e9).optional(), housingAllowance: z.number().nonnegative().max(1e9).optional(),
+      status: z.enum(['active', 'on_leave', 'left']).optional(),
+      employeeCode: z.string().trim().max(60).optional(),
+      iqamaNumber: z.string().trim().max(40).optional(), iqamaExpiry: z.string().date().nullable().optional(),
+      passportNumber: z.string().trim().max(40).optional(), passportExpiry: z.string().date().nullable().optional(),
+      contractStart: z.string().date().nullable().optional(), contractEnd: z.string().date().nullable().optional(),
+      nationalityType: z.enum(['saudi', 'non_saudi']).optional(), nationality: z.string().trim().max(80).optional(),
       shiftId: z.string().uuid().nullable().optional(), userId: z.string().uuid().nullable().optional() }), req.body, res);
     if (!d) return;
     const scope = branchClause(req.identity);
     const cur = (await db.execute({ sql: `SELECT * FROM employees WHERE id=? AND company_id=?${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
     if (!cur) return res.status(404).json({ error: 'Employee not found.' });
     if (d.userId && !await memberOk(req.identity.companyId, d.userId)) return res.status(400).json({ error: 'Linked user is not a member of this workspace.' });
-    await db.execute({ sql: `UPDATE employees SET department=?,designation=?,monthly_salary=?,status=?,shift_id=?,user_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=?`,
+    const sensitive = ['iqamaNumber', 'passportNumber', 'iqamaExpiry', 'passportExpiry', 'contractStart', 'contractEnd', 'nationalityType', 'employeeCode'];
+    if (sensitive.some(k => d[k] !== undefined) && !HR_ADMIN_ROLES.includes(req.identity.role))
+      return res.status(403).json({ error: 'Only HR/admin can change Iqama, passport, contract or nationality details.' });
+    const contractStart = d.contractStart !== undefined ? d.contractStart : cur.contract_start;
+    const contractEnd = d.contractEnd !== undefined ? d.contractEnd : cur.contract_end;
+    if (contractStart && contractEnd && contractEnd < contractStart)
+      return res.status(400).json({ error: 'Contract end must be on or after contract start.' });
+    let employeeCode = cur.employee_code;
+    if (d.employeeCode !== undefined && d.employeeCode.trim() && d.employeeCode.trim().toLowerCase() !== String(cur.employee_code || '').toLowerCase()) {
+      const clash = await db.execute({ sql: 'SELECT id FROM employees WHERE company_id=? AND employee_code=? COLLATE NOCASE AND id!=?', args: [req.identity.companyId, d.employeeCode.trim(), cur.id] });
+      if (clash.rows.length) return res.status(409).json({ error: `Employee code ${d.employeeCode.trim()} is already used in this company.` });
+      employeeCode = d.employeeCode.trim();
+    }
+    await db.execute({ sql: `UPDATE employees SET department=?,designation=?,monthly_salary=?,housing_allowance=?,status=?,shift_id=?,user_id=?,
+        employee_code=?,iqama_number=?,iqama_expiry=?,passport_number=?,passport_expiry=?,contract_start=?,contract_end=?,
+        nationality_type=?,nationality=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=?`,
       args: [d.department ?? cur.department, d.designation ?? cur.designation,
-        d.monthlySalary !== undefined ? cents(d.monthlySalary) : cur.monthly_salary, d.status ?? cur.status,
-        d.shiftId !== undefined ? d.shiftId : cur.shift_id, d.userId !== undefined ? d.userId : cur.user_id, cur.id, req.identity.companyId] });
+        d.monthlySalary !== undefined ? cents(d.monthlySalary) : cur.monthly_salary,
+        d.housingAllowance !== undefined ? cents(d.housingAllowance) : Number(cur.housing_allowance || 0),
+        d.status ?? cur.status,
+        d.shiftId !== undefined ? d.shiftId : cur.shift_id, d.userId !== undefined ? d.userId : cur.user_id,
+        employeeCode,
+        d.iqamaNumber ?? cur.iqama_number ?? '', d.iqamaExpiry !== undefined ? d.iqamaExpiry : cur.iqama_expiry,
+        d.passportNumber ?? cur.passport_number ?? '', d.passportExpiry !== undefined ? d.passportExpiry : cur.passport_expiry,
+        contractStart, contractEnd,
+        d.nationalityType ?? cur.nationality_type ?? 'non_saudi', d.nationality ?? cur.nationality ?? '',
+        cur.id, req.identity.companyId] });
     // Phase F: marking an employee as left automatically deactivates their
     // login for this company (sessions stop immediately). Reactivation is a
     // deliberate admin action in Settings -> Team.
@@ -135,6 +204,7 @@ export function registerPhaseC(app, H) {
       loginDeactivated = r.rowsAffected > 0;
       if (loginDeactivated) await audit(req.identity, 'staff_deactivated', 'users', linkedUser, `employee=${cur.id} marked left`);
     }
+    await sweepHrExpiryAlerts(req.identity.companyId, { force: true }).catch(e => console.error('hr expiry sweep failed', e));
     res.json({ ok: true, loginDeactivated });
   }));
   app.get('/api/hr/shifts', auth, guard('hr'), perm('hr', 'view'), wrap(async (req, res) => {
@@ -338,12 +408,24 @@ export function registerPhaseC(app, H) {
       JOIN employees e ON e.id=p.employee_id WHERE p.payroll_run_id=? AND p.company_id=? ORDER BY e.name`, args: [run.id, req.identity.companyId] });
     res.json({ run, payslips: slips.rows.map(x => ({ ...x, details: JSON.parse(x.details_json || '{}') })) });
   }));
-  // Payroll math: gross = monthly salary; deduction = salary x unpaid days /
-  // calendar days in month (absent + half-day/2 + approved unpaid leave days
-  // not already marked absent); reimbursements = approved-but-unpaid expenses
-  // submitted by the employee's linked user account in that month.
+  // Payroll math (Phase Q5 breakdown): basic = monthly salary, plus housing
+  // allowance, per-run allowance lines, overtime (hours x basic/standard
+  // hours x configurable multiplier) and approved sales commission (Q4) =
+  // gross. Attendance deduction = (basic+housing) x unpaid days / calendar
+  // days (absent + half-day/2 + approved unpaid leave not already marked
+  // absent). GOSI employee share (configurable rates on basic+housing,
+  // capped; hr-saudi.js) and per-run deduction lines come off; approved
+  // reimbursements add back. Employer GOSI is a company cost shown
+  // separately and journalled, never deducted from the employee.
+  // net = gross - attendance deduction - other deductions - GOSI employee
+  //       + reimbursements.
   app.post('/api/payroll/runs', auth, guard('payroll'), perm('payroll', 'edit'), wrap(async (req, res) => {
-    const d = parse(z.object({ month: z.string().regex(/^\d{4}-\d{2}$/) }), req.body, res);
+    const lineInput = z.object({ label: z.string().trim().min(1).max(120), amount: z.number().nonnegative().max(1e9) });
+    const d = parse(z.object({ month: z.string().regex(/^\d{4}-\d{2}$/),
+      adjustments: z.array(z.object({ employeeId: z.string().uuid(),
+        overtimeHours: z.number().min(0).max(744).default(0),
+        allowances: z.array(lineInput).max(30).default([]),
+        deductions: z.array(lineInput).max(30).default([]) })).max(500).optional() }), req.body, res);
     if (!d) return;
     const existing = await db.execute({ sql: 'SELECT id,status FROM payroll_runs WHERE company_id=? AND month=?', args: [req.identity.companyId, d.month] });
     if (existing.rows.length) return res.status(409).json({ error: `Payroll for ${d.month} already exists (${existing.rows[0].status}).` });
@@ -355,7 +437,12 @@ export function registerPhaseC(app, H) {
       args: [req.identity.companyId, ...scope.args] });
     if (!emps.rows.length) return res.status(409).json({ error: 'Add at least one active employee before running payroll.' });
     const runId = randomUUID();
-    let totalGross = 0, totalDed = 0, totalNet = 0; const slipOps = [];
+    const approvedCommission = await approvedCommissionForPayroll(req.identity.companyId, d.month);
+    const hrSettings = await getHrSettings(req.identity.companyId);
+    const adjByEmployee = new Map((d.adjustments || []).map(a => [a.employeeId, a]));
+    let totalGross = 0, totalDed = 0, totalNet = 0, totalCommission = 0;
+    let totalGosiEmployee = 0, totalGosiEmployer = 0, totalAllowances = 0, totalOvertime = 0;
+    const slipOps = [], commissionPayoutIds = [];
     for (const emp of emps.rows) {
       const att = await db.execute({ sql: `SELECT status,COUNT(*) AS n FROM attendance WHERE company_id=? AND employee_id=? AND substr(work_date,1,7)=? GROUP BY status`,
         args: [req.identity.companyId, emp.id, d.month] });
@@ -374,8 +461,15 @@ export function registerPhaseC(app, H) {
       // attendance counts here.
       const absentDays = (by.absent || 0) + (by.half_day || 0) / 2;
       const deductionDays = Math.min(daysInMonth, absentDays + unpaidDays);
-      const gross = Number(emp.monthly_salary);
-      const deductions = Math.round(gross * deductionDays / daysInMonth);
+      const basic = Number(emp.monthly_salary), housing = Number(emp.housing_allowance || 0);
+      const adj = adjByEmployee.get(emp.id) || { overtimeHours: 0, allowances: [], deductions: [] };
+      const allowanceLines = (adj.allowances || []).map(l => ({ label: l.label, amount: cents(l.amount) }));
+      const deductionLines = (adj.deductions || []).map(l => ({ label: l.label, amount: cents(l.amount) }));
+      const allowances = allowanceLines.reduce((n, l) => n + l.amount, 0);
+      const otherDeductions = deductionLines.reduce((n, l) => n + l.amount, 0);
+      const overtime = computeOvertime({ basic, hours: adj.overtimeHours || 0, settings: hrSettings });
+      const gosi = computeGosi({ basic, housing, nationalityType: emp.nationality_type || 'non_saudi', settings: hrSettings });
+      const deductions = Math.round((basic + housing) * deductionDays / daysInMonth);
       let reimbursements = 0, expenseIds = [];
       if (emp.user_id) {
         const ex = await db.execute({ sql: `SELECT id,amount FROM expenses WHERE company_id=? AND submitted_by=? AND status='approved' AND substr(occurred_on,1,7)=?`,
@@ -383,16 +477,32 @@ export function registerPhaseC(app, H) {
         expenseIds = ex.rows.map(x => x.id);
         reimbursements = ex.rows.reduce((n, x) => n + Number(x.amount), 0);
       }
-      const net = gross - deductions + reimbursements;
-      totalGross += gross; totalDed += deductions; totalNet += net;
-      slipOps.push({ sql: `INSERT INTO payslips(id,company_id,payroll_run_id,employee_id,gross,deductions,reimbursements,net,details_json) VALUES(?,?,?,?,?,?,?,?,?)`,
-        args: [randomUUID(), req.identity.companyId, runId, emp.id, gross, deductions, reimbursements, net,
-          JSON.stringify({ month: d.month, daysInMonth, present: by.present || 0, absentDays, unpaidLeaveDays: unpaidDays, deductionDays, expenseIds })] });
+      const commissionEntry = emp.user_id ? approvedCommission[emp.user_id] : null;
+      const commission = commissionEntry ? commissionEntry.total : 0;
+      if (commissionEntry) commissionPayoutIds.push(...commissionEntry.payoutIds);
+      const gross = basic + housing + allowances + overtime.amount + commission;
+      const net = gross - deductions - otherDeductions - gosi.employee + reimbursements;
+      totalGross += gross; totalDed += deductions; totalNet += net; totalCommission += commission;
+      totalGosiEmployee += gosi.employee; totalGosiEmployer += gosi.employer;
+      totalAllowances += allowances; totalOvertime += overtime.amount;
+      slipOps.push({ sql: `INSERT INTO payslips(id,company_id,payroll_run_id,employee_id,gross,deductions,reimbursements,commission,basic,housing,allowances,overtime,overtime_hours,gosi_employee,gosi_employer,other_deductions,net,details_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        args: [randomUUID(), req.identity.companyId, runId, emp.id, gross, deductions, reimbursements, commission,
+          basic, housing, allowances, overtime.amount, overtime.hours, gosi.employee, gosi.employer, otherDeductions, net,
+          JSON.stringify({ month: d.month, daysInMonth, present: by.present || 0, absentDays, unpaidLeaveDays: unpaidDays, deductionDays, expenseIds,
+            commission, commissionPayoutIds: commissionEntry ? commissionEntry.payoutIds : [],
+            basic, housing, allowances, allowanceLines, overtime: overtime.amount, overtimeHours: overtime.hours,
+            overtimeMultiplier: overtime.multiplier, overtimeHourlyRate: overtime.hourlyRate,
+            otherDeductions, deductionLines, gosiEmployee: gosi.employee, gosiEmployer: gosi.employer,
+            gosiBase: gosi.base, gosiCapped: gosi.capped, nationalityType: gosi.nationalityType,
+            employeeCode: emp.employee_code || '' })] });
     }
-    await db.batch([{ sql: `INSERT INTO payroll_runs(id,company_id,branch_id,month,total_gross,total_deductions,total_net,created_by) VALUES(?,?,?,?,?,?,?,?)`,
-      args: [runId, req.identity.companyId, req.identity.branchId || null, d.month, totalGross, totalDed, totalNet, req.identity.sub] }, ...slipOps], 'write');
-    await audit(req.identity, 'payroll_run_created', 'payroll_run', runId, `${d.month} net=${totalNet}`);
-    res.status(201).json({ run: { id: runId, month: d.month, status: 'draft', totalGross, totalDeductions: totalDed, totalNet, employees: emps.rows.length } });
+    await db.batch([{ sql: `INSERT INTO payroll_runs(id,company_id,branch_id,month,total_gross,total_deductions,total_net,total_gosi_employee,total_gosi_employer,total_allowances,total_overtime,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+      args: [runId, req.identity.companyId, req.identity.branchId || null, d.month, totalGross, totalDed, totalNet,
+        totalGosiEmployee, totalGosiEmployer, totalAllowances, totalOvertime, req.identity.sub] }, ...slipOps], 'write');
+    if (commissionPayoutIds.length) await markCommissionInPayroll(req.identity.companyId, commissionPayoutIds, runId);
+    await audit(req.identity, 'payroll_run_created', 'payroll_run', runId, `${d.month} net=${totalNet} commission=${totalCommission} gosiEmployee=${totalGosiEmployee} gosiEmployer=${totalGosiEmployer}`);
+    res.status(201).json({ run: { id: runId, month: d.month, status: 'draft', totalGross, totalDeductions: totalDed, totalCommission,
+      totalGosiEmployee, totalGosiEmployer, totalAllowances, totalOvertime, totalNet, employees: emps.rows.length } });
   }));
   app.post('/api/payroll/runs/:id/post', auth, guard('payroll'), permit('owner', 'admin', 'manager', 'accountant', 'hr'), perm('payroll', 'edit'), wrap(async (req, res) => {
     const run = (await db.execute({ sql: 'SELECT * FROM payroll_runs WHERE id=? AND company_id=?', args: [req.params.id, req.identity.companyId] })).rows[0];
@@ -401,12 +511,25 @@ export function registerPhaseC(app, H) {
     const gate = await approvalGate(req.identity, { entity: 'payroll', referenceId: run.id, amount: Number(run.total_net) });
     if (gate.blocked) return res.status(409).json({ error: `Payroll total is above the approval threshold (${gate.threshold}). Approval requested from ${gate.approverRole}.`, approvalRequestId: gate.requestId });
     const slips = await db.execute({ sql: 'SELECT * FROM payslips WHERE payroll_run_id=? AND company_id=?', args: [run.id, req.identity.companyId] });
-    const reimb = slips.rows.reduce((n, x) => n + Number(x.reimbursements), 0);
-    const expenseAmount = Number(run.total_gross) - Number(run.total_deductions) + reimb; // = total net
+    const sum = f => slips.rows.reduce((n, x) => n + Number(x[f] || 0), 0);
+    const reimb = sum('reimbursements'), gosiEmployee = sum('gosi_employee'),
+      gosiEmployer = sum('gosi_employer'), otherDeductions = sum('other_deductions');
+    // Dr payroll expense = gross - attendance deduction + reimbursements
+    // + employer GOSI cost. Cr payroll payable (net), GOSI payable
+    // (employee + employer shares), other-deductions payable. Balanced:
+    // net + gosiEmp + gosiEr + other = gross - attDed + reimb + gosiEr.
+    // (Pre-Q5 slips have zero GOSI/other columns and gross excluded
+    // commission; their details carry commission, added back here.)
+    const legacyCommission = slips.rows.reduce((n, x) => { let det = {}; try { det = JSON.parse(x.details_json || '{}'); } catch {} return n + (det.basic === undefined ? Number(x.commission || 0) : 0); }, 0);
+    const expenseAmount = Number(run.total_gross) - Number(run.total_deductions) + reimb + legacyCommission + gosiEmployer;
     let journalId = null;
     if (expenseAmount > 0) journalId = await postJournal(req.identity, {
       date: `${run.month}-01`, description: `Payroll ${run.month}`, sourceType: 'payroll', sourceId: run.id,
-      lines: [{ code: '6100', debit: expenseAmount }, { code: '2200', credit: Number(run.total_net) }] });
+      lines: [{ code: '6100', debit: expenseAmount, memo: 'Payroll expense incl. employer GOSI' },
+        { code: '2200', credit: Number(run.total_net), memo: 'Net pay payable' },
+        ...(gosiEmployee + gosiEmployer > 0 ? [{ code: '2210', credit: gosiEmployee + gosiEmployer, memo: 'GOSI payable (employee + employer)' }] : []),
+        ...(otherDeductions > 0 ? [{ code: '2220', credit: otherDeductions, memo: 'Other payroll deductions payable' }] : [])]
+        .filter(l => (l.debit || l.credit) > 0) });
     const expenseIds = slips.rows.flatMap(x => JSON.parse(x.details_json || '{}').expenseIds || []);
     const ops = [{ sql: "UPDATE payroll_runs SET status='posted',journal_entry_id=?,posted_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=? AND status='draft'",
       args: [journalId, run.id, req.identity.companyId] }];
@@ -424,6 +547,7 @@ export function registerPhaseC(app, H) {
       description: `Payroll payment ${run.month}`, sourceType: 'payroll_payment', sourceId: run.id,
       lines: [{ code: '2200', debit: Number(run.total_net) }, { code: '1000', credit: Number(run.total_net) }] });
     await db.execute({ sql: "UPDATE payroll_runs SET status='paid' WHERE id=? AND company_id=? AND status='posted'", args: [run.id, req.identity.companyId] });
+    await markPayrollCommissionPaid(req.identity.companyId, run.id);
     await audit(req.identity, 'payroll_paid', 'payroll_run', run.id, `net=${run.total_net}`);
     res.json({ ok: true, status: 'paid', journalEntryId: journalId });
   }));
@@ -439,8 +563,16 @@ export function registerPhaseC(app, H) {
         subtotal: Number(slip.gross), discount: Number(slip.deductions), tax: 0, tax_rate_bps: 0,
         total: Number(slip.net), paid: 0, credited: 0, status: 'issued', created_at: slip.created_at },
       lines: [
-        { description: `Monthly salary (${slip.month})`, quantity: 1, unit_price: Number(slip.gross), line_total: Number(slip.gross) },
+        { description: `Basic salary (${slip.month})`, quantity: 1, unit_price: Number(slip.basic || slip.gross), line_total: Number(slip.basic || slip.gross) },
+        ...(Number(slip.housing || 0) > 0 ? [{ description: 'Housing allowance', quantity: 1, unit_price: Number(slip.housing), line_total: Number(slip.housing) }] : []),
+        ...((det.allowanceLines || []).map(l => ({ description: `Allowance: ${l.label}`, quantity: 1, unit_price: Number(l.amount), line_total: Number(l.amount) }))),
+        ...(Number(slip.overtime || 0) > 0 ? [{ description: `Overtime ${det.overtimeHours ?? slip.overtime_hours}h x ${det.overtimeMultiplier ?? ''}`, quantity: 1, unit_price: Number(slip.overtime), line_total: Number(slip.overtime) }] : []),
+        ...(Number(slip.commission || 0) > 0 ? [{ description: `Sales commission (${slip.month})`, quantity: 1, unit_price: Number(slip.commission), line_total: Number(slip.commission) }] : []),
         ...(Number(slip.reimbursements) ? [{ description: 'Expense reimbursements', quantity: 1, unit_price: Number(slip.reimbursements), line_total: Number(slip.reimbursements) }] : []),
+        ...(Number(slip.deductions || 0) > 0 ? [{ description: 'Attendance / unpaid-leave deduction', quantity: 1, unit_price: -Number(slip.deductions), line_total: -Number(slip.deductions) }] : []),
+        ...(Number(slip.gosi_employee || 0) > 0 ? [{ description: 'GOSI (employee share)', quantity: 1, unit_price: -Number(slip.gosi_employee), line_total: -Number(slip.gosi_employee) }] : []),
+        ...((det.deductionLines || []).map(l => ({ description: `Deduction: ${l.label}`, quantity: 1, unit_price: -Number(l.amount), line_total: -Number(l.amount) }))),
+        ...(Number(slip.gosi_employer || 0) > 0 ? [{ description: `Employer GOSI cost (company cost, not deducted): ${(Number(slip.gosi_employer) / 100).toFixed(2)}`, quantity: 1, unit_price: 0, line_total: 0 }] : []),
         { description: `Attendance: present ${det.present ?? 0}, absent ${det.absentDays ?? 0}, unpaid leave ${det.unpaidLeaveDays ?? 0}`, quantity: 1, unit_price: 0, line_total: 0 },
       ], contactName: slip.employee_name });
     res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="payslip-${slip.month}.pdf"` }).send(pdf);
@@ -651,7 +783,9 @@ export function registerPhaseC(app, H) {
     res.json({ portal: { companyName: settings.sellerLegalName || settings.displayName, logoDataUrl: settings.logoDataUrl, primaryColor: settings.primaryColor,
       accentColor: settings.accentColor, currencyCode: settings.currencyCode, customerName: p.contact_name,
       zatcaEnabled: settings.zatcaEnabled, vatNumber: settings.vatNumber },
-      invoices: portalInvoices, quotes: quotes.rows, bookings: bookings.rows, tickets: tickets.rows });
+      invoices: portalInvoices, quotes: quotes.rows, bookings: bookings.rows, tickets: tickets.rows,
+      // Phase Q6: Pay now availability (clear setup state when no gateway).
+      onlinePayments: await gatewayPublicState(p.company_id) });
   }));
   app.get('/api/portal/:token/invoices/:id/pdf', wrap(async (req, res) => {
     const p = await portalIdentity(req.params.token);
@@ -1159,7 +1293,7 @@ export function registerPhaseC(app, H) {
     if (a.length !== b.length || !timingSafeEqual(a, b)) return res.status(403).json({ error: 'Invalid cron secret.' });
     const origin = `${req.headers['x-forwarded-proto'] || req.protocol}://${req.headers.host}`;
     const companies = await db.execute({ sql: `SELECT c.id,(SELECT m.user_id FROM memberships m WHERE m.company_id=c.id AND m.role='owner' LIMIT 1) AS owner_id FROM companies c` });
-    const summary = { companies: 0, billing: [], automation: [], queue: null, slaNotified: 0, renewalsNotified: 0, paymentReminders: [] };
+    const summary = { companies: 0, billing: [], automation: [], queue: null, slaNotified: 0, renewalsNotified: 0, paymentReminders: [], recurringInvoices: [], expiryAlerts: [], installmentReminders: [], hrExpiryAlerts: [] };
     for (const company of companies.rows) {
       if (!company.owner_id) continue;
       summary.companies++;
@@ -1170,8 +1304,22 @@ export function registerPhaseC(app, H) {
           summary[key].push({ companyId: company.id, status: r.status });
         } catch (e) { summary[key].push({ companyId: company.id, error: String(e.message || e).slice(0, 200) }); }
       }
+      // Phase Q1: due recurring invoices generate before the reminder
+      // sweep + queue processing, so auto-send entries can deliver in
+      // this same cron run. Idempotent per schedule+period.
+      try { summary.recurringInvoices.push({ companyId: company.id, ...(await sweepRecurringInvoices(company.id, { force: true })) }); }
+      catch (e) { summary.recurringInvoices.push({ companyId: company.id, error: String(e.message || e).slice(0, 200) }); }
       try { summary.paymentReminders.push({ companyId: company.id, ...(await sweepInvoiceReminders(company.id, new Date(), { force: true })) }); }
       catch (e) { summary.paymentReminders.push({ companyId: company.id, error: String(e.message || e).slice(0, 200) }); }
+      // Phase Q2: batch expiry alerts (30d / 7d / expired, deduped per batch).
+      // Phase Q3: overdue installment (qist) reminders, deduped per qist.
+      try { summary.installmentReminders.push({ companyId: company.id, ...(await sweepInstallmentReminders(company.id, { force: true })) }); }
+      catch (e) { summary.installmentReminders.push({ companyId: company.id, error: String(e.message || e).slice(0, 200) }); }
+      try { summary.expiryAlerts.push({ companyId: company.id, ...(await sweepExpiryAlerts(company.id, { force: true })) }); }
+      catch (e) { summary.expiryAlerts.push({ companyId: company.id, error: String(e.message || e).slice(0, 200) }); }
+      // Phase Q5: Iqama/passport/contract expiry bell alerts (90/30/7/expired, deduped).
+      try { summary.hrExpiryAlerts.push({ companyId: company.id, ...(await sweepHrExpiryAlerts(company.id, { force: true })) }); }
+      catch (e) { summary.hrExpiryAlerts.push({ companyId: company.id, error: String(e.message || e).slice(0, 200) }); }
       const overdue = await db.execute({ sql: `SELECT id,number,subject FROM helpdesk_tickets
         WHERE company_id=? AND status IN ('open','in_progress','waiting') AND sla_due_at IS NOT NULL AND sla_due_at<CURRENT_TIMESTAMP`, args: [company.id] });
       for (const t of overdue.rows) {

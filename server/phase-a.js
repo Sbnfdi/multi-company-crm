@@ -10,8 +10,9 @@ import zlib from 'node:zlib';
 import { db } from './db.js';
 import { zatcaQrPayload, zatcaQrDataUrl, isoTimestamp } from './zatca.js';
 import { paidDerivedSql, creditedDerivedSql, pendingDerivedSql, withPaymentSummary, paymentSummaryFrom, invoicePaymentHistory } from './payment-summary.js';
+import { planRestockFromInvoice, planStandaloneReturn, restockOps, restockSummary, planConsumption, consumptionOps, consumptionSummary, sweepExpiryAlerts, serialNumbersSchema, batchAllocationsSchema, trackingModeOf } from './tracking.js';
 
-const cents = n => Math.round(Number(n) * 100);
+const cents = n => Math.round(Number((Number(n) * 100).toFixed(6))); // 2dp money, float-safe
 const today = () => new Date().toISOString().slice(0, 10);
 
 export function rateLimit({ windowMs = 60000, max = 300 } = {}) {
@@ -215,7 +216,8 @@ export function registerPhaseA(app, H) {
   }
   app.get('/api/notifications', auth, wrap(async (req, res) => {
     await generateFollowUpNotifications(req.identity);
-    const r = await db.execute({ sql: 'SELECT id,kind,title,body,link_view,read_at,created_at FROM notifications WHERE company_id=? AND user_id=? ORDER BY created_at DESC LIMIT 100', args: [req.identity.companyId, req.identity.sub] });
+    await sweepExpiryAlerts(req.identity.companyId).catch(e => console.error('expiry sweep failed', e));
+    const r = await db.execute({ sql: 'SELECT id,kind,title,body,link_view,read_at,created_at FROM notifications WHERE company_id=? AND user_id=? ORDER BY created_at DESC,rowid DESC LIMIT 100', args: [req.identity.companyId, req.identity.sub] });
     res.json({ notifications: r.rows, unread: r.rows.filter(n => !n.read_at).length });
   }));
   app.post('/api/notifications/:id/read', auth, wrap(async (req, res) => {
@@ -233,31 +235,45 @@ export function registerPhaseA(app, H) {
   // from the invoice lines in proportion to the credited/refunded amount,
   // capped at what was sold less what earlier credits/refunds restocked,
   // so stock can never be inflated beyond the original sale.
-  async function restockFromInvoice(req, inv, { fraction, sourceType, sourceId, note, reference, productId, quantity }) {
+  async function planRestockItems(req, inv, { fraction, productId, quantity, serialNumbers, batchAllocations }) {
     const wh = await ensureWarehouse(req.identity.companyId, inv.branch_id || null);
     let items = [];
     if (productId && quantity) {
-      const prod = (await db.execute({ sql: 'SELECT id,name,cost_price FROM products WHERE id=? AND company_id=?', args: [productId, req.identity.companyId] })).rows[0];
+      const prod = (await db.execute({ sql: 'SELECT id,name,cost_price,tracking_mode FROM products WHERE id=? AND company_id=?', args: [productId, req.identity.companyId] })).rows[0];
       if (!prod) throw Object.assign(new Error('Restock product not found in this workspace.'), { status: 400 });
       items = [{ prod, qty: Number(quantity) }];
     } else {
-      const lines = (await db.execute({ sql: `SELECT il.product_id,SUM(il.quantity) AS qty,p.name,p.cost_price FROM invoice_lines il JOIN products p ON p.id=il.product_id AND p.company_id=? WHERE il.invoice_id=? AND il.product_id IS NOT NULL GROUP BY il.product_id`, args: [req.identity.companyId, inv.id] })).rows;
+      const lines = (await db.execute({ sql: `SELECT il.product_id,SUM(il.quantity) AS qty,p.name,p.cost_price,p.tracking_mode FROM invoice_lines il JOIN products p ON p.id=il.product_id AND p.company_id=? WHERE il.invoice_id=? AND il.product_id IS NOT NULL GROUP BY il.product_id`, args: [req.identity.companyId, inv.id] })).rows;
       for (const line of lines) {
         const prior = Number((await db.execute({ sql: `SELECT COALESCE(SUM(quantity),0) AS q FROM stock_movements WHERE company_id=? AND product_id=? AND source_type IN ('credit_restock','refund_restock') AND source_id LIKE ?`, args: [req.identity.companyId, line.product_id, `${inv.id}:%`] })).rows[0].q);
         const remaining = Math.max(0, Number(line.qty) - prior);
         const qty = Math.min(remaining, Math.round(Number(line.qty) * Math.min(1, Math.max(0, fraction)) * 1000) / 1000);
-        if (qty > 0) items.push({ prod: { id: line.product_id, name: line.name, cost_price: line.cost_price }, qty });
+        if (qty > 0) items.push({ prod: { id: line.product_id, name: line.name, cost_price: line.cost_price, tracking_mode: line.tracking_mode }, qty });
       }
     }
+    // Phase Q2: plan every tracked restock first (exact serials / original
+    // batches), so a bad serial never leaves a half-restocked return.
+    for (const item of items) {
+      item.trackingPlan = await planRestockFromInvoice(req.identity.companyId, inv.id, item.prod, item.qty,
+        { serialNumbers: productId && item.prod.id === productId ? serialNumbers : undefined,
+          batchAllocations: productId && item.prod.id === productId ? batchAllocations : undefined });
+    }
+    return { wh, items };
+  }
+  async function applyRestockItems(req, inv, planned, { sourceType, sourceId, note, reference }) {
+    const { wh, items } = planned;
     let cogsBack = 0;
-    for (const { prod, qty } of items) {
-      await db.execute({ sql: `INSERT INTO stock_movements(id,company_id,product_id,warehouse_id,branch_id,quantity,kind,note,reference,created_by,source_type,source_id) VALUES(?,?,?,?,?,?,'adjustment',?,?,?,?,?)`,
-        args: [randomUUID(), req.identity.companyId, prod.id, wh.id, wh.branch_id, qty, note, reference, req.identity.sub, sourceType, `${inv.id}:${sourceId}`] });
+    for (const { prod, qty, trackingPlan } of items) {
+      await db.batch([
+        { sql: `INSERT INTO stock_movements(id,company_id,product_id,warehouse_id,branch_id,quantity,kind,note,reference,created_by,source_type,source_id) VALUES(?,?,?,?,?,?,'adjustment',?,?,?,?,?)`,
+          args: [randomUUID(), req.identity.companyId, prod.id, wh.id, wh.branch_id, qty, note, reference, req.identity.sub, sourceType, `${inv.id}:${sourceId}`] },
+        ...restockOps(req.identity, prod, wh, trackingPlan, { sourceType, sourceId, invoiceId: inv.id }),
+      ], 'write');
       await addCostLayer(req.identity.companyId, prod.id, wh.id, qty, prod.cost_price, reference);
       cogsBack += Math.round(Number(prod.cost_price) * qty);
     }
     if (cogsBack > 0) await postJournal(req.identity, { description: `COGS reversal ${reference}`, sourceType: `${sourceType}_cogs`, sourceId, lines: [{ code: '1200', debit: cogsBack }, { code: '5000', credit: cogsBack }] });
-    return items.map(({ prod, qty }) => ({ productId: prod.id, name: prod.name, quantity: qty }));
+    return items.map(({ prod, qty, trackingPlan }) => ({ productId: prod.id, name: prod.name, quantity: qty, trackingMode: trackingModeOf(prod), tracking: restockSummary(trackingPlan) }));
   }
 
   // ---------- credit notes + reminders ----------
@@ -269,7 +285,8 @@ export function registerPhaseA(app, H) {
   app.post('/api/invoices/:id/credit-notes', auth, permit('owner', 'admin', 'manager', 'accountant'), wrap(async (req, res) => {
     const p = z.object({ amount: z.number().positive().max(100000000), reason: z.string().trim().max(400).optional(),
       apply: z.boolean().default(true), restock: z.boolean().default(false),
-      productId: z.string().uuid().optional(), quantity: z.number().positive().optional() }).safeParse(req.body);
+      productId: z.string().uuid().optional(), quantity: z.number().positive().optional(),
+      serialNumbers: serialNumbersSchema, batchAllocations: batchAllocationsSchema }).safeParse(req.body);
     if (!p.success) return res.status(400).json({ error: 'Enter a positive credit amount.' });
     const scope = branchClause(req.identity);
     let inv = (await db.execute({ sql: `SELECT i.*, ${paidDerivedSql('i')} AS paid_derived, ${creditedDerivedSql('i')} AS credited_derived FROM invoices i WHERE i.id=? AND i.company_id=?${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
@@ -278,6 +295,9 @@ export function registerPhaseA(app, H) {
     const amount = cents(p.data.amount), balance = Number(inv.total) - Number(inv.paid) - Number(inv.credited || 0);
     if (amount > Number(inv.total) - Number(inv.credited || 0)) return res.status(400).json({ error: 'Credit cannot exceed the invoice total less earlier credits.' });
     const taxAmount = Number(inv.tax) > 0 ? Math.round(amount * Number(inv.tax) / Number(inv.total)) : 0;
+    // Validate tracked restock (serials/batches) before issuing the credit.
+    const plannedRestock = p.data.restock ? await planRestockItems(req, inv, { fraction: Number(inv.total) > 0 ? amount / Number(inv.total) : 0,
+      productId: p.data.productId, quantity: p.data.quantity, serialNumbers: p.data.serialNumbers, batchAllocations: p.data.batchAllocations }) : null;
     const id = randomUUID(), number = await numberFor(req.identity.companyId, 'credit_notes', 'CN');
     await db.execute({ sql: 'INSERT INTO credit_notes(id,company_id,branch_id,invoice_id,number,amount,tax_amount,reason,status,restock,created_by,applied_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
       args: [id, req.identity.companyId, inv.branch_id, inv.id, number, amount, taxAmount, p.data.reason || '', p.data.apply ? 'applied' : 'issued', p.data.restock ? 1 : 0, req.identity.sub, p.data.apply ? new Date().toISOString() : null] });
@@ -291,12 +311,16 @@ export function registerPhaseA(app, H) {
     lines.push({ code: '1100', credit: amount });
     await postJournal(req.identity, { description: `Credit note ${number} for ${inv.number}`, sourceType: 'credit_note', sourceId: id, lines: lines.filter(l => (l.debit || l.credit) > 0) });
     let restocked = [];
-    if (p.data.restock) restocked = await restockFromInvoice(req, inv, { fraction: Number(inv.total) > 0 ? amount / Number(inv.total) : 0,
-      sourceType: 'credit_restock', sourceId: id, note: `Credit note ${number} return`, reference: number,
-      productId: p.data.productId, quantity: p.data.quantity });
+    if (plannedRestock) restocked = await applyRestockItems(req, inv, plannedRestock, {
+      sourceType: 'credit_restock', sourceId: id, note: `Credit note ${number} return`, reference: number });
     await audit(req.identity, 'credit_note_issued', 'invoices', inv.id, `${number} amount=${amount}`);
     const creditedAfter = Number(inv.credited || 0) + (p.data.apply ? amount : 0);
-    res.status(201).json({ creditNote: { id, number, amount, taxAmount, status: p.data.apply ? 'applied' : 'issued', invoiceBalance: Math.max(0, balance - (p.data.apply ? amount : 0)), paid: Number(inv.paid), pending: Math.max(0, balance - (p.data.apply ? amount : 0)), paymentSummary: paymentSummaryFrom({ total: inv.total, paid: inv.paid, credited: creditedAfter, status: inv.status }), restocked } });
+    // Phase Q8: ZATCA Phase 2 auto-submit for the credit note when the
+    // company onboarded + enabled it (dynamic import avoids a cycle).
+    const zatcaPhase2 = await import('./zatca-phase2.js')
+      .then(m => m.maybeAutoSubmitZatca(req.identity, { creditNoteId: id, invoiceId: inv.id }))
+      .catch(() => null);
+    res.status(201).json({ creditNote: { zatcaPhase2, id, number, amount, taxAmount, status: p.data.apply ? 'applied' : 'issued', invoiceBalance: Math.max(0, balance - (p.data.apply ? amount : 0)), paid: Number(inv.paid), pending: Math.max(0, balance - (p.data.apply ? amount : 0)), paymentSummary: paymentSummaryFrom({ total: inv.total, paid: inv.paid, credited: creditedAfter, status: inv.status }), restocked } });
   }));
   app.get('/api/invoices/reminders/list', auth, wrap(async (req, res) => {
     const scope = branchClause(req.identity, 'i.');
@@ -371,7 +395,8 @@ export function registerPhaseA(app, H) {
   }));
   app.post('/api/pos/refunds', auth, permit('owner', 'admin', 'manager', 'cashier'), wrap(async (req, res) => {
     const p = z.object({ invoiceId: z.string().uuid(), amount: z.number().positive().max(100000000), method: z.enum(['cash', 'card', 'bank', 'other']).default('cash'),
-      reason: z.string().trim().max(400).optional(), restock: z.boolean().default(false), productId: z.string().uuid().optional(), quantity: z.number().positive().optional() }).safeParse(req.body);
+      reason: z.string().trim().max(400).optional(), restock: z.boolean().default(false), productId: z.string().uuid().optional(), quantity: z.number().positive().optional(),
+      serialNumbers: serialNumbersSchema, batchAllocations: batchAllocationsSchema }).safeParse(req.body);
     if (!p.success) return res.status(400).json({ error: 'Choose a sale and a positive refund amount.' });
     const scope = branchClause(req.identity);
     let inv = (await db.execute({ sql: `SELECT i.*, ${paidDerivedSql('i')} AS paid_derived, ${creditedDerivedSql('i')} AS credited_derived FROM invoices i WHERE i.id=? AND i.company_id=?${scope.sql}`, args: [p.data.invoiceId, req.identity.companyId, ...scope.args] })).rows[0];
@@ -380,6 +405,8 @@ export function registerPhaseA(app, H) {
     const amount = cents(p.data.amount);
     // inv.paid is derived net (payments - earlier refunds), so it is the cap.
     if (amount > Number(inv.paid)) return res.status(400).json({ error: 'Refund cannot exceed the amount paid less earlier refunds.' });
+    const plannedRestock = p.data.restock ? await planRestockItems(req, inv, { fraction: Number(inv.total) > 0 ? amount / Number(inv.total) : 0,
+      productId: p.data.productId, quantity: p.data.quantity, serialNumbers: p.data.serialNumbers, batchAllocations: p.data.batchAllocations }) : null;
     const drawer = (await db.execute({ sql: "SELECT id FROM pos_drawer_sessions WHERE company_id=? AND opened_by=? AND status='open' LIMIT 1", args: [req.identity.companyId, req.identity.sub] })).rows[0];
     const id = randomUUID();
     await db.execute({ sql: 'INSERT INTO pos_refunds(id,company_id,branch_id,invoice_id,amount,method,reason,restocked,drawer_session_id,created_by) VALUES(?,?,?,?,?,?,?,?,?,?)',
@@ -391,9 +418,8 @@ export function registerPhaseA(app, H) {
     await postJournal(req.identity, { description: `POS refund ${inv.number}`, sourceType: 'pos_refund', sourceId: id,
       lines: [{ code: '4000', debit: amount - refundVat }, ...(refundVat ? [{ code: '2100', debit: refundVat }] : []), { code: '1000', credit: amount }].filter(l => (l.debit || l.credit) > 0) });
     let restocked = [];
-    if (p.data.restock) restocked = await restockFromInvoice(req, inv, { fraction: Number(inv.total) > 0 ? amount / Number(inv.total) : 0,
-      sourceType: 'refund_restock', sourceId: id, note: 'POS refund restock', reference: inv.number,
-      productId: p.data.productId, quantity: p.data.quantity });
+    if (plannedRestock) restocked = await applyRestockItems(req, inv, plannedRestock, {
+      sourceType: 'refund_restock', sourceId: id, note: 'POS refund restock', reference: inv.number });
     await audit(req.identity, 'pos_refund', 'invoices', inv.id, `amount=${amount}`);
     res.status(201).json({ refund: { id, amount, method: p.data.method, invoiceStatus: status, paid, pending: Math.max(0, Number(inv.total) - paid - Number(inv.credited || 0)), paymentSummary: paymentSummaryFrom({ total: inv.total, paid, credited: inv.credited, status }), restocked } });
   }));
@@ -407,14 +433,15 @@ export function registerPhaseA(app, H) {
       db.execute({ sql: 'SELECT id,amount,method,reference,note,payment_date,created_at FROM payments WHERE invoice_id=? AND company_id=? ORDER BY created_at', args: [inv.id, req.identity.companyId] }),
       db.execute({ sql: 'SELECT amount,method,created_at FROM pos_refunds WHERE invoice_id=? AND company_id=?', args: [inv.id, req.identity.companyId] }),
       getCompanySettings(req.identity.companyId)]);
+    const tracking = (await db.execute({ sql: `SELECT a.product_id,p.name AS product_name,a.kind,a.quantity,a.returned_quantity,s.serial_number,b.batch_code,b.expiry_date FROM stock_allocations a JOIN products p ON p.id=a.product_id LEFT JOIN stock_serials s ON s.id=a.serial_id LEFT JOIN stock_batches b ON b.id=a.batch_id WHERE a.company_id=? AND a.invoice_id=? ORDER BY a.created_at,a.rowid`, args: [req.identity.companyId, inv.id] })).rows;
     const zatcaQrImage = inv.zatca_qr ? await zatcaQrDataUrl(inv.zatca_qr) : null;
     const full = withPaymentSummary(inv);
-    res.json({ receipt: { invoice: { ...full, zatca_qr_image: zatcaQrImage }, paymentSummary: full.paymentSummary, paymentHistory: await invoicePaymentHistory(req.identity.companyId, full), lines: lines.rows, payments: payments.rows, refunds: refunds.rows, settings } });
+    res.json({ receipt: { invoice: { ...full, zatca_qr_image: zatcaQrImage }, paymentSummary: full.paymentSummary, paymentHistory: await invoicePaymentHistory(req.identity.companyId, full), lines: lines.rows, payments: payments.rows, refunds: refunds.rows, tracking, settings } });
   }));
 
   // ---------- inventory: reservations, returns, low stock, cost layers ----------
   app.get('/api/inventory/low-stock', auth, wrap(async (req, res) => {
-    const r = await db.execute({ sql: `SELECT p.id,p.name,p.sku,p.reorder_point,COALESCE(SUM(sm.quantity),0) AS on_hand,
+    const r = await db.execute({ sql: `SELECT p.id,p.name,p.sku,p.reorder_point,p.tracking_mode,(SELECT MIN(b.expiry_date) FROM stock_batches b WHERE b.company_id=p.company_id AND b.product_id=p.id AND b.quantity_remaining>0) AS nearest_expiry,COALESCE(SUM(sm.quantity),0) AS on_hand,
       COALESCE((SELECT SUM(quantity) FROM stock_reservations WHERE company_id=p.company_id AND product_id=p.id AND status='active'),0) AS reserved
       FROM products p LEFT JOIN stock_movements sm ON sm.product_id=p.id AND sm.company_id=p.company_id
       WHERE p.company_id=? AND p.is_active=1 GROUP BY p.id HAVING on_hand<=p.reorder_point ORDER BY on_hand`, args: [req.identity.companyId] });
@@ -448,40 +475,69 @@ export function registerPhaseA(app, H) {
       const scope = branchClause(req.identity);
       const r0 = (await db.execute({ sql: `SELECT * FROM stock_reservations WHERE id=? AND company_id=? AND status='active'${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
       if (!r0) return res.status(404).json({ error: 'Active reservation not found.' });
+      let tracking = null;
       if (action === 'fulfil') {
-        await db.execute({ sql: `INSERT INTO stock_movements(id,company_id,product_id,warehouse_id,branch_id,quantity,kind,note,reference,created_by) VALUES(?,?,?,?,?,?,'sale',?,?,?)`,
-          args: [randomUUID(), req.identity.companyId, r0.product_id, r0.warehouse_id, r0.branch_id, -Number(r0.quantity), 'Reservation fulfilled', r0.reference_id || r0.id, req.identity.sub] });
-        const prod = (await db.execute({ sql: 'SELECT cost_price FROM products WHERE id=?', args: [r0.product_id] })).rows[0];
+        const prod = (await db.execute({ sql: 'SELECT id,name,cost_price,tracking_mode FROM products WHERE id=? AND company_id=?', args: [r0.product_id, req.identity.companyId] })).rows[0];
+        const wh = (await db.execute({ sql: 'SELECT id,name,branch_id FROM warehouses WHERE id=? AND company_id=?', args: [r0.warehouse_id, req.identity.companyId] })).rows[0]
+          || { id: r0.warehouse_id, name: 'Warehouse', branch_id: r0.branch_id };
+        const settings = await getCompanySettings(req.identity.companyId);
+        const plan = await planConsumption(req.identity.companyId, wh, prod, Number(r0.quantity), {},
+          { purpose: 'other', expiredBlocked: settings.expiredStockBlocked !== false });
+        tracking = consumptionSummary(plan);
+        await db.batch([
+          { sql: `INSERT INTO stock_movements(id,company_id,product_id,warehouse_id,branch_id,quantity,kind,note,reference,created_by) VALUES(?,?,?,?,?,?,'sale',?,?,?)`,
+            args: [randomUUID(), req.identity.companyId, r0.product_id, r0.warehouse_id, r0.branch_id, -Number(r0.quantity), 'Reservation fulfilled', r0.reference_id || r0.id, req.identity.sub] },
+          ...consumptionOps(req.identity, prod, wh, plan, { kind: 'reservation', sourceType: 'reservation', sourceId: r0.id }),
+        ], 'write');
         await fifoConsume(req.identity.companyId, r0.product_id, r0.warehouse_id, Number(r0.quantity), prod?.cost_price || 0);
       }
       await db.execute({ sql: 'UPDATE stock_reservations SET status=?,resolved_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=?', args: [action === 'release' ? 'released' : 'fulfilled', r0.id, req.identity.companyId] });
-      res.json({ ok: true, status: action === 'release' ? 'released' : 'fulfilled' });
+      res.json({ ok: true, status: action === 'release' ? 'released' : 'fulfilled', tracking });
     }));
   }
   app.post('/api/inventory/returns', auth, permit('owner', 'admin', 'manager', 'cashier', 'accountant'), wrap(async (req, res) => {
     const p = z.object({ productId: z.string().uuid(), quantity: z.number().positive().max(1000000), warehouseId: z.string().uuid().optional(),
-      reason: z.string().trim().max(400).optional(), exchangeProductId: z.string().uuid().optional(), exchangeQuantity: z.number().positive().optional() }).safeParse(req.body);
-    if (!p.success) return res.status(400).json({ error: 'Choose the returned product and quantity.' });
-    const prod = (await db.execute({ sql: 'SELECT id,cost_price FROM products WHERE id=? AND company_id=?', args: [p.data.productId, req.identity.companyId] })).rows[0];
+      reason: z.string().trim().max(400).optional(), exchangeProductId: z.string().uuid().optional(), exchangeQuantity: z.number().positive().optional(),
+      serialNumbers: serialNumbersSchema, batchCode: z.string().trim().min(1).max(80).optional(),
+      expiryDate: z.string().date().optional(), batchId: z.string().uuid().optional(),
+      exchangeSerialNumbers: serialNumbersSchema, exchangeBatchAllocations: batchAllocationsSchema }).safeParse(req.body);
+    if (!p.success) return res.status(400).json({ error: p.error.issues[0]?.message || 'Choose the returned product and quantity.' });
+    const prod = (await db.execute({ sql: 'SELECT id,name,cost_price,tracking_mode FROM products WHERE id=? AND company_id=?', args: [p.data.productId, req.identity.companyId] })).rows[0];
     if (!prod) return res.status(404).json({ error: 'Product not found in this workspace.' });
     const wh = p.data.warehouseId
-      ? (await db.execute({ sql: 'SELECT id,branch_id FROM warehouses WHERE id=? AND company_id=?', args: [p.data.warehouseId, req.identity.companyId] })).rows[0]
+      ? (await db.execute({ sql: 'SELECT id,name,branch_id FROM warehouses WHERE id=? AND company_id=?', args: [p.data.warehouseId, req.identity.companyId] })).rows[0]
       : await ensureWarehouse(req.identity.companyId, req.identity.branchId || null);
     if (!wh) return res.status(400).json({ error: 'Choose a warehouse in this workspace.' });
-    await db.execute({ sql: `INSERT INTO stock_movements(id,company_id,product_id,warehouse_id,branch_id,quantity,kind,note,created_by) VALUES(?,?,?,?,?,?,'adjustment',?,?)`,
-      args: [randomUUID(), req.identity.companyId, prod.id, wh.id, wh.branch_id, p.data.quantity, `Customer return${p.data.reason ? ': ' + p.data.reason : ''}`, req.identity.sub] });
-    await addCostLayer(req.identity.companyId, prod.id, wh.id, p.data.quantity, prod.cost_price, 'customer-return');
-    let exchanged = false;
+    // Plan return + exchange before writing anything.
+    const returnPlan = await planStandaloneReturn(req.identity.companyId, wh, prod, p.data.quantity, p.data);
+    let exchange = null;
     if (p.data.exchangeProductId && p.data.exchangeQuantity) {
-      const ex = (await db.execute({ sql: 'SELECT id,cost_price FROM products WHERE id=? AND company_id=?', args: [p.data.exchangeProductId, req.identity.companyId] })).rows[0];
+      const ex = (await db.execute({ sql: 'SELECT id,name,cost_price,tracking_mode FROM products WHERE id=? AND company_id=?', args: [p.data.exchangeProductId, req.identity.companyId] })).rows[0];
       if (!ex) return res.status(404).json({ error: 'Exchange product not found.' });
-      await db.execute({ sql: `INSERT INTO stock_movements(id,company_id,product_id,warehouse_id,branch_id,quantity,kind,note,created_by) VALUES(?,?,?,?,?,?,'sale',?,?)`,
-        args: [randomUUID(), req.identity.companyId, ex.id, wh.id, wh.branch_id, -p.data.exchangeQuantity, 'Customer exchange out', req.identity.sub] });
-      await fifoConsume(req.identity.companyId, ex.id, wh.id, p.data.exchangeQuantity, ex.cost_price);
-      exchanged = true;
+      const settings = await getCompanySettings(req.identity.companyId);
+      const plan = await planConsumption(req.identity.companyId, wh, ex, p.data.exchangeQuantity,
+        { serialNumbers: p.data.exchangeSerialNumbers, batchAllocations: p.data.exchangeBatchAllocations },
+        { purpose: 'sale', expiredBlocked: settings.expiredStockBlocked !== false });
+      exchange = { ex, plan };
     }
-    await audit(req.identity, 'customer_return', 'products', prod.id, `qty=${p.data.quantity} exchange=${exchanged}`);
-    res.status(201).json({ ok: true, restocked: p.data.quantity, exchanged });
+    await db.batch([
+      { sql: `INSERT INTO stock_movements(id,company_id,product_id,warehouse_id,branch_id,quantity,kind,note,created_by) VALUES(?,?,?,?,?,?,'adjustment',?,?)`,
+        args: [randomUUID(), req.identity.companyId, prod.id, wh.id, wh.branch_id, p.data.quantity, `Customer return${p.data.reason ? ': ' + p.data.reason : ''}`, req.identity.sub] },
+      ...restockOps(req.identity, prod, wh, returnPlan, { sourceType: 'customer_return', sourceId: null }),
+    ], 'write');
+    await addCostLayer(req.identity.companyId, prod.id, wh.id, p.data.quantity, prod.cost_price, 'customer-return');
+    if (exchange) {
+      await db.batch([
+        { sql: `INSERT INTO stock_movements(id,company_id,product_id,warehouse_id,branch_id,quantity,kind,note,created_by) VALUES(?,?,?,?,?,?,'sale',?,?)`,
+          args: [randomUUID(), req.identity.companyId, exchange.ex.id, wh.id, wh.branch_id, -p.data.exchangeQuantity, 'Customer exchange out', req.identity.sub] },
+        ...consumptionOps(req.identity, exchange.ex, wh, exchange.plan, { kind: 'exchange', sourceType: 'customer_exchange', sourceId: null }),
+      ], 'write');
+      await fifoConsume(req.identity.companyId, exchange.ex.id, wh.id, p.data.exchangeQuantity, exchange.ex.cost_price);
+    }
+    await audit(req.identity, 'customer_return', 'products', prod.id, `qty=${p.data.quantity} exchange=${!!exchange}`);
+    res.status(201).json({ ok: true, restocked: p.data.quantity, exchanged: !!exchange,
+      trackingMode: trackingModeOf(prod), tracking: restockSummary(returnPlan),
+      exchangeTracking: exchange ? consumptionSummary(exchange.plan) : null });
   }));
   app.get('/api/inventory/cost-layers', auth, permit('owner', 'admin', 'manager', 'accountant'), wrap(async (req, res) => {
     const r = await db.execute({ sql: `SELECT cl.*,p.name AS product_name,w.name AS warehouse_name FROM cost_layers cl JOIN products p ON p.id=cl.product_id JOIN warehouses w ON w.id=cl.warehouse_id WHERE cl.company_id=? AND cl.quantity_remaining>0 ORDER BY cl.created_at LIMIT 300`, args: [req.identity.companyId] });

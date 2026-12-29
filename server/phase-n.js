@@ -45,6 +45,9 @@ export function registerPhaseN(app, { auth, branchClause }) {
                   SUM(CASE WHEN ${pendingDerivedSql('i')}>0 AND ${paidDerivedSql('i')}<=0 THEN 1 ELSE 0 END) AS unpaid_count,
                   SUM(CASE WHEN ${pendingDerivedSql('i')}>0 AND ((i.payment_deadline IS NOT NULL AND i.payment_deadline < datetime('now')) OR (i.payment_deadline IS NULL AND i.due_date IS NOT NULL AND i.due_date < date('now'))) THEN 1 ELSE 0 END) AS overdue_count,
                   COALESCE(SUM(CASE WHEN ${pendingDerivedSql('i')}>0 THEN ${pendingDerivedSql('i')} ELSE 0 END),0) AS pending_total,
+                  COALESCE(SUM(CASE WHEN ${pendingDerivedSql('i')}>0 AND ${paidDerivedSql('i')}>0 THEN ${pendingDerivedSql('i')} ELSE 0 END),0) AS partial_pending_total,
+                  COALESCE(SUM(CASE WHEN ${pendingDerivedSql('i')}>0 AND ${paidDerivedSql('i')}<=0 THEN ${pendingDerivedSql('i')} ELSE 0 END),0) AS unpaid_pending_total,
+                  COALESCE(SUM(CASE WHEN ${pendingDerivedSql('i')}<=0 THEN i.total ELSE 0 END),0) AS paid_invoice_total,
                   COALESCE(SUM(CASE WHEN ${pendingDerivedSql('i')}>0 AND ((i.payment_deadline IS NOT NULL AND i.payment_deadline < datetime('now')) OR (i.payment_deadline IS NULL AND i.due_date IS NOT NULL AND i.due_date < date('now'))) THEN ${pendingDerivedSql('i')} ELSE 0 END),0) AS overdue_total,
                   COALESCE(SUM(i.total),0) AS invoiced_total,
                   COALESCE(SUM(${paidDerivedSql('i')}),0) AS paid_total
@@ -132,7 +135,9 @@ export function registerPhaseN(app, { auth, branchClause }) {
         invoiceStatus: can('invoices') ? {
           paid: num(st.paid_count), partial: num(st.partial_count),
           unpaid: num(st.unpaid_count), overdue: num(st.overdue_count),
-          pendingTotal: num(st.pending_total), overdueTotal: num(st.overdue_total),
+          pendingTotal: num(st.pending_total), partialPendingTotal: num(st.partial_pending_total),
+          unpaidPendingTotal: num(st.unpaid_pending_total), paidInvoiceTotal: num(st.paid_invoice_total),
+          overdueTotal: num(st.overdue_total),
           invoicedTotal: num(st.invoiced_total), paidTotal: num(st.paid_total),
         } : null,
         pipeline: can('crm') ? pipeline.rows.map(r => ({ stage: r.stage, total: num(r.total), count: num(r.count) })) : null,

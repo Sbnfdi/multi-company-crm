@@ -38,7 +38,7 @@ function useGraphs(req, days) {
 
 function TrendChart({ trend, money, showExpenses }) {
   const [hover, setHover] = useState(-1);
-  const W = 720, H = 240, PAD = { l: 8, r: 8, t: 14, b: 26 };
+  const W = 720, H = 240, PAD = { l: 14, r: 14, t: 14, b: 26 };
   const max = Math.max(1, ...trend.flatMap(r => [r.sales, r.collected, showExpenses ? r.expenses : 0]));
   const x = i => PAD.l + (trend.length <= 1 ? (W - PAD.l - PAD.r) / 2 : i / (trend.length - 1) * (W - PAD.l - PAD.r));
   const y = v => H - PAD.b - (v / max) * (H - PAD.t - PAD.b);
@@ -83,7 +83,10 @@ function TrendChart({ trend, money, showExpenses }) {
           </g>
         )}
         {labelIdx.map(i => (
-          <text key={i} x={x(i)} y={H - 6} textAnchor="middle" className="graph-axis">{fmtDay(trend[i].day)}</text>
+          // Edge labels anchor inward so 90-day axis dates never clip.
+          <text key={i} x={x(i)} y={H - 6}
+            textAnchor={i === 0 ? 'start' : i === trend.length - 1 ? 'end' : 'middle'}
+            className="graph-axis">{fmtDay(trend[i].day)}</text>
         ))}
       </svg>
       {active && (
@@ -226,9 +229,12 @@ export default function OverviewGraphs({ req, money, onOpen }) {
             <GraphPanel overline="BILLING HEALTH" title="Invoice status" icon={ReceiptText}>
               {status.paid + status.partial + status.unpaid > 0 ? (
                 <Donut money={money} parts={[
-                  { key: 'paid', label: 'Paid', count: status.paid, amount: status.paidTotal },
-                  { key: 'partial', label: 'Partially paid', count: status.partial },
-                  { key: 'unpaid', label: 'Unpaid', count: status.unpaid, amount: status.pendingTotal },
+                  { key: 'paid', label: 'Paid', count: status.paid, amount: status.paidInvoiceTotal ?? status.paidTotal },
+                  // Pending amount belongs to the segment it is pending on:
+                  // partial pending under Partially paid, unpaid pending
+                  // under Unpaid (was: whole pending total under Unpaid).
+                  { key: 'partial', label: 'Partially paid', count: status.partial, amount: status.partialPendingTotal },
+                  { key: 'unpaid', label: 'Unpaid', count: status.unpaid, amount: status.unpaidPendingTotal },
                   { key: 'overdue', label: 'Overdue', count: status.overdue, amount: status.overdueTotal },
                 ]} />
               ) : <GraphEmpty text="No invoices yet — billing health will appear here." />}

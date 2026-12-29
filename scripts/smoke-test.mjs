@@ -27,14 +27,83 @@ async function req(path, { method = 'GET', token, body } = {}) {
   return { status: r.status, data };
 }
 
-// Local mock provider (WhatsApp Graph + generic email/SMS APIs). Captures
-// requests so tests can prove which company's credentials were used.
+// Local mock provider (WhatsApp Graph + generic email/SMS APIs + Phase Q6
+// Moyasar/Stripe gateway APIs). Captures requests so tests can prove which
+// company's credentials were used and what payloads were sent.
 const captures = [];
+const mockGatewayState = { moyasar: new Map(), stripe: new Map(), seq: 0 };
 const mock = createServer((req, res) => {
   let raw = ''; req.on('data', d => { raw += d; }); req.on('end', () => {
     let body = {}; try { body = JSON.parse(raw || '{}'); } catch {}
-    captures.push({ method: req.method, path: req.url.split('?')[0], auth: req.headers.authorization || '', body });
+    const path = req.url.split('?')[0];
+    captures.push({ method: req.method, path, auth: req.headers.authorization || '', body, raw, otp: req.headers.otp || '', clearanceStatus: req.headers['clearance-status'] || '', acceptVersion: req.headers['accept-version'] || '',
+      idempotencyKey: req.headers['idempotency-key'] || '' });
     res.setHeader('Content-Type', 'application/json');
+    const mockBaseNow = `http://127.0.0.1:${mock.address().port}`;
+    // Phase Q6 Moyasar invoice API.
+    if (req.method === 'POST' && path === '/v1/invoices') {
+      const id = `moy_inv_${++mockGatewayState.seq}`;
+      mockGatewayState.moyasar.set(id, { id, amount: body.amount, currency: body.currency, status: 'initiated' });
+      return res.end(JSON.stringify({ id, status: 'initiated', amount: body.amount,
+        url: `${mockBaseNow}/moyasar-checkout/${id}` }));
+    }
+    if (req.method === 'GET' && path.startsWith('/v1/invoices/')) {
+      const inv = mockGatewayState.moyasar.get(path.split('/').pop()) || {};
+      return res.end(JSON.stringify({ ...inv, status: 'paid' }));
+    }
+    // Phase Q6 Stripe Checkout Sessions API (form-encoded).
+    if (req.method === 'POST' && path === '/v1/checkout/sessions') {
+      const form = new URLSearchParams(raw);
+      const id = `cs_test_${++mockGatewayState.seq}`;
+      mockGatewayState.stripe.set(id, { id, amount_total: Number(form.get('line_items[0][price_data][unit_amount]')),
+        payment_status: 'paid', payment_intent: `pi_test_${mockGatewayState.seq}` });
+      return res.end(JSON.stringify({ id, url: `${mockBaseNow}/stripe-checkout/${id}` }));
+    }
+    if (req.method === 'GET' && path.startsWith('/v1/checkout/sessions/')) {
+      const session = mockGatewayState.stripe.get(path.split('/').pop()) || {};
+      return res.end(JSON.stringify(session));
+    }
+
+    // Phase Q8 ZATCA Fatoora APIs (mocked; fixture cert is a throwaway
+    // self-signed secp256k1 cert, public part only).
+    if (path.startsWith('/zatca/')) {
+      const FIXTURE_TOKEN = 'LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUIzekNDQVlhZ0F3SUJBZ0lVTDROYVNrNlIwQlphd2dLc29pSDcrUzJFak9zd0NnWUlLb1pJemowRUF3SXcKUnpFTE1Ba0dBMVVFQmhNQ1UwRXhGakFVQmdOVkJBb01EVTF2WTJzZ1drRlVRMEVnUTBFeElEQWVCZ05WQkFNTQpGMDF2WTJzZ1drRlVRMEVnVkdWamFHNXBZMkZzSUVOQk1CNFhEVEkyTVRJeU9URTJNemN4T0ZvWERUTTJNVEl5Ck5qRTJNemN4T0Zvd1J6RUxNQWtHQTFVRUJoTUNVMEV4RmpBVUJnTlZCQW9NRFUxdlkyc2dXa0ZVUTBFZ1EwRXgKSURBZUJnTlZCQU1NRjAxdlkyc2dXa0ZVUTBFZ1ZHVmphRzVwWTJGc0lFTkJNRll3RUFZSEtvWkl6ajBDQVFZRgpLNEVFQUFvRFFnQUVQWkROcTJWMWlYMHMwVlNneXlqU1l5RFg1RGxrOE1hby9uYjVzcEhLeXZDZ0FrOGlPRTVWCnBNNjhZcGZtYWdQVTQ2bVhsZW56ZS9VaHQzWWtJU3hZbDZOVE1GRXdIUVlEVlIwT0JCWUVGSHZYWVNlRWFXbkoKQmlLbW4xS2VXWDdWK3FhaU1COEdBMVVkSXdRWU1CYUFGSHZYWVNlRWFXbkpCaUttbjFLZVdYN1YrcWFpTUE4RwpBMVVkRXdFQi93UUZNQU1CQWY4d0NnWUlLb1pJemowRUF3SURSd0F3UkFJZ0pxR1NTYUY1YUxmN3hhTFRIT016CjVnMEJ1Ykd6ei9MOG03dE52SkxrY0t3Q0lFWTBkTEdrcUw3R3FkQURUaFVSNXRJclluMUhrSDhtdjZ5K1lQYy8KajBXNwotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg==';
+      const xml = body.invoice ? Buffer.from(body.invoice, 'base64').toString('utf8') : '';
+      const reject = xml.includes('MockReject');
+      const validationResults = reject
+        ? { errorMessages: [{ code: 'BR-KSA-TEST', message: 'Mock rejection' }], warningMessages: [] }
+        : { errorMessages: [], warningMessages: [{ code: 'WARN-1', message: 'Mock warning' }] };
+      if (req.method === 'POST' && path === '/zatca/compliance') {
+        if (req.headers.otp !== '123456') { res.statusCode = 400;
+          return res.end(JSON.stringify({ validationResults: { errorMessages: [{ code: 'OTP', message: 'Invalid OTP' }] } })); }
+        return res.end(JSON.stringify({ requestID: 'mock-req-1', dispositionMessage: 'ISSUED',
+          binarySecurityToken: FIXTURE_TOKEN, secret: 'mock-compliance-secret' }));
+      }
+      if (req.method === 'POST' && path === '/zatca/compliance/invoices') {
+        if (!xml.includes('SAMPLE-')) { res.statusCode = 400;
+          return res.end(JSON.stringify({ validationResults: { errorMessages: [{ code: 'SAMPLE', message: 'Not a sample' }] } })); }
+        return res.end(JSON.stringify({ validationResults: { errorMessages: [], warningMessages: [] },
+          reportingStatus: 'REPORTED', clearanceStatus: 'CLEARED' }));
+      }
+      if (req.method === 'POST' && path === '/zatca/production/csids') {
+        if (body.compliance_request_id !== 'mock-req-1') { res.statusCode = 400;
+          return res.end(JSON.stringify({ validationResults: { errorMessages: [{ code: 'REQ', message: 'Bad compliance request id' }] } })); }
+        return res.end(JSON.stringify({ requestID: 'mock-prod-1', dispositionMessage: 'ISSUED',
+          binarySecurityToken: FIXTURE_TOKEN, secret: 'mock-production-secret' }));
+      }
+      if (req.method === 'POST' && path === '/zatca/invoices/clearance/single') {
+        if (reject) { res.statusCode = 400;
+          return res.end(JSON.stringify({ clearanceStatus: 'NOT_CLEARED', validationResults })); }
+        return res.end(JSON.stringify({ clearanceStatus: 'CLEARED',
+          clearedInvoice: Buffer.from(xml, 'utf8').toString('base64'), validationResults }));
+      }
+      if (req.method === 'POST' && path === '/zatca/invoices/reporting/single') {
+        if (reject) { res.statusCode = 400;
+          return res.end(JSON.stringify({ reportingStatus: 'NOT_REPORTED', validationResults })); }
+        return res.end(JSON.stringify({ reportingStatus: 'REPORTED', validationResults }));
+      }
+      res.statusCode = 404; return res.end(JSON.stringify({ error: 'mock zatca: unknown path' }));
+    }
     if (req.method === 'GET') return res.end(JSON.stringify({ display_phone_number: '+92 300 1234567', verified_name: 'Alpha Trading' }));
     res.end(JSON.stringify({ id: 'mock-msg-1', messages: [{ id: 'wamid.mock' }] }));
   });
@@ -52,12 +121,20 @@ const server = spawn('node', ['server/index.js'], {
     TURSO_AUTH_TOKEN: '',
     APP_ORIGIN: 'http://localhost:5173',
     NODE_ENV: 'test',
+    // The full suite now makes >600 API calls inside a minute; the auth
+    // limiter (30/min) is unaffected and still tested at the end.
+    API_RATE_LIMIT_PER_MINUTE: '100000',
     AUTH_TOKEN_ECHO: '1',
     CRON_SECRET: 'smoke-cron-secret-1234567890',
     WHATSAPP_VERIFY_TOKEN: 'smoke-verify-token',
     INTEGRATION_ENCRYPTION_KEY: 'smoke-throwaway-encryption-key-0123456789',
     WHATSAPP_ACCESS_TOKEN: 'env-wa-token-0000',
     WHATSAPP_GRAPH_BASE_URL: mockBase,
+    // Phase Q6: gateway APIs point at the local mock — no real keys/charges.
+    MOYASAR_API_BASE_URL: mockBase,
+    // Phase Q8: ZATCA Fatoora APIs point at the local mock — no real calls.
+    ZATCA_API_BASE_URL: `${mockBase}/zatca`,
+    STRIPE_API_BASE_URL: mockBase,
     EMAIL_API_KEY: 'env-email-key-0000', EMAIL_API_URL: `${mockBase}/email-env`,
     SMS_API_KEY: 'env-sms-key-0000', SMS_API_URL: `${mockBase}/sms-env`,
   },
@@ -1112,8 +1189,8 @@ try {
     && !acctMods.view.includes('pos') && !acctMods.view.includes('integrations')
     && viewerMods.edit.length === 0 && viewerMods.view.includes('crm'),
     JSON.stringify({ acctMods, viewerMods }));
-  check('phase-i: owner keeps full access (all 24 modules view+edit)',
-    ownerMods.view.length === 24 && ownerMods.edit.length === 24, JSON.stringify(ownerMods.view.length));
+  check('phase-i: owner keeps full access (all 25 modules view+edit)',
+    ownerMods.view.length === 25 && ownerMods.edit.length === 25 && ownerMods.view.includes('commissions'), JSON.stringify(ownerMods.view.length));
   const [sPayroll, sAccounting, cQuotes, cAccounting, aPos, vContacts, vCreate] = await Promise.all([
     req('/api/payroll/runs', { token: iSales }), req('/api/accounting/accounts', { token: iSales }),
     req('/api/quotes', { token: iCashier }), req('/api/reports/financial', { token: iCashier }),
@@ -1157,7 +1234,7 @@ try {
   const loginJ = await req('/api/auth/me', { token: A });
   check('phase-j: session returns bootstrap (modules+workspaces+branches) in one round trip',
     loginJ.status === 200 && Array.isArray(loginJ.data.bootstrap?.modules)
-    && loginJ.data.bootstrap.modules.length === 24
+    && loginJ.data.bootstrap.modules.length === 25
     && Array.isArray(loginJ.data.bootstrap.workspaces)
     && Array.isArray(loginJ.data.bootstrap.branches)
     && !!loginJ.data.bootstrap.landingView,
@@ -1858,7 +1935,7 @@ try {
     && !!oLogin.data.bootstrap?.overview?.invoiceTotals
     && oLogin.data.bootstrap.overview.invoiceTotals.pending > 0
     && typeof oLogin.data.bootstrap.unreadNotifications === 'number'
-    && oLogin.data.bootstrap.modules.length === 24,
+    && oLogin.data.bootstrap.modules.length === 25,
     JSON.stringify(Object.keys(oLogin.data.bootstrap || {})));
   const oOverview = await req('/api/crm/overview', { token: A });
   check('phase-o: bootstrap overview matches /api/crm/overview pending total',
@@ -1983,6 +2060,1961 @@ try {
   check('phase-p: invoice detail opens instantly with loading state, then hydrates',
     pSrc.includes('_loading:true') && pSrc.includes('prefetchView'),
     'workspace audit');
+
+  // --- Phase Q1: recurring invoices (fresh company Q, ZATCA default on) ---
+  const qSignup = await req('/api/auth/signup', { method: 'POST', body: { email: `owner-q-${stamp}@example.test`, password: 'smoke-password-1', name: 'Owner Q', companyName: 'Recurring Co' } });
+  const Q = qSignup.data.token, companyQ = qSignup.data.user.companyId;
+  const qDay = offset => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
+  const qCust = await req('/api/contacts', { method: 'POST', token: Q, body: { name: 'Recurring Customer', email: 'rcust@example.test', phone: '+966500000002', stage: 'customer' } });
+  const qNoContact = await req('/api/contacts', { method: 'POST', token: Q, body: { name: 'No Channels Customer', stage: 'customer' } });
+  const qProd = await req('/api/inventory/products', { method: 'POST', token: Q, body: { name: 'Recurring Widget', sku: 'RW1', unit: 'each', costPrice: 10, salePrice: 100, reorderPoint: 0, openingQuantity: 10 } });
+  const qProdId = qProd.data.product.id;
+  const qInvoices = async () => (await req('/api/invoices?limit=100', { token: Q })).data.invoices;
+  const qQueue = async () => (await req('/api/delivery-queue', { token: Q })).data.queue.filter(x => x.kind === 'recurring_invoice');
+
+  const s1 = await req('/api/recurring-invoices', { method: 'POST', token: Q, body: {
+    title: 'Monthly widgets', contactId: qCust.data.contact.id, frequency: 'monthly', interval: 1,
+    startDate: qDay(0), autoSend: true, autoSendChannels: ['email', 'whatsapp'],
+    lines: [{ description: 'Recurring Widget', quantity: 2, unitPrice: 100, productId: qProdId }] } });
+  check('phase-q: schedule created + due invoice generated on creation (next run advanced)',
+    s1.status === 201 && s1.data.schedule.number === 'REC-00001' && s1.data.schedule.occurrencesGenerated === 1
+    && s1.data.schedule.nextRunDate > qDay(0) && s1.data.sweep.generated.length === 1,
+    JSON.stringify(s1.data).slice(0, 300));
+  const s1Id = s1.data.schedule.id, s1InvoiceId = s1.data.sweep.generated[0].invoiceId;
+  const s1Detail = await req(`/api/invoices/${s1InvoiceId}`, { token: Q });
+  check('phase-q: generated invoice has VAT/ZATCA QR, countdown deadline, WhatsApp snapshot, schedule link',
+    s1Detail.data.invoice.total === 23000 && s1Detail.data.invoice.tax === 3000 && !!s1Detail.data.invoice.zatca_qr
+    && !!s1Detail.data.invoice.payment_deadline && s1Detail.data.invoice.customer_phone === '966500000002'
+    && s1Detail.data.invoice.recurring_schedule_id === s1Id && s1Detail.data.invoice.recurring_period === qDay(0),
+    JSON.stringify(s1Detail.data.invoice).slice(0, 300));
+  const qStock1 = await req('/api/inventory/products', { token: Q });
+  check('phase-q: product line deducted stock exactly once (10 -> 8)',
+    Number(qStock1.data.products.find(p => p.id === qProdId)?.on_hand) === 8,
+    JSON.stringify(qStock1.data.products).slice(0, 200));
+  const qQueue1 = await qQueue();
+  check('phase-q: auto-send queued email + WhatsApp only (pending_provider)',
+    qQueue1.length === 2 && qQueue1.some(x => x.channel === 'email' && x.recipient === 'rcust@example.test' && x.status === 'pending_provider')
+    && qQueue1.some(x => x.channel === 'whatsapp' && x.recipient === '966500000002'),
+    JSON.stringify(qQueue1).slice(0, 300));
+  const qCount1 = (await qInvoices()).length;
+  const qRunAgain = await req('/api/recurring-invoices/run', { method: 'POST', token: Q, body: {} });
+  const qListAgain = await req('/api/recurring-invoices', { token: Q });
+  check('phase-q: repeat run + lazy list sweep generate no duplicate (exactly once per period)',
+    qRunAgain.data.generated.length === 0 && (await qInvoices()).length === qCount1
+    && qListAgain.data.schedules.find(s => s.id === s1Id)?.occurrencesGenerated === 1,
+    JSON.stringify(qRunAgain.data).slice(0, 200));
+
+  const s2 = await req('/api/recurring-invoices', { method: 'POST', token: Q, body: {
+    title: 'Monthly service', contactId: qCust.data.contact.id, frequency: 'monthly',
+    startDate: qDay(0), autoSend: false, lines: [{ description: 'Service', quantity: 1, unitPrice: 50 }] } });
+  check('phase-q: auto-send off generates invoice but queues nothing',
+    s2.status === 201 && s2.data.sweep.generated.length === 1 && (await qQueue()).length === 2,
+    JSON.stringify(s2.data).slice(0, 250));
+  const s3 = await req('/api/recurring-invoices', { method: 'POST', token: Q, body: {
+    title: 'No-channel service', contactId: qNoContact.data.contact.id, frequency: 'monthly',
+    startDate: qDay(0), autoSend: true, autoSendChannels: ['email', 'whatsapp'],
+    lines: [{ description: 'Service', quantity: 1, unitPrice: 50 }] } });
+  check('phase-q: auto-send on but no email/number queues nothing',
+    s3.status === 201 && s3.data.sweep.generated.length === 1 && (await qQueue()).length === 2,
+    JSON.stringify(s3.data).slice(0, 250));
+
+  // Pause stops generation; resume + run catches up elapsed periods once.
+  const s4 = await req('/api/recurring-invoices', { method: 'POST', token: Q, body: {
+    title: 'Weekly service', frequency: 'weekly', startDate: qDay(0), autoSend: false,
+    lines: [{ description: 'Weekly', quantity: 1, unitPrice: 10 }] } });
+  const s4Id = s4.data.schedule.id;
+  await req(`/api/recurring-invoices/${s4Id}/pause`, { method: 'POST', token: Q, body: {} });
+  const qPausedRun = await req('/api/recurring-invoices/run', { method: 'POST', token: Q, body: { asOf: qDay(40) } });
+  const s4Paused = await req(`/api/recurring-invoices/${s4Id}`, { token: Q });
+  check('phase-q: paused schedule generates nothing on run-as-of +40d',
+    !qPausedRun.data.generated.some(g => g.scheduleId === s4Id)
+    && s4Paused.data.schedule.status === 'paused' && s4Paused.data.schedule.occurrencesGenerated === 1,
+    JSON.stringify(s4Paused.data.schedule).slice(0, 250));
+  await req(`/api/recurring-invoices/${s4Id}/resume`, { method: 'POST', token: Q, body: {} });
+  const qResumedRun = await req('/api/recurring-invoices/run', { method: 'POST', token: Q, body: { asOf: qDay(40) } });
+  const s4After = await req(`/api/recurring-invoices/${s4Id}`, { token: Q });
+  check('phase-q: resume + run catches up weekly periods exactly once (6 total)',
+    qResumedRun.data.generated.filter(g => g.scheduleId === s4Id).length === 5
+    && s4After.data.schedule.occurrencesGenerated === 6 && s4After.data.runs.length === 6,
+    JSON.stringify({ gen: qResumedRun.data.generated.length, s: s4After.data.schedule.occurrencesGenerated }));
+
+  // End conditions: occurrence count and end date (with interval + anchor day).
+  const s5 = await req('/api/recurring-invoices', { method: 'POST', token: Q, body: {
+    title: 'Two only', frequency: 'weekly', startDate: qDay(-14), maxOccurrences: 2, autoSend: false,
+    lines: [{ description: 'Limited', quantity: 1, unitPrice: 10 }] } });
+  const qS5Run = await req('/api/recurring-invoices/run', { method: 'POST', token: Q, body: { asOf: qDay(60) } });
+  const s5After = await req(`/api/recurring-invoices/${s5.data.schedule.id}`, { token: Q });
+  check('phase-q: maxOccurrences end condition completes schedule at exactly 2',
+    s5.data.schedule.occurrencesGenerated === 2 && s5.data.schedule.status === 'completed'
+    && !qS5Run.data.generated.some(g => g.scheduleId === s5.data.schedule.id)
+    && s5After.data.runs.length === 2,
+    JSON.stringify(s5.data.schedule).slice(0, 250));
+  const s6 = await req('/api/recurring-invoices', { method: 'POST', token: Q, body: {
+    title: 'Bimonthly anchored', frequency: 'monthly', interval: 2, startDate: '2026-01-31',
+    endDate: '2026-06-30', autoSend: false, lines: [{ description: 'Anchored', quantity: 1, unitPrice: 10 }] } });
+  const s6Detail = await req(`/api/recurring-invoices/${s6.data.schedule.id}`, { token: Q });
+  check('phase-q: endDate + interval 2 + anchor day (31 Jan/31 Mar/31 May, then completed)',
+    s6.data.schedule.occurrencesGenerated === 3 && s6.data.schedule.status === 'completed'
+    && s6Detail.data.runs.map(r => r.period_date).sort().join(',') === '2026-01-31,2026-03-31,2026-05-31',
+    JSON.stringify(s6Detail.data.runs.map(r => r.period_date)));
+
+  // Make recurring from an existing invoice.
+  const qManual = await req('/api/invoices', { method: 'POST', token: Q, body: {
+    contactId: qCust.data.contact.id, customerPhone: '+966500000002',
+    lines: [{ description: 'Manual service', quantity: 1, unitPrice: 50 }] } });
+  const s7 = await req(`/api/invoices/${qManual.data.invoice.id}/make-recurring`, { method: 'POST', token: Q, body: {
+    frequency: 'monthly', startDate: qDay(0), autoSend: false } });
+  const s7Invoice = s7.data.sweep?.generated?.[0];
+  check('phase-q: make-recurring copies invoice (source link, same total incl VAT, snapshot)',
+    s7.status === 201 && s7.data.schedule.sourceInvoiceId === qManual.data.invoice.id
+    && s7.data.schedule.customerPhone === '966500000002' && s7Invoice?.total === 5750,
+    JSON.stringify(s7.data).slice(0, 300));
+  const s7b = await req(`/api/invoices/${qManual.data.invoice.id}/make-recurring`, { method: 'POST', token: Q, body: { frequency: 'yearly' } });
+  check('phase-q: make-recurring default start is next period (nothing generated yet)',
+    s7b.status === 201 && s7b.data.schedule.occurrencesGenerated === 0 && s7b.data.schedule.nextRunDate > qDay(0),
+    JSON.stringify(s7b.data.schedule).slice(0, 250));
+
+  // Edit + validation + delete (generated invoices survive).
+  const qEdit = await req(`/api/recurring-invoices/${s2.data.schedule.id}`, { method: 'PATCH', token: Q, body: {
+    title: 'Monthly service v2', autoSend: true, autoSendChannels: ['email'] } });
+  const qBadWindow = await req(`/api/recurring-invoices/${s2.data.schedule.id}`, { method: 'PATCH', token: Q, body: { endDate: '2020-01-01' } });
+  const qEditCompleted = await req(`/api/recurring-invoices/${s5.data.schedule.id}`, { method: 'PATCH', token: Q, body: { title: 'Nope' } });
+  check('phase-q: edit applies; end-before-start 400; completed schedule edit 409',
+    qEdit.data.schedule.title === 'Monthly service v2' && qEdit.data.schedule.autoSend === true
+    && qEdit.data.schedule.autoSendChannels.join() === 'email'
+    && qBadWindow.status === 400 && qEditCompleted.status === 409,
+    `${qBadWindow.status}/${qEditCompleted.status}`);
+  const s3InvoiceId = s3.data.sweep.generated[0].invoiceId;
+  const qDelete = await req(`/api/recurring-invoices/${s3.data.schedule.id}`, { method: 'DELETE', token: Q });
+  const s3Gone = await req(`/api/recurring-invoices/${s3.data.schedule.id}`, { token: Q });
+  const s3InvoiceAfter = await req(`/api/invoices/${s3InvoiceId}`, { token: Q });
+  check('phase-q: delete removes schedule, generated invoice stays unlinked',
+    qDelete.status === 204 && s3Gone.status === 404
+    && s3InvoiceAfter.status === 200 && !s3InvoiceAfter.data.invoice.recurring_schedule_id,
+    `${qDelete.status}/${s3Gone.status}`);
+  const qBadFreq = await req('/api/recurring-invoices', { method: 'POST', token: Q, body: {
+    title: 'Bad', frequency: 'daily', startDate: qDay(0), lines: [{ description: 'X', quantity: 1, unitPrice: 1 }] } });
+  const qBadProduct = await req('/api/recurring-invoices', { method: 'POST', token: Q, body: {
+    title: 'Bad product', frequency: 'monthly', startDate: qDay(0),
+    lines: [{ description: 'X', quantity: 1, unitPrice: 1, productId: '00000000-0000-4000-8000-000000000000' }] } });
+  check('phase-q: invalid frequency / unknown product rejected',
+    qBadFreq.status === 400 && qBadProduct.status === 400, `${qBadFreq.status}/${qBadProduct.status}`);
+
+  // Insufficient stock: period not claimed, error recorded, fix + rerun works.
+  const qCountBeforeFail = (await qInvoices()).length;
+  const s8 = await req('/api/recurring-invoices', { method: 'POST', token: Q, body: {
+    title: 'Too much stock', frequency: 'monthly', startDate: qDay(0), autoSend: false,
+    lines: [{ description: 'Recurring Widget', quantity: 999, unitPrice: 100, productId: qProdId }] } });
+  check('phase-q: insufficient stock fails cleanly (no invoice, error on schedule)',
+    s8.status === 201 && s8.data.schedule.occurrencesGenerated === 0
+    && /Not enough stock/.test(s8.data.schedule.lastError)
+    && (await qInvoices()).length === qCountBeforeFail,
+    JSON.stringify(s8.data.schedule).slice(0, 300));
+  await req(`/api/recurring-invoices/${s8.data.schedule.id}`, { method: 'PATCH', token: Q, body: {
+    lines: [{ description: 'Recurring Widget', quantity: 1, unitPrice: 100, productId: qProdId }] } });
+  const qRetry = await req('/api/recurring-invoices/run', { method: 'POST', token: Q, body: {} });
+  check('phase-q: after fixing quantity the same period generates exactly once',
+    qRetry.data.generated.filter(g => g.scheduleId === s8.data.schedule.id).length === 1,
+    JSON.stringify(qRetry.data).slice(0, 250));
+
+  // Tenant isolation + roles.
+  const qBSchedules = await req('/api/recurring-invoices', { token: B });
+  const qBGet = await req(`/api/recurring-invoices/${s1Id}`, { token: B });
+  const qBPatch = await req(`/api/recurring-invoices/${s1Id}`, { method: 'PATCH', token: B, body: { title: 'Hijack' } });
+  const qBPause = await req(`/api/recurring-invoices/${s1Id}/pause`, { method: 'POST', token: B, body: {} });
+  const qBDelete = await req(`/api/recurring-invoices/${s1Id}`, { method: 'DELETE', token: B });
+  const qBMake = await req(`/api/invoices/${s1InvoiceId}/make-recurring`, { method: 'POST', token: B, body: { frequency: 'monthly' } });
+  check('phase-q: tenant isolation (B sees none, cannot read/edit/pause/delete/make-recurring)',
+    !qBSchedules.data.schedules.some(s => s.id === s1Id)
+    && [qBGet, qBPatch, qBPause, qBDelete, qBMake].every(r => r.status === 404),
+    [qBGet, qBPatch, qBPause, qBDelete, qBMake].map(r => r.status).join('/'));
+  const qViewerList = await req('/api/recurring-invoices', { token: iViewer });
+  const qViewerCreate = await req('/api/recurring-invoices', { method: 'POST', token: iViewer, body: {
+    title: 'Viewer made', frequency: 'monthly', startDate: qDay(0), lines: [{ description: 'X', quantity: 1, unitPrice: 1 }] } });
+  const qCashierCreate = await req('/api/recurring-invoices', { method: 'POST', token: iCashier, body: {
+    title: 'Cashier made', frequency: 'monthly', startDate: qDay(0), lines: [{ description: 'X', quantity: 1, unitPrice: 1 }] } });
+  const qSalesCreate = await req('/api/recurring-invoices', { method: 'POST', token: iSales, body: {
+    title: 'Sales made', frequency: 'monthly', startDate: qDay(0), lines: [{ description: 'X', quantity: 1, unitPrice: 1 }] } });
+  check('phase-q: roles (viewer read-only list, viewer/cashier/sales cannot create)',
+    qViewerList.status === 200 && qViewerCreate.status === 403 && qCashierCreate.status === 403 && qSalesCreate.status === 403,
+    `${qViewerList.status}/${qViewerCreate.status}/${qCashierCreate.status}/${qSalesCreate.status}`);
+
+  // Cron includes the recurring sweep and stays idempotent.
+  const qCron = await fetch(`${base}/api/jobs/run`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-cron-secret': 'smoke-cron-secret-1234567890' }, body: '{}' });
+  const qCronData = await qCron.json().catch(() => ({}));
+  const qCronEntry = (qCronData.recurringInvoices || []).find(x => x.companyId === companyQ);
+  check('phase-q: cron jobs/run sweeps recurring invoices idempotently',
+    qCron.status === 200 && !!qCronEntry && qCronEntry.generated.length === 0,
+    JSON.stringify(qCronData.recurringInvoices).slice(0, 300));
+  const qUi = readFileSync(new URL('../src/CRMWorkspace.jsx', import.meta.url), 'utf8');
+  const qPanel = readFileSync(new URL('../src/RecurringInvoices.jsx', import.meta.url), 'utf8');
+  check('phase-q: Invoices UI has Recurring tab, Make recurring, pause/resume/auto-send',
+    qUi.includes('Recurring schedules') && qUi.includes('Make recurring')
+    && qPanel.includes('Auto-send each invoice') && qPanel.includes('Resume, skip missed')
+    && qPanel.includes('/api/recurring-invoices'),
+    'ui audit');
+
+
+  // --- Phase Q2: serial + batch/expiry tracking (fresh company T) ---
+  const tSignup = await req('/api/auth/signup', { method: 'POST', body: { email: `owner-t-${stamp}@example.test`, password: 'smoke-password-1', name: 'Owner T', companyName: 'Tracking Co' } });
+  const T = tSignup.data.token, companyT = tSignup.data.user.companyId;
+  const tDay = offset => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
+  const tCust = await req('/api/contacts', { method: 'POST', token: T, body: { name: 'Tracking Customer', stage: 'customer' } });
+  const tProducts = async () => (await req('/api/inventory/products?limit=200', { token: T })).data.products;
+  const tOnHand = async id => Number((await tProducts()).find(p => p.id === id)?.on_hand);
+
+  const tSerialProd = await req('/api/inventory/products', { method: 'POST', token: T, body: {
+    name: 'Tracked Phone', sku: 'TP1', unit: 'each', costPrice: 100, salePrice: 200,
+    trackingMode: 'serial', openingQuantity: 3, serialNumbers: ['SN-1', 'SN-2', 'SN-3'] } });
+  const tSerialId = tSerialProd.data.product.id;
+  check('phase-q2: serial product created with opening serials (mode + count in list)',
+    tSerialProd.status === 201 && tSerialProd.data.product.tracking_mode === 'serial'
+    && (await tProducts()).find(p => p.id === tSerialId)?.serials_in_stock === 3
+    && await tOnHand(tSerialId) === 3, JSON.stringify(tSerialProd.data).slice(0, 250));
+  const tDupSerial = await req('/api/inventory/products', { method: 'POST', token: T, body: {
+    name: 'Other Phone', sku: 'TP2', unit: 'each', costPrice: 1, salePrice: 2,
+    trackingMode: 'serial', openingQuantity: 1, serialNumbers: ['sn-1'] } });
+  const tMismatch = await req('/api/inventory/movements', { method: 'POST', token: T, body: {
+    productId: tSerialId, quantity: 2, serialNumbers: ['SN-9'], note: 'restock' } });
+  check('phase-q2: duplicate serial (case-insensitive) blocked, product not created; count mismatch blocked',
+    tDupSerial.status === 409 && /already exists/.test(tDupSerial.data.error)
+    && !(await tProducts()).some(p => p.sku === 'TP2')
+    && tMismatch.status === 400 && /exactly 2 serial/.test(tMismatch.data.error),
+    `${tDupSerial.status} ${tDupSerial.data.error} / ${tMismatch.status} ${tMismatch.data.error}`);
+
+  const tPosSale = await req('/api/pos/sales', { method: 'POST', token: T, body: {
+    contactId: tCust.data.contact.id,
+    lines: [{ description: 'Tracked Phone', quantity: 1, unitPrice: 200, productId: tSerialId, serialNumbers: ['SN-2'] }] } });
+  const tLookupSold = await req('/api/inventory/serials/lookup/SN-2', { token: T });
+  const tPicker = await req(`/api/inventory/serials?productId=${tSerialId}`, { token: T });
+  check('phase-q2: POS sells the specific serial; lookup shows sold + invoice + customer; picker excludes it',
+    tPosSale.status === 201 && tPosSale.data.sale.stockDeducted[0].tracking.serialNumbers.join() === 'SN-2'
+    && tLookupSold.data.serial.status === 'sold'
+    && tLookupSold.data.serial.invoice.id === tPosSale.data.sale.id
+    && tLookupSold.data.serial.customer.name === 'Tracking Customer'
+    && tPicker.data.serials.map(x => x.serial_number).sort().join() === 'SN-1,SN-3'
+    && await tOnHand(tSerialId) === 2, JSON.stringify(tLookupSold.data.serial).slice(0, 300));
+  const tNoSerial = await req('/api/pos/sales', { method: 'POST', token: T, body: {
+    lines: [{ description: 'Tracked Phone', quantity: 1, unitPrice: 200, productId: tSerialId }] } });
+  const tResell = await req('/api/invoices', { method: 'POST', token: T, body: {
+    lines: [{ description: 'Tracked Phone', quantity: 1, unitPrice: 200, productId: tSerialId, serialNumbers: ['SN-2'] }] } });
+  const tDupInSale = await req('/api/invoices', { method: 'POST', token: T, body: {
+    lines: [{ description: 'Tracked Phone', quantity: 2, unitPrice: 200, productId: tSerialId, serialNumbers: ['SN-1', 'sn-1'] }] } });
+  check('phase-q2: sale without serials 400, already-sold serial 409, duplicate in one sale 400 (stock untouched)',
+    tNoSerial.status === 400 && /choose exactly 1 serial/.test(tNoSerial.data.error)
+    && tResell.status === 409 && /already been sold/.test(tResell.data.error)
+    && tDupInSale.status === 400 && await tOnHand(tSerialId) === 2,
+    `${tNoSerial.status}/${tResell.status}/${tDupInSale.status}`);
+
+  const tInvSale = await req('/api/invoices', { method: 'POST', token: T, body: {
+    contactId: tCust.data.contact.id,
+    lines: [{ description: 'Tracked Phone', quantity: 1, unitPrice: 200, productId: tSerialId, serialNumbers: 'SN-1' }] } });
+  const tInvDetail = await req(`/api/invoices/${tInvSale.data.invoice.id}`, { token: T });
+  check('phase-q2: invoice sale consumes named serial; invoice detail carries tracking',
+    tInvSale.status === 201 && tInvDetail.data.invoice.tracking.some(x => x.serial_number === 'SN-1' && x.kind === 'sale')
+    && await tOnHand(tSerialId) === 1, JSON.stringify(tInvDetail.data.invoice.tracking).slice(0, 200));
+
+  // Returns restock the exact serial: POS refund (SN-2) + credit note (SN-1).
+  const tRefund = await req('/api/pos/refunds', { method: 'POST', token: T, body: {
+    invoiceId: tPosSale.data.sale.id, amount: 230, method: 'cash', restock: true,
+    productId: tSerialId, quantity: 1, serialNumbers: ['SN-2'] } });
+  const tLookupBack = await req('/api/inventory/serials/lookup/SN-2', { token: T });
+  const tCredit = await req(`/api/invoices/${tInvSale.data.invoice.id}/credit-notes`, { method: 'POST', token: T, body: {
+    amount: 230, reason: 'returned', apply: true, restock: true,
+    productId: tSerialId, quantity: 1, serialNumbers: ['SN-1'] } });
+  const tLookupCredit = await req('/api/inventory/serials/lookup/SN-1', { token: T });
+  check('phase-q2: refund + credit restock the exact serials back to in-stock',
+    tRefund.status === 201 && tRefund.data.refund.restocked[0].tracking.serialNumbers.join() === 'SN-2'
+    && tLookupBack.data.serial.status === 'in_stock' && !tLookupBack.data.serial.invoice
+    && tCredit.status === 201 && tLookupCredit.data.serial.status === 'in_stock'
+    && await tOnHand(tSerialId) === 3,
+    `${tRefund.status} ${JSON.stringify(tRefund.data).slice(0, 200)} / ${tCredit.status}`);
+  const tBadReturn = await req('/api/inventory/returns', { method: 'POST', token: T, body: {
+    productId: tSerialId, quantity: 1, serialNumbers: ['SN-3'] } });
+  check('phase-q2: standalone return of an in-stock serial is blocked',
+    tBadReturn.status === 409 && /already in stock/.test(tBadReturn.data.error), `${tBadReturn.status} ${tBadReturn.data.error}`);
+
+  // Batch product: expired + 7d + 30d + 60d lots.
+  const tBatchProd = await req('/api/inventory/products', { method: 'POST', token: T, body: {
+    name: 'Tracked Milk', sku: 'TM1', unit: 'each', costPrice: 2, salePrice: 5,
+    trackingMode: 'batch', openingQuantity: 5, batchCode: 'LOT-OLD', expiryDate: tDay(-1) } });
+  const tBatchId = tBatchProd.data.product.id;
+  for (const [code, expiry, qty] of [['LOT-7', tDay(7), 10], ['LOT-30', tDay(30), 10], ['LOT-60', tDay(60), 10]]) {
+    await req('/api/inventory/movements', { method: 'POST', token: T, body: {
+      productId: tBatchId, quantity: qty, batchCode: code, expiryDate: expiry, note: 'restock' } });
+  }
+  const tNoBatch = await req('/api/inventory/movements', { method: 'POST', token: T, body: {
+    productId: tBatchId, quantity: 1, note: 'restock without batch' } });
+  const tSweep1 = await req('/api/inventory/expiry-alerts/run', { method: 'POST', token: T, body: {} });
+  const tSweep2 = await req('/api/inventory/expiry-alerts/run', { method: 'POST', token: T, body: {} });
+  const tAlerts = await req('/api/inventory/expiry-alerts', { token: T });
+  const tNotifs = await req('/api/notifications', { token: T });
+  check('phase-q2: batch restock needs batch+expiry; alerts bucket expired/7d/30d; sweep notifies once (deduped)',
+    tBatchProd.status === 201 && tNoBatch.status === 400 && /batch\/lot code/.test(tNoBatch.data.error)
+    && tAlerts.data.summary.expired.batches === 1 && tAlerts.data.summary.expired.quantity === 5
+    && tAlerts.data.summary.within7.batches === 1 && tAlerts.data.summary.within30.batches === 1
+    && tSweep1.data.notified >= 3 && tSweep2.data.notified === 0
+    && tNotifs.data.notifications.filter(n => n.kind === 'stock_expiry').length >= 3,
+    JSON.stringify({ s: tAlerts.data.summary, n1: tSweep1.data.notified, n2: tSweep2.data.notified }));
+  const tOverview = await req('/api/crm/overview', { token: T });
+  const tBatchList = await tProducts();
+  check('phase-q2: dashboard overview + inventory list show expiry badge data (mode, nearest expiry, expired qty)',
+    tOverview.data.expiryAlerts.expired.quantity === 5
+    && tBatchList.find(p => p.id === tBatchId)?.tracking_mode === 'batch'
+    && tBatchList.find(p => p.id === tBatchId)?.nearest_expiry === tDay(-1)
+    && Number(tBatchList.find(p => p.id === tBatchId)?.expired_quantity) === 5
+    && Number(tBatchList.find(p => p.id === tBatchId)?.expiring_30_quantity) === 20,
+    JSON.stringify(tOverview.data.expiryAlerts));
+
+  const tFefo = await req('/api/invoices', { method: 'POST', token: T, body: {
+    lines: [{ description: 'Tracked Milk', quantity: 12, unitPrice: 5, productId: tBatchId }] } });
+  const tFefoBatches = tFefo.data.invoice?.stockDeducted?.[0]?.tracking?.batches || [];
+  const tBatchesAfter = await req(`/api/inventory/batches?productId=${tBatchId}`, { token: T });
+  check('phase-q2: FEFO consumption order (LOT-7 fully, then LOT-30; expired LOT-OLD untouched)',
+    tFefo.status === 201 && tFefoBatches.map(b => `${b.batchCode}:${b.quantity}`).join() === 'LOT-7:10,LOT-30:2'
+    && tBatchesAfter.data.batches.find(b => b.batch_code === 'LOT-OLD')?.quantity_remaining === 5
+    && tBatchesAfter.data.batches.find(b => b.batch_code === 'LOT-30')?.quantity_remaining === 8
+    && !tBatchesAfter.data.batches.some(b => b.batch_code === 'LOT-7'),
+    JSON.stringify(tFefoBatches));
+  const tInvoiceCount = (await req('/api/invoices?limit=100', { token: T })).data.invoices.length;
+  const tExpiredSale = await req('/api/invoices', { method: 'POST', token: T, body: {
+    lines: [{ description: 'Tracked Milk', quantity: 20, unitPrice: 5, productId: tBatchId }] } });
+  check('phase-q2: expired stock blocked from sale with clear message, no invoice created',
+    tExpiredSale.status === 409 && /expired/.test(tExpiredSale.data.error) && /blocked from sale/.test(tExpiredSale.data.error)
+    && (await req('/api/invoices?limit=100', { token: T })).data.invoices.length === tInvoiceCount
+    && await tOnHand(tBatchId) === 23, `${tExpiredSale.status} ${tExpiredSale.data.error}`);
+  const tLot60 = tBatchesAfter.data.batches.find(b => b.batch_code === 'LOT-60');
+  const tOverride = await req('/api/pos/sales', { method: 'POST', token: T, body: {
+    lines: [{ description: 'Tracked Milk', quantity: 3, unitPrice: 5, productId: tBatchId,
+      batchAllocations: [{ batchId: tLot60.id, quantity: 3 }] }] } });
+  check('phase-q2: batch override sells the chosen batch instead of FEFO',
+    tOverride.status === 201
+    && tOverride.data.sale.stockDeducted[0].tracking.batches.map(b => `${b.batchCode}:${b.quantity}`).join() === 'LOT-60:3',
+    JSON.stringify(tOverride.data).slice(0, 250));
+
+  // Configurable: turning the block off allows selling the expired batch.
+  await req('/api/company-settings', { method: 'PUT', token: T, body: { expiredStockBlocked: false } });
+  const tLotOld = (await req(`/api/inventory/batches?productId=${tBatchId}`, { token: T })).data.batches.find(b => b.batch_code === 'LOT-OLD');
+  const tExpiredAllowed = await req('/api/pos/sales', { method: 'POST', token: T, body: {
+    lines: [{ description: 'Tracked Milk', quantity: 2, unitPrice: 5, productId: tBatchId,
+      batchAllocations: [{ batchId: tLotOld.id, quantity: 2 }] }] } });
+  await req('/api/company-settings', { method: 'PUT', token: T, body: { expiredStockBlocked: true } });
+  const tSettingsBack = await req('/api/company-settings', { token: T });
+  check('phase-q2: expired-block setting off allows expired sale; back on restores default',
+    tExpiredAllowed.status === 201 && tSettingsBack.data.settings.expiredStockBlocked === true,
+    `${tExpiredAllowed.status} ${JSON.stringify(tExpiredAllowed.data).slice(0, 150)}`);
+
+  // Batch return restocks the original batch (FEFO sale LOT-30 portion).
+  const tBatchCredit = await req(`/api/invoices/${tFefo.data.invoice.id}/credit-notes`, { method: 'POST', token: T, body: {
+    amount: 11.5, reason: '2 returned', apply: true, restock: true, productId: tBatchId, quantity: 2 } });
+  const tBatchesReturned = await req(`/api/inventory/batches?productId=${tBatchId}`, { token: T });
+  check('phase-q2: credit return restocks original batch (LOT-7 back to 2)',
+    tBatchCredit.status === 201
+    && tBatchesReturned.data.batches.find(b => b.batch_code === 'LOT-7')?.quantity_remaining === 2,
+    `${tBatchCredit.status} ${JSON.stringify(tBatchesReturned.data.batches.map(b => [b.batch_code, b.quantity_remaining]))}`);
+
+  // Purchase receipt with tracking.
+  const tSupplier = await req('/api/suppliers', { method: 'POST', token: T, body: { name: 'Tracking Supplier' } });
+  const tPo = await req('/api/purchase-orders', { method: 'POST', token: T, body: {
+    supplierId: tSupplier.data.supplier.id,
+    lines: [{ productId: tSerialId, quantity: 2, unitCost: 100 }, { productId: tBatchId, quantity: 4, unitCost: 2 }] } });
+  await req(`/api/purchase-orders/${tPo.data.purchaseOrder.id}/order`, { method: 'POST', token: T, body: {} });
+  const tPoLines = (await req('/api/purchase-orders', { token: T })).data.purchaseOrders
+    .find(o => o.id === tPo.data.purchaseOrder.id).lines;
+  const tReceiveBare = await req(`/api/purchase-orders/${tPo.data.purchaseOrder.id}/receive`, { method: 'POST', token: T, body: {} });
+  const tReceive = await req(`/api/purchase-orders/${tPo.data.purchaseOrder.id}/receive`, { method: 'POST', token: T, body: {
+    lines: tPoLines.map(l => l.product_id === tSerialId
+      ? { lineId: l.id, quantity: 2, serialNumbers: ['SN-10', 'SN-11'] }
+      : { lineId: l.id, quantity: 4, batchCode: 'LOT-PO', expiryDate: tDay(90) }) } });
+  const tLookupPo = await req('/api/inventory/serials/lookup/SN-10', { token: T });
+  check('phase-q2: PO receipt requires serials/batch; with them stock + serials + batch land',
+    tReceiveBare.status === 400 && /serial/.test(tReceiveBare.data.error)
+    && tReceive.status === 200 && tReceive.data.complete === true
+    && tLookupPo.data.serial.status === 'in_stock'
+    && await tOnHand(tSerialId) === 5,
+    `${tReceiveBare.status} ${tReceiveBare.data.error} / ${tReceive.status}`);
+
+  // Adjustment reduce: named serial removed; batch write-off eats expired first.
+  const tAdjustSerial = await req('/api/inventory/movements', { method: 'POST', token: T, body: {
+    productId: tSerialId, quantity: -1, serialNumbers: ['SN-3'], note: 'damaged' } });
+  const tLookupRemoved = await req('/api/inventory/serials/lookup/SN-3', { token: T });
+  const tWriteOff = await req('/api/inventory/movements', { method: 'POST', token: T, body: {
+    productId: tBatchId, quantity: -3, note: 'expired write-off' } });
+  check('phase-q2: adjustment removes named serial; batch write-off consumes expired batch first',
+    tAdjustSerial.status === 201 && tLookupRemoved.data.serial.status === 'removed'
+    && tWriteOff.status === 201
+    && tWriteOff.data.tracking.batches.map(b => `${b.batchCode}:${b.quantity}`).join() === 'LOT-OLD:3',
+    JSON.stringify(tWriteOff.data.tracking));
+
+  // Non-tracked regression + tracking-mode change guard.
+  const tPlain = await req('/api/inventory/products', { method: 'POST', token: T, body: {
+    name: 'Plain Widget', sku: 'PW1', unit: 'each', costPrice: 1, salePrice: 3, openingQuantity: 5 } });
+  const tPlainSale = await req('/api/pos/sales', { method: 'POST', token: T, body: {
+    lines: [{ description: 'Plain Widget', quantity: 2, unitPrice: 3, productId: tPlain.data.product.id }] } });
+  const tModeBlocked = await req(`/api/inventory/products/${tPlain.data.product.id}/tracking`, { method: 'PATCH', token: T, body: { trackingMode: 'serial' } });
+  const tZero = await req('/api/inventory/products', { method: 'POST', token: T, body: {
+    name: 'Zero Widget', sku: 'ZW1', unit: 'each', costPrice: 1, salePrice: 3, openingQuantity: 0 } });
+  const tModeOk = await req(`/api/inventory/products/${tZero.data.product.id}/tracking`, { method: 'PATCH', token: T, body: { trackingMode: 'batch' } });
+  check('phase-q2: non-tracked product unchanged (sale, no tracking); mode change blocked with stock, allowed at zero',
+    tPlainSale.status === 201 && tPlainSale.data.sale.stockDeducted[0].tracking === null
+    && await tOnHand(tPlain.data.product.id) === 3
+    && tModeBlocked.status === 409 && /zero/.test(tModeBlocked.data.error)
+    && tModeOk.status === 200 && tModeOk.data.product.tracking_mode === 'batch',
+    `${tModeBlocked.status} ${tModeBlocked.data.error}`);
+
+  // Tenant isolation + roles.
+  const tBLookup = await req('/api/inventory/serials/lookup/SN-1', { token: B });
+  const tBBatches = await req('/api/inventory/batches', { token: B });
+  const tBMode = await req(`/api/inventory/products/${tSerialId}/tracking`, { method: 'PATCH', token: B, body: { trackingMode: 'none' } });
+  const tBSameSerial = await req('/api/inventory/products', { method: 'POST', token: B, body: {
+    name: 'Beta Phone', sku: 'BP1', unit: 'each', costPrice: 1, salePrice: 2,
+    trackingMode: 'serial', openingQuantity: 1, serialNumbers: ['SN-1'] } });
+  const tViewerMode = await req(`/api/inventory/products/${tSerialId}/tracking`, { method: 'PATCH', token: iViewer, body: { trackingMode: 'none' } });
+  const tCashierSweep = await req('/api/inventory/expiry-alerts/run', { method: 'POST', token: iCashier, body: {} });
+  check('phase-q2: tenant isolation (B cannot see serials/batches or change mode; same serial OK in B) + roles',
+    tBLookup.status === 404 && !tBBatches.data.batches.some(b => b.batch_code.startsWith('LOT-'))
+    && tBMode.status === 404 && tBSameSerial.status === 201
+    && tViewerMode.status === 403 && tCashierSweep.status === 403,
+    `${tBLookup.status}/${tBMode.status}/${tBSameSerial.status}/${tViewerMode.status}/${tCashierSweep.status}`);
+
+  const tCron = await fetch(`${base}/api/jobs/run`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-cron-secret': 'smoke-cron-secret-1234567890' }, body: '{}' });
+  const tCronData = await tCron.json().catch(() => ({}));
+  const tCronEntry = (tCronData.expiryAlerts || []).find(x => x.companyId === companyT);
+  check('phase-q2: cron jobs/run sweeps expiry alerts idempotently',
+    tCron.status === 200 && !!tCronEntry && tCronEntry.notified === 0,
+    JSON.stringify(tCronData.expiryAlerts).slice(0, 250));
+  const tUi = readFileSync(new URL('../src/CRMWorkspace.jsx', import.meta.url), 'utf8');
+  const tPanel = readFileSync(new URL('../src/Tracking.jsx', import.meta.url), 'utf8');
+  const tSettingsUi = readFileSync(new URL('../src/CompanySettings.jsx', import.meta.url), 'utf8');
+  check('phase-q2: UI has serial picker, FEFO batch override, tracking panel, expired-block setting',
+    tUi.includes('Serial numbers to sell') && tUi.includes('Automatic FEFO')
+    && tUi.includes('Stock tracking') && tPanel.includes('STOCK BY BATCH')
+    && tPanel.includes('SERIAL LOOKUP') && tPanel.includes('Expiry alerts')
+    && tSettingsUi.includes('Block expired batch stock from sale'),
+    'ui audit');
+
+
+  // --- Phase Q3: installment plans (qiston) on company T (Q2) ---
+  const S = T, companyS = companyT;
+  await req('/api/company-settings', { method: 'PUT', token: S, body: { zatcaEnabled: false, taxRateBps: 0 } });
+  await req('/api/integrations', { method: 'PUT', token: S, body: { whatsappNumber: '+966500000001', whatsappPhoneNumberId: '555000111' } });
+  const sDay = offset => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
+  const sCust = await req('/api/contacts', { method: 'POST', token: S, body: { name: 'Qiston Customer', phone: '+966500000777', stage: 'customer' } });
+
+  // Split math + rounding + down payment: 110.00 invoice, 10 down, 100 over 3.
+  const sInv = await req('/api/invoices', { method: 'POST', token: S, body: { contactId: sCust.data.contact.id, customerPhone: '+966500000777', lines: [{ description: 'Sofa set', quantity: 1, unitPrice: 110 }] } });
+  const sInvId = sInv.data.invoice.id;
+  const sPlan = await req(`/api/invoices/${sInvId}/installment-plan`, { method: 'POST', token: S, body: {
+    installments: 3, frequency: 'monthly', firstDueDate: sDay(30), downPayment: 10, downPaymentMethod: 'cash' } });
+  const sPlanId = sPlan.data.plan?.id;
+  check('phase-q3: plan split math (down payment recorded, 100.00/3 = 33.33/33.33/33.34, last adjusts rounding)',
+    sPlan.status === 201 && sPlan.data.plan.number === 'QST-00001'
+    && sPlan.data.plan.financedAmount === 10000 && sPlan.data.plan.downPayment === 1000
+    && JSON.stringify(sPlan.data.plan.installments.map(i => i.amount)) === '[3333,3333,3334]'
+    && sPlan.data.plan.installments.reduce((n, i) => n + i.amount, 0) === 10000
+    && sPlan.data.plan.invoicePaid === 1000 && sPlan.data.plan.invoicePending === 10000
+    && sPlan.data.plan.nextDue.seq === 1,
+    JSON.stringify(sPlan.data).slice(0, 300));
+  const sDup = await req(`/api/invoices/${sInvId}/installment-plan`, { method: 'POST', token: S, body: {
+    installments: 2, frequency: 'weekly', firstDueDate: sDay(7) } });
+  const sPaidInv = await req('/api/invoices', { method: 'POST', token: S, body: { lines: [{ description: 'Paid thing', quantity: 1, unitPrice: 5 }] } });
+  await req(`/api/invoices/${sPaidInv.data.invoice.id}/payments`, { method: 'POST', token: S, body: { amount: 5, method: 'cash' } });
+  const sPaidPlan = await req(`/api/invoices/${sPaidInv.data.invoice.id}/installment-plan`, { method: 'POST', token: S, body: {
+    installments: 2, frequency: 'weekly', firstDueDate: sDay(7) } });
+  check('phase-q3: second active plan 409; plan on fully-paid invoice 409',
+    sDup.status === 409 && sPaidPlan.status === 409, `${sDup.status}/${sPaidPlan.status}`);
+
+  // Pay installment: partial, then spill into next qist, then plain payment allocates too.
+  const sPay1 = await req(`/api/installment-plans/${sPlanId}/pay`, { method: 'POST', token: S, body: { amount: 20, method: 'cash' } });
+  check('phase-q3: partial qist payment fills earliest due, invoice pending drops',
+    sPay1.status === 201 && sPay1.data.pending === 8000
+    && sPay1.data.allocations.length === 1 && sPay1.data.allocations[0].seq === 1 && sPay1.data.allocations[0].amount === 2000
+    && sPay1.data.plan.installments[0].status === 'partial' && sPay1.data.plan.installments[0].remaining === 1333,
+    JSON.stringify(sPay1.data).slice(0, 300));
+  const sPay2 = await req(`/api/installment-plans/${sPlanId}/pay`, { method: 'POST', token: S, body: { amount: 20, method: 'bank' } });
+  check('phase-q3: qist payment spills to next installment (13.33 + 6.67)',
+    sPay2.status === 201 && sPay2.data.pending === 6000
+    && JSON.stringify(sPay2.data.allocations.map(a => [a.seq, a.amount])) === '[[1,1333],[2,667]]'
+    && sPay2.data.plan.installments[0].status === 'paid' && sPay2.data.plan.installments[1].status === 'partial',
+    JSON.stringify(sPay2.data.allocations));
+  const sPlainPay = await req(`/api/invoices/${sInvId}/payments`, { method: 'POST', token: S, body: { amount: 10, method: 'cash' } });
+  const sAfterPlain = await req(`/api/installment-plans/${sPlanId}`, { token: S });
+  check('phase-q3: plain invoice payment allocates to earliest qist (schedule cannot drift)',
+    sPlainPay.status === 201 && sPlainPay.data.pending === 5000
+    && sAfterPlain.data.plan.installments[1].paidAmount === 1667
+    && sAfterPlain.data.plan.scheduleRemaining === 5000,
+    JSON.stringify(sAfterPlain.data.plan?.installments));
+  const sOverpay = await req(`/api/installment-plans/${sPlanId}/pay`, { method: 'POST', token: S, body: { amount: 51, method: 'cash' } });
+  check('phase-q3: overpaying the plan balance rejected', sOverpay.status === 400, sOverpay.status);
+
+  // POS partial sale -> weekly plan with an already-overdue first qist.
+  const sPos = await req('/api/pos/sales', { method: 'POST', token: S, body: {
+    paymentMode: 'partial', paidAmount: 20, method: 'cash', customerPhone: '+966500000777',
+    lines: [{ description: 'Fridge', quantity: 1, unitPrice: 50 }] } });
+  const sPosInvId = sPos.data.sale.id;
+  const sPosPlan = await req(`/api/invoices/${sPosInvId}/installment-plan`, { method: 'POST', token: S, body: {
+    installments: 3, frequency: 'weekly', firstDueDate: sDay(-1), customerPhone: '+966500000777' } });
+  const sPosPlanId = sPosPlan.data.plan?.id;
+  check('phase-q3: plan created from POS partial sale (30.00 pending over 3 weekly qists)',
+    sPos.status === 201 && sPosPlan.status === 201 && sPosPlan.data.plan.financedAmount === 3000
+    && sPosPlan.data.plan.installments[0].status === 'overdue'
+    && sPosPlan.data.plan.overdueCount === 1 && sPosPlan.data.plan.overdueAmount === 1000,
+    JSON.stringify(sPosPlan.data).slice(0, 300));
+  const sSweep = await req('/api/installment-plans/sweep-reminders', { method: 'POST', token: S, body: {} });
+  const sSweep2 = await req('/api/installment-plans/sweep-reminders', { method: 'POST', token: S, body: {} });
+  const sQueue = (await req('/api/delivery-queue', { token: S })).data.queue.filter(x => x.kind === 'installment_reminder');
+  const sInbox = await req('/api/inbox', { token: S });
+  const sPosPlanAfter = await req(`/api/installment-plans/${sPosPlanId}`, { token: S });
+  check('phase-q3: overdue qist reminder queued once (WhatsApp to invoice snapshot + inbox alert, deduped)',
+    sSweep.status === 200 && sSweep.data.created + sSweep2.data.created === 1 && sSweep2.data.created === 0
+    && sQueue.length === 1 && sQueue[0].recipient === '966500000777' && sQueue[0].channel === 'whatsapp'
+    && sInbox.data.threads.some(t => String(t.subject || '').includes('Installment overdue'))
+    && sPosPlanAfter.data.plan.installments[0].reminderWhatsappStatus === 'queued',
+    `${JSON.stringify(sSweep.data)} queue=${sQueue.length} ${JSON.stringify(sQueue[0] || {}).slice(0, 150)}`);
+
+  // Report: due this week (POS qist 2) + overdue totals; filter works.
+  const sReport = await req('/api/installment-plans', { token: S });
+  const sOverdueOnly = await req('/api/installment-plans?filter=overdue', { token: S });
+  check('phase-q3: installments report (active, due this week, overdue total, filter)',
+    sReport.data.summary.activePlans === 2
+    && sReport.data.summary.overdueCount === 1 && sReport.data.summary.overdueAmount === 1000
+    && sReport.data.summary.dueThisWeekCount === 1 && sReport.data.summary.dueThisWeekAmount === 1000
+    && sReport.data.summary.outstanding === 8000
+    && sOverdueOnly.data.plans.length === 1 && sOverdueOnly.data.plans[0].id === sPosPlanId,
+    JSON.stringify(sReport.data.summary));
+
+  // Reschedule remaining: 50.00 left on plan 1 -> 2 x 25.00, paid qist kept.
+  const sResched = await req(`/api/installment-plans/${sPlanId}/reschedule`, { method: 'PATCH', token: S, body: {
+    installments: 2, frequency: 'monthly', firstDueDate: sDay(10) } });
+  check('phase-q3: reschedule remaining re-splits unpaid balance, paid qist + pending unchanged',
+    sResched.status === 200 && sResched.data.plan.installments.length === 3
+    && sResched.data.plan.installments[0].status === 'paid'
+    && JSON.stringify(sResched.data.plan.installments.slice(1).map(i => i.amount)) === '[2500,2500]'
+    && sResched.data.plan.scheduleRemaining === 5000 && sResched.data.plan.invoicePending === 5000
+    && sResched.data.plan.nextDue.dueDate === sDay(10),
+    JSON.stringify(sResched.data.plan?.installments));
+
+  // Customer statement data.
+  const sStatement = await req(`/api/installment-plans/${sPlanId}/statement`, { token: S });
+  const st = sStatement.data.statement || {};
+  check('phase-q3: customer statement (invoice, schedule, payments incl. down payment, pending)',
+    sStatement.status === 200 && st.invoice.total === 11000 && st.invoice.paid === 6000 && st.invoice.pending === 5000
+    && st.plan.number === 'QST-00001' && st.plan.installments.length === 3
+    && st.payments.some(pay => pay.isDownPayment && pay.amount === 1000)
+    && st.payments.some(pay => pay.allocations.length > 0)
+    && st.customer.name === 'Qiston Customer',
+    JSON.stringify({ inv: st.invoice, pays: st.payments?.length }).slice(0, 250));
+
+  // Cancel + recreate; roles (company A staff logins from Phase I).
+  const sCancel = await req(`/api/installment-plans/${sPosPlanId}/cancel`, { method: 'POST', token: S, body: { reason: 'Customer asked to pause' } });
+  const sRecreate = await req(`/api/invoices/${sPosInvId}/installment-plan`, { method: 'POST', token: S, body: {
+    installments: 2, frequency: 'monthly', firstDueDate: sDay(15) } });
+  check('phase-q3: cancel plan (unpaid cancelled, balance stays) then recreate on same invoice',
+    sCancel.status === 200 && sCancel.data.plan.status === 'cancelled'
+    && sCancel.data.plan.installments.every(i => i.status === 'cancelled')
+    && sCancel.data.plan.invoicePending === 3000 && sRecreate.status === 201,
+    `${sCancel.status}/${sRecreate.status}`);
+  const sRoleInv = await req('/api/invoices', { method: 'POST', token: A, body: { lines: [{ description: 'Qist role check', quantity: 1, unitPrice: 20 }] } });
+  const sRolePlan = await req(`/api/invoices/${sRoleInv.data.invoice.id}/installment-plan`, { method: 'POST', token: A, body: {
+    installments: 2, frequency: 'monthly', firstDueDate: sDay(15) } });
+  const sCashierPay = await req(`/api/installment-plans/${sRolePlan.data.plan.id}/pay`, { method: 'POST', token: iCashier, body: { amount: 5, method: 'cash' } });
+  const sCashierCancel = await req(`/api/installment-plans/${sRolePlan.data.plan.id}/cancel`, { method: 'POST', token: iCashier, body: {} });
+  const sViewerCreate = await req(`/api/invoices/${sRoleInv.data.invoice.id}/installment-plan`, { method: 'POST', token: iViewer, body: {
+    installments: 2, frequency: 'monthly', firstDueDate: sDay(15) } });
+  const sViewerPay = await req(`/api/installment-plans/${sRolePlan.data.plan.id}/pay`, { method: 'POST', token: iViewer, body: { amount: 1, method: 'cash' } });
+  check('phase-q3: roles (cashier can pay qist, cannot cancel; viewer cannot create/pay)',
+    sRolePlan.status === 201 && sCashierPay.status === 201 && sCashierCancel.status === 403
+    && sViewerCreate.status === 403 && sViewerPay.status === 403,
+    `${sRolePlan.status}/${sCashierPay.status}/${sCashierCancel.status}/${sViewerCreate.status}/${sViewerPay.status}`);
+
+  // Tenant isolation.
+  const sBList = await req('/api/installment-plans', { token: B });
+  const sBGet = await req(`/api/installment-plans/${sPlanId}`, { token: B });
+  const sBPay = await req(`/api/installment-plans/${sPlanId}/pay`, { method: 'POST', token: B, body: { amount: 1, method: 'cash' } });
+  const sBStatement = await req(`/api/installment-plans/${sPlanId}/statement`, { token: B });
+  const sBCreate = await req(`/api/invoices/${sInvId}/installment-plan`, { method: 'POST', token: B, body: {
+    installments: 2, frequency: 'monthly', firstDueDate: sDay(7) } });
+  check('phase-q3: tenant isolation (B sees none, cannot read/pay/statement/create)',
+    !sBList.data.plans.some(pl => pl.id === sPlanId)
+    && sBGet.status === 404 && sBPay.status === 404 && sBStatement.status === 404 && sBCreate.status === 404,
+    `${sBGet.status}/${sBPay.status}/${sBStatement.status}/${sBCreate.status}`);
+
+  // Pay the rest: plan completes, invoice paid in full.
+  const sFinal = await req(`/api/installment-plans/${sPlanId}/pay`, { method: 'POST', token: S, body: { amount: 50, method: 'bank' } });
+  check('phase-q3: final qist payment completes plan + invoice Paid/Pending',
+    sFinal.status === 201 && sFinal.data.pending === 0 && sFinal.data.status === 'paid'
+    && sFinal.data.plan.status === 'completed'
+    && sFinal.data.plan.installments.every(i => i.status === 'paid'),
+    JSON.stringify({ pending: sFinal.data.pending, plan: sFinal.data.plan?.status }));
+
+  const sCron = await fetch(`${base}/api/jobs/run`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-cron-secret': 'smoke-cron-secret-1234567890' }, body: '{}' });
+  const sCronData = await sCron.json().catch(() => ({}));
+  const sCronEntry = (sCronData.installmentReminders || []).find(x => x.companyId === companyS);
+  check('phase-q3: cron jobs/run sweeps installment reminders idempotently',
+    sCron.status === 200 && !!sCronEntry && sCronEntry.created === 0,
+    JSON.stringify(sCronData.installmentReminders).slice(0, 250));
+  const sUi = readFileSync(new URL('../src/CRMWorkspace.jsx', import.meta.url), 'utf8');
+  const sPanel = readFileSync(new URL('../src/Installments.jsx', import.meta.url), 'utf8');
+  const sSettingsUi = readFileSync(new URL('../src/CompanySettings.jsx', import.meta.url), 'utf8');
+  check('phase-q3: UI has qiston tab, POS plan button, invoice-detail panel, statement print',
+    sUi.includes('Installments (qiston)') && sUi.includes('Make qiston plan')
+    && sPanel.includes('Create installment plan (qiston)') && sPanel.includes('Pay installment')
+    && sPanel.includes('Print statement') && sPanel.includes('Reschedule remaining')
+    && sSettingsUi.includes('InstallmentPlanPanel'),
+    'ui audit');
+
+
+  // --- Phase Q4: commissions & sales targets (company T; staff logins
+  // created without signing in — the auth limiter budget is spent, and
+  // role scoping is proven with company A's existing sales login) ---
+  const U = T, uOwnerId = tSignup.data.user.id;
+  async function uStaff(name, role) {
+    const created = await req('/api/team/staff', { method: 'POST', token: U, body: { name, role } });
+    if (!created.data.member) throw new Error('uStaff ' + role + ' ' + JSON.stringify(created).slice(0, 200));
+    return { id: created.data.member.id };
+  }
+  const uSara = await uStaff('Sara Seller', 'sales');
+  const uOmar = await uStaff('Omar Seller', 'sales');
+  const uMonth = new Date().toISOString().slice(0, 7);
+  const uReport = async token => (await req(`/api/commissions/report?month=${uMonth}`, { token })).data.rows || [];
+  const uRow = async (token, id) => (await uReport(token)).find(r => r.userId === id);
+
+  // Rules: Sara tiered (2% to 1000 paid, 5% marginal above), Omar flat 10%.
+  const uRuleSara = await req('/api/commissions/rules', { method: 'POST', token: U, body: {
+    userId: uSara.id, kind: 'tiered', tiers: [{ threshold: 0, ratePct: 2 }, { threshold: 1000, ratePct: 5 }],
+    activeFrom: '2020-01-01' } });
+  const uRuleOmar = await req('/api/commissions/rules', { method: 'POST', token: U, body: {
+    userId: uOmar.id, kind: 'flat', flatRatePct: 10, activeFrom: '2020-01-01' } });
+  const uRuleOverlap = await req('/api/commissions/rules', { method: 'POST', token: U, body: {
+    userId: uSara.id, kind: 'flat', flatRatePct: 3, activeFrom: '2021-01-01' } });
+  const uRuleBySales = await req('/api/commissions/rules', { method: 'POST', token: iSales, body: {
+    userId: salesId, kind: 'flat', flatRatePct: 50, activeFrom: '2030-01-01' } });
+  check('phase-q4: rules created (tiered + flat), overlap 409, sales cannot create rules 403',
+    uRuleSara.status === 201 && uRuleSara.data.rule.tiers.length === 2
+    && uRuleOmar.status === 201 && uRuleOverlap.status === 409 && uRuleBySales.status === 403,
+    `${uRuleSara.status}/${uRuleOmar.status}/${uRuleOverlap.status}/${uRuleBySales.status}`);
+  await req('/api/commissions/targets', { method: 'PUT', token: U, body: { userId: uSara.id, month: uMonth, target: 2000 } });
+  await req('/api/commissions/targets', { method: 'PUT', token: U, body: { userId: uOmar.id, month: uMonth, target: 500 } });
+
+  // Attribution: default = creator; manager assigns Sara; partial payment
+  // earns proportionally. Sales cannot assign a sale to someone else.
+  const uOwnInv = await req('/api/invoices', { method: 'POST', token: U, body: { lines: [{ description: 'Owner deal', quantity: 1, unitPrice: 10 }] } });
+  const uInv = await req('/api/invoices', { method: 'POST', token: U, body: {
+    salespersonId: uSara.id, lines: [{ description: 'Q4 deal', quantity: 1, unitPrice: 1500 }] } });
+  const uInvId = uInv.data.invoice.id;
+  const uAssignBySales = await req('/api/invoices', { method: 'POST', token: iSales, body: {
+    salespersonId: uOmar.id, lines: [{ description: 'Sneaky assign', quantity: 1, unitPrice: 10 }] } });
+  await req(`/api/invoices/${uInvId}/payments`, { method: 'POST', token: U, body: { amount: 600, method: 'bank' } });
+  let uSaraRow = await uRow(U, uSara.id);
+  check('phase-q4: default attribution=creator, manager assignment, sales cannot assign to another, partial proportional (600 paid -> 2% = 12.00, target 30%)',
+    uOwnInv.data.invoice.salespersonId === uOwnerId && uInv.data.invoice.salespersonId === uSara.id
+    && uAssignBySales.status === 403
+    && uSaraRow.collected === 60000 && uSaraRow.commissionEarned === 1200
+    && uSaraRow.target === 200000 && uSaraRow.targetProgressPct === 30,
+    JSON.stringify({ own: uOwnInv.data.invoice.salespersonId, assign: uAssignBySales.status, row: uSaraRow }).slice(0, 250));
+  await req(`/api/invoices/${uInvId}/payments`, { method: 'POST', token: U, body: { amount: 900, method: 'bank' } });
+  uSaraRow = await uRow(U, uSara.id);
+  check('phase-q4: tier math marginal (1500 collected = 1000x2% + 500x5% = 45.00, target 75%)',
+    uSaraRow.collected === 150000 && uSaraRow.commissionEarned === 4500 && uSaraRow.targetProgressPct === 75,
+    JSON.stringify(uSaraRow).slice(0, 250));
+
+  // Manager assigns POS sale to Omar; quote assigned to Omar converts
+  // keeping Omar as salesperson.
+  const uPos = await req('/api/pos/sales', { method: 'POST', token: U, body: {
+    salespersonId: uOmar.id, lines: [{ description: 'Counter deal', quantity: 1, unitPrice: 200 }] } });
+  const uQuote = await req('/api/quotes', { method: 'POST', token: U, body: {
+    salespersonId: uOmar.id, lines: [{ description: 'Quoted deal', quantity: 1, unitPrice: 300 }] } });
+  await req(`/api/quotes/${uQuote.data.quote.id}/status`, { method: 'PATCH', token: U, body: { status: 'accepted' } });
+  const uConverted = await req(`/api/quotes/${uQuote.data.quote.id}/convert`, { method: 'POST', token: U, body: {} });
+  await req(`/api/invoices/${uConverted.data.invoice.id}/payments`, { method: 'POST', token: U, body: { amount: 100, method: 'cash' } });
+  let uOmarRow = await uRow(U, uOmar.id);
+  check('phase-q4: manager-assigned POS + quote-conversion attribution (Omar collected 300, flat 10% = 30.00)',
+    uPos.data.sale.salespersonId === uOmar.id && uQuote.data.quote.salespersonId === uOmar.id
+    && uConverted.data.invoice.salespersonId === uOmar.id
+    && uOmarRow.collected === 30000 && uOmarRow.commissionEarned === 3000,
+    JSON.stringify({ pos: uPos.data.sale?.salespersonId, conv: uConverted.data.invoice?.salespersonId, row: uOmarRow }).slice(0, 250));
+
+  // Refund + credit-note reversal; credit on unpaid invoice reverses nothing.
+  await req('/api/pos/refunds', { method: 'POST', token: U, body: { invoiceId: uPos.data.sale.id, amount: 50, method: 'cash' } });
+  uOmarRow = await uRow(U, uOmar.id);
+  await req(`/api/invoices/${uInvId}/credit-notes`, { method: 'POST', token: U, body: { amount: 300, reason: 'Q4 credit' } });
+  const uUnpaid = await req('/api/invoices', { method: 'POST', token: U, body: {
+    salespersonId: uSara.id, lines: [{ description: 'Unpaid deal', quantity: 1, unitPrice: 400 }] } });
+  await req(`/api/invoices/${uUnpaid.data.invoice.id}/credit-notes`, { method: 'POST', token: U, body: { amount: 100, reason: 'Q4 unpaid credit' } });
+  uSaraRow = await uRow(U, uSara.id);
+  check('phase-q4: refund reversal (Omar 250 collected/25.00) + credit reversal capped at collected (Sara 1200/30.00, unpaid credit no-op)',
+    uOmarRow.collected === 25000 && uOmarRow.commissionEarned === 2500
+    && uSaraRow.collected === 120000 && uSaraRow.commissionEarned === 3000,
+    JSON.stringify({ omar: uOmarRow, sara: uSaraRow }).slice(0, 250));
+
+  // Manager reassignment moves history; sales cannot reassign.
+  const uReassignBySales = await req(`/api/invoices/${uConverted.data.invoice.id}/salesperson`, { method: 'PATCH', token: iSales, body: { salespersonId: salesId } });
+  const uReassign = await req(`/api/invoices/${uConverted.data.invoice.id}/salesperson`, { method: 'PATCH', token: U, body: { salespersonId: uSara.id } });
+  uOmarRow = await uRow(U, uOmar.id); uSaraRow = await uRow(U, uSara.id);
+  check('phase-q4: manager reassign moves commission history (Omar 150/15.00, Sara 1300/35.00), sales reassign 403',
+    uReassign.status === 200 && uReassignBySales.status === 403
+    && uOmarRow.collected === 15000 && uOmarRow.commissionEarned === 1500
+    && uSaraRow.collected === 130000 && uSaraRow.commissionEarned === 3500,
+    JSON.stringify({ omar: uOmarRow, sara: uSaraRow }).slice(0, 250));
+
+  // Role scoping: sales see own only, manager/owner all, viewer blocked.
+  const uSalesView = await uReport(iSales);
+  const uOwnerView = await uReport(U);
+  const uViewerView = await req(`/api/commissions/report?month=${uMonth}`, { token: iViewer });
+  const uSalesRules = await req('/api/commissions/rules', { token: iSales });
+  const uSalesApprove = await req('/api/commissions/approve', { method: 'POST', token: iSales, body: { userId: salesId, month: uMonth } });
+  check('phase-q4: role scoping (sales own row/rules only, owner all, viewer 403, sales approve 403)',
+    uSalesView.every(r => r.userId === salesId)
+    && uOwnerView.some(r => r.userId === uSara.id) && uOwnerView.some(r => r.userId === uOmar.id)
+    && uViewerView.status === 403
+    && uSalesRules.data.rules.every(r => r.userId === salesId)
+    && uSalesApprove.status === 403,
+    JSON.stringify({ sales: uSalesView.length, owner: uOwnerView.length, viewer: uViewerView.status }).slice(0, 200));
+
+  // Mark paid (partial + overpay guard), then approve Sara into payroll.
+  const uMarkPaid = await req('/api/commissions/mark-paid', { method: 'POST', token: U, body: { userId: uOmar.id, month: uMonth, amount: 5, method: 'bank' } });
+  const uOverpay = await req('/api/commissions/mark-paid', { method: 'POST', token: U, body: { userId: uOmar.id, month: uMonth, amount: 999 } });
+  uOmarRow = await uRow(U, uOmar.id);
+  const uApprove = await req('/api/commissions/approve', { method: 'POST', token: U, body: { userId: uSara.id, month: uMonth } });
+  uSaraRow = await uRow(U, uSara.id);
+  check('phase-q4: mark paid partial (Omar paid 5.00/pending 10.00, overpay 400) + approve pending (Sara approved 35.00/pending 0)',
+    uMarkPaid.status === 201 && uOverpay.status === 400
+    && uOmarRow.commissionPaid === 500 && uOmarRow.commissionPending === 1000
+    && uApprove.status === 201 && uApprove.data.payout.amount === 3500
+    && uSaraRow.commissionApproved === 3500 && uSaraRow.commissionPending === 0,
+    JSON.stringify({ omar: uOmarRow, sara: uSaraRow }).slice(0, 250));
+
+  // Payroll: approved commission flows in as an earning line, then pays out.
+  await req('/api/hr/employees', { method: 'POST', token: U, body: { name: 'Sara Seller', department: 'Sales', designation: 'Executive', monthlySalary: 1000, userId: uSara.id } });
+  await req('/api/hr/employees', { method: 'POST', token: U, body: { name: 'Omar Seller', department: 'Sales', designation: 'Executive', monthlySalary: 800, userId: uOmar.id } });
+  const uPayroll = await req('/api/payroll/runs', { method: 'POST', token: U, body: { month: uMonth } });
+  const uRunId = uPayroll.data.run.id;
+  const uPayrollDetail = await req(`/api/payroll/runs/${uRunId}`, { token: U });
+  const uSaraSlip = uPayrollDetail.data.payslips.find(s => s.employee_name === 'Sara Seller');
+  const uOmarSlip = uPayrollDetail.data.payslips.find(s => s.employee_name === 'Omar Seller');
+  uSaraRow = await uRow(U, uSara.id);
+  check('phase-q4: payroll line (Sara commission 35.00, net salary+commission; Omar 0; payout in_payroll)',
+    uPayroll.status === 201 && uPayroll.data.run.totalCommission === 3500
+    && Number(uSaraSlip.commission) === 3500 && Number(uSaraSlip.net) === 100000 + 3500
+    && Number(uOmarSlip.commission || 0) === 0
+    && uSaraRow.commissionInPayroll === 3500 && uSaraRow.commissionPending === 0,
+    JSON.stringify({ run: uPayroll.data.run, slip: uSaraSlip, row: uSaraRow }).slice(0, 300));
+  await req(`/api/payroll/runs/${uRunId}/post`, { method: 'POST', token: U, body: {} });
+  await req(`/api/payroll/runs/${uRunId}/pay`, { method: 'POST', token: U, body: {} });
+  uSaraRow = await uRow(U, uSara.id);
+  const uLeaderboard = (await req(`/api/commissions/report?month=${uMonth}`, { token: U })).data.leaderboard;
+  check('phase-q4: payroll paid settles commission (Sara paid 35.00) + leaderboard ordered by collected',
+    uSaraRow.commissionPaid === 3500 && uSaraRow.commissionInPayroll === 0 && uSaraRow.commissionPending === 0
+    && uLeaderboard[0].userId === uSara.id,
+    JSON.stringify({ row: uSaraRow, board: uLeaderboard.map(r => r.name) }).slice(0, 250));
+
+  // Tenant isolation.
+  const uBReport = await req(`/api/commissions/report?month=${uMonth}`, { token: B });
+  const uBRule = await req('/api/commissions/rules', { method: 'POST', token: B, body: { userId: uSara.id, kind: 'flat', flatRatePct: 1, activeFrom: '2020-01-01' } });
+  const uBTarget = await req('/api/commissions/targets', { method: 'PUT', token: B, body: { userId: uSara.id, month: uMonth, target: 1 } });
+  const uBReassign = await req(`/api/invoices/${uInvId}/salesperson`, { method: 'PATCH', token: B, body: { salespersonId: uSara.id } });
+  const uBMarkPaid = await req('/api/commissions/mark-paid', { method: 'POST', token: B, body: { userId: uSara.id, month: uMonth, amount: 1 } });
+  check('phase-q4: tenant isolation (B sees no T rows, cannot rule/target/reassign/pay for T salesperson)',
+    !uBReport.data.rows.some(r => r.userId === uSara.id)
+    && uBRule.status === 400 && uBTarget.status === 400 && uBReassign.status === 404 && uBMarkPaid.status === 404,
+    `${uBRule.status}/${uBTarget.status}/${uBReassign.status}/${uBMarkPaid.status}`);
+  const uUi = readFileSync(new URL('../src/CRMWorkspace.jsx', import.meta.url), 'utf8');
+  const uPanel = readFileSync(new URL('../src/Commissions.jsx', import.meta.url), 'utf8');
+  const uSettingsUi = readFileSync(new URL('../src/CompanySettings.jsx', import.meta.url), 'utf8');
+  check('phase-q4: UI has Commissions nav, leaderboard widget, approve/mark-paid, target bar, Settings rules, salesperson select/reassign',
+    uUi.includes("'Commissions'") && uUi.includes('CommissionLeaderboard')
+    && uUi.includes('Salesperson (commission attribution)')
+    && uPanel.includes('Approve for payroll') && uPanel.includes('Mark paid')
+    && uPanel.includes('commission-target') && uPanel.includes('CommissionSettings')
+    && uSettingsUi.includes('CommissionSettings') && uSettingsUi.includes('Reassign salesperson'),
+    'ui audit');
+
+  // --- Phase Q5: Saudi HR (company T; A staff logins for role checks) ---
+  const vInDays = n => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10);
+  const vSettings = await req('/api/hr/settings', { token: U });
+  check('phase-q5: GOSI configurable defaults (Saudi 9.75/11.75, non-Saudi 0/2, cap 45000, OT x1.5)',
+    vSettings.status === 200 && vSettings.data.settings.gosiSaudiEmployeeBps === 975
+    && vSettings.data.settings.gosiSaudiEmployerBps === 1175
+    && vSettings.data.settings.gosiNonSaudiEmployeeBps === 0
+    && vSettings.data.settings.gosiNonSaudiEmployerBps === 200
+    && vSettings.data.settings.gosiCapCents === 4500000
+    && vSettings.data.settings.overtimeMultiplier === 1.5
+    && /not legal advice/.test(vSettings.data.note),
+    JSON.stringify(vSettings.data.settings));
+  const vSettingsB = await req('/api/hr/settings', { method: 'PUT', token: B, body: { gosiSaudiEmployeeBps: 1000, overtimeMultiplier: 2 } });
+  const vSettingsT2 = await req('/api/hr/settings', { token: U });
+  check('phase-q5: settings configurable per company + tenant-isolated (B change does not touch T)',
+    vSettingsB.status === 200 && vSettingsB.data.settings.gosiSaudiEmployeeBps === 1000
+    && vSettingsB.data.settings.overtimeMultiplier === 2
+    && vSettingsT2.data.settings.gosiSaudiEmployeeBps === 975,
+    JSON.stringify({ b: vSettingsB.data.settings, t: vSettingsT2.data.settings?.gosiSaudiEmployeeBps }));
+
+  const vSaudi = await req('/api/hr/employees', { method: 'POST', token: U, body: {
+    name: 'Saudi Emp', department: 'Ops', designation: 'Supervisor', monthlySalary: 10000, housingAllowance: 2500,
+    employeeCode: 'SA-001', iqamaNumber: '2100001234', iqamaExpiry: vInDays(20),
+    passportNumber: 'X1234567', passportExpiry: vInDays(80),
+    contractStart: '2026-01-01', contractEnd: vInDays(5), nationalityType: 'saudi', nationality: 'Saudi' } });
+  const vExpat = await req('/api/hr/employees', { method: 'POST', token: U, body: {
+    name: 'Expat Emp', department: 'Ops', designation: 'Manager', monthlySalary: 60000, housingAllowance: 10000,
+    employeeCode: 'EX-001', iqamaNumber: '2200009876', iqamaExpiry: vInDays(-2),
+    nationalityType: 'non_saudi', nationality: 'Pakistani' } });
+  const vDupCode = await req('/api/hr/employees', { method: 'POST', token: U, body: {
+    name: 'Copy Cat', monthlySalary: 1000, employeeCode: 'sa-001' } });
+  check('phase-q5: employees with code/Iqama/passport/contract/nationality/housing; duplicate code 409',
+    vSaudi.status === 201 && vSaudi.data.employee.employeeCode === 'SA-001'
+    && vExpat.status === 201 && vDupCode.status === 409,
+    `${vSaudi.status}/${vExpat.status}/${vDupCode.status}`);
+
+  const vList = await req('/api/hr/employees', { token: U });
+  const vSaudiRow = vList.data.employees.find(e => e.employee_code === 'SA-001');
+  const vExpatRow = vList.data.employees.find(e => e.employee_code === 'EX-001');
+  const vBuckets = Object.fromEntries((vSaudiRow?.expiryAlerts || []).map(a => [a.doc, a.bucket]));
+  check('phase-q5: list masks ID numbers (last 4) + expiry badges at 90/30/7/expired thresholds',
+    vSaudiRow.iqama_number === '••••1234' && vSaudiRow.passport_number === '••••4567'
+    && !JSON.stringify(vList.data).includes('2100001234')
+    && vBuckets.iqama === '30' && vBuckets.passport === '90' && vBuckets.contract === '7'
+    && vExpatRow.expiryAlerts.some(a => a.doc === 'iqama' && a.bucket === 'expired'),
+    JSON.stringify({ iqama: vSaudiRow?.iqama_number, buckets: vBuckets, expat: vExpatRow?.expiryAlerts }));
+  const vAlerts = await req('/api/hr/expiry-alerts', { token: U });
+  check('phase-q5: expiry-alerts summary counts expired/7/30/90',
+    vAlerts.data.summary.expired >= 1 && vAlerts.data.summary.within7 >= 1
+    && vAlerts.data.summary.within30 >= 1 && vAlerts.data.summary.within90 >= 1,
+    JSON.stringify(vAlerts.data.summary));
+  const vNotifCount = async () => (await req('/api/notifications', { token: U })).data.notifications
+    .filter(n => n.kind === 'hr_expiry').length;
+  const vNotifBefore = await vNotifCount();
+  const vCron = await fetch(`${base}/api/jobs/run`, { method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-cron-secret': 'smoke-cron-secret-1234567890' }, body: '{}' });
+  const vCronData = await vCron.json().catch(() => ({}));
+  const vNotifAfter = await vNotifCount();
+  check('phase-q5: bell notifications swept + deduped on forced cron re-run',
+    vNotifBefore >= 4 && vCron.status === 200 && Array.isArray(vCronData.hrExpiryAlerts)
+    && vNotifAfter === vNotifBefore,
+    `${vNotifBefore}->${vNotifAfter} cron=${vCron.status}`);
+
+  // Masking/roles: owner detail full; accountant (hr view) masked; sales 403.
+  const vDetail = await req(`/api/hr/employees/${vSaudi.data.employee.id}`, { token: U });
+  const vEmpA = await req('/api/hr/employees', { method: 'POST', token: A, body: {
+    name: 'Masked Person', monthlySalary: 5000, employeeCode: 'A-001', iqamaNumber: '2300005555',
+    iqamaExpiry: vInDays(10), nationalityType: 'non_saudi' } });
+  const vDetailAcct = await req(`/api/hr/employees/${vEmpA.data.employee.id}`, { token: iAccountant });
+  const vListSales = await req('/api/hr/employees', { token: iSales });
+  const vSettingsAcct = await req('/api/hr/settings', { method: 'PUT', token: iAccountant, body: { gosiCapCents: 1 } });
+  const vDetailB = await req(`/api/hr/employees/${vSaudi.data.employee.id}`, { token: B });
+  check('phase-q5: full IDs only HR/admin detail (owner full, accountant masked, sales 403, settings PUT accountant 403, B detail 404)',
+    vDetail.data.employee.iqama_number === '2100001234' && vDetail.data.employee.idNumbersVisible === true
+    && vDetailAcct.data.employee.iqama_number === '••••5555' && vDetailAcct.data.employee.idNumbersVisible === false
+    && vListSales.status === 403 && vSettingsAcct.status === 403 && vDetailB.status === 404,
+    JSON.stringify({ owner: vDetail.data.employee?.iqama_number, acct: vDetailAcct.data.employee?.iqama_number,
+      sales: vListSales.status, settings: vSettingsAcct.status, b: vDetailB.status }));
+
+  // Payroll: retire Q4 employees so the run is exactly Saudi + Expat.
+  for (const e of (await req('/api/hr/employees', { token: U })).data.employees)
+    if (!['SA-001', 'EX-001'].includes(e.employee_code))
+      await req(`/api/hr/employees/${e.id}`, { method: 'PATCH', token: U, body: { status: 'left' } });
+  // Saudi: basic 10000 + housing 2500 + allowance 500 + OT 10h*(10000/240)*1.5=625
+  //   gross 13625; GOSI base 12500 -> employee 9.75%=1218.75, employer 11.75%=1468.75;
+  //   other deduction 200; net 13625-1218.75-200 = 12206.25.
+  // Expat: basic 60000 + housing 10000 = 70000, GOSI base capped 45000 ->
+  //   employee 0, employer 2%=900; net 70000.
+  const vRun = await req('/api/payroll/runs', { method: 'POST', token: U, body: { month: '2027-01',
+    adjustments: [{ employeeId: vSaudi.data.employee.id, overtimeHours: 10,
+      allowances: [{ label: 'Transport', amount: 500 }], deductions: [{ label: 'Loan', amount: 200 }] }] } });
+  check('phase-q5: payroll totals (gross/net/GOSI employee+employer/allowances/overtime)',
+    vRun.status === 201 && vRun.data.run.totalGross === 8362500 && vRun.data.run.totalNet === 8220625
+    && vRun.data.run.totalGosiEmployee === 121875 && vRun.data.run.totalGosiEmployer === 236875
+    && vRun.data.run.totalAllowances === 50000 && vRun.data.run.totalOvertime === 62500,
+    JSON.stringify(vRun.data));
+  const vRunDetail = await req(`/api/payroll/runs/${vRun.data.run.id}`, { token: U });
+  const vSaudiSlip = vRunDetail.data.payslips.find(s => s.employee_name === 'Saudi Emp');
+  const vExpatSlip = vRunDetail.data.payslips.find(s => s.employee_name === 'Expat Emp');
+  check('phase-q5: payslip breakdown Saudi (basic/housing/allowance/OT/GOSI/other/net) + non-Saudi cap',
+    Number(vSaudiSlip.basic) === 1000000 && Number(vSaudiSlip.housing) === 250000
+    && Number(vSaudiSlip.allowances) === 50000 && Number(vSaudiSlip.overtime) === 62500
+    && Number(vSaudiSlip.gosi_employee) === 121875 && Number(vSaudiSlip.gosi_employer) === 146875
+    && Number(vSaudiSlip.other_deductions) === 20000 && Number(vSaudiSlip.net) === 1220625
+    && vSaudiSlip.details.allowanceLines[0].label === 'Transport'
+    && vSaudiSlip.details.deductionLines[0].label === 'Loan'
+    && Number(vExpatSlip.gosi_employee) === 0 && Number(vExpatSlip.gosi_employer) === 90000
+    && vExpatSlip.details.gosiBase === 4500000 && vExpatSlip.details.gosiCapped === true
+    && Number(vExpatSlip.net) === 7000000,
+    JSON.stringify({ saudi: vSaudiSlip, expat: vExpatSlip }).slice(0, 300));
+  const vPost = await req(`/api/payroll/runs/${vRun.data.run.id}/post`, { method: 'POST', token: U, body: {} });
+  const vAccounts = await req('/api/accounting/accounts', { token: U });
+  const vAcct = code => vAccounts.data.accounts.find(a => a.code === code);
+  const vJournals = await req('/api/accounting/journals', { token: U });
+  const vJournal = (vJournals.data.journals || []).find(j => j.id === vPost.data.journalEntryId);
+  check('phase-q5: journal includes employer GOSI cost (Dr 6100 gross+employer GOSI, Cr 2210 GOSI payable, Cr 2220 other deductions)',
+    vPost.status === 200 && Number(vJournal?.debit) === 8599375
+    && Number(vAcct('2210')?.credit) === 358750 + 3600 /* + Q4 run employer GOSI (Sara 20.00 + Omar 16.00) */ && Number(vAcct('2220')?.credit) === 20000,
+    JSON.stringify({ post: vPost.status, debit: vJournal?.debit,
+      gosi: vAcct('2210'), other: vAcct('2220') }).slice(0, 250));
+
+  // Biometric API key punches + dedupe + wrong/revoked key.
+  const vKey = await req('/api/hr/biometric-keys', { method: 'POST', token: U, body: { name: 'Main gate' } });
+  const vApiKey = vKey.data.key?.apiKey;
+  const vPunch = body => fetch(`${base}/api/biometric/punches`, { method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-api-key': vApiKey }, body: JSON.stringify(body) })
+    .then(async r => ({ status: r.status, data: await r.json().catch(() => ({})) }));
+  const vPunch1 = await vPunch({ punches: [
+    { employeeCode: 'SA-001', timestamp: '2026-12-02T08:00:00Z', direction: 'in' },
+    { employeeCode: 'SA-001', timestamp: '2026-12-02T17:00:00Z', direction: 'out' },
+    { employeeCode: 'NOPE', timestamp: '2026-12-02T08:00:00Z', direction: 'in' }] });
+  const vPunchDup = await vPunch({ punches: [
+    { employeeCode: 'SA-001', timestamp: '2026-12-02T08:00:00Z', direction: 'in' }] });
+  const vPunchWrong = await fetch(`${base}/api/biometric/punches`, { method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-api-key': 'fnbio_wrong-key' },
+    body: JSON.stringify({ punches: [{ employeeCode: 'SA-001', timestamp: '2026-12-02T09:00:00Z', direction: 'in' }] }) });
+  check('phase-q5: biometric key generated (shown once, hint) + punch import + duplicate dedupe + wrong key 401',
+    vKey.status === 201 && !!vApiKey && vKey.data.key.hint.startsWith('••••')
+    && vPunch1.status === 201 && vPunch1.data.imported === 2 && vPunch1.data.errors === 1
+    && vPunchDup.data.duplicates === 1 && vPunchDup.data.imported === 0
+    && vPunchWrong.status === 401,
+    JSON.stringify({ key: vKey.status, punch: vPunch1.data, dup: vPunchDup.data, wrong: vPunchWrong.status }).slice(0, 250));
+
+  // CSV import: mapping preview + errors, import, re-import dedupe.
+  const vCsv = ['badge,time,type',
+    'EX-001,2026-12-03 08:05:00,Check In',
+    'EX-001,2026-12-03 17:05:00,Check Out',
+    'NOPE,2026-12-03 08:00:00,in',
+    'SA-001,not-a-time,in'].join('\n');
+  const vPreview = await req('/api/hr/attendance/import/preview', { method: 'POST', token: U, body: { csv: vCsv } });
+  const vImport = await req('/api/hr/attendance/import', { method: 'POST', token: U, body: { csv: vCsv } });
+  const vImportAgain = await req('/api/hr/attendance/import', { method: 'POST', token: U, body: { csv: vCsv } });
+  const vAtt = await req('/api/hr/attendance?month=2026-12', { token: U });
+  const vAttSaudi = vAtt.data.attendance.find(a => a.employee_name === 'Saudi Emp' && a.work_date === '2026-12-02');
+  const vAttExpat = vAtt.data.attendance.find(a => a.employee_name === 'Expat Emp' && a.work_date === '2026-12-03');
+  check('phase-q5: CSV preview mapping/errors + import + re-import dedupe + punches create attendance records',
+    vPreview.status === 200 && vPreview.data.mapping.employeeCode === 'badge'
+    && vPreview.data.validRows === 2 && vPreview.data.errors.length === 2
+    && vImport.status === 201 && vImport.data.imported === 2 && vImport.data.errors === 2
+    && vImportAgain.data.imported === 0 && vImportAgain.data.duplicates === 2
+    && !!vAttSaudi?.check_in && !!vAttSaudi?.check_out && vAttSaudi.status === 'present'
+    && !!vAttExpat?.check_in && !!vAttExpat?.check_out,
+    JSON.stringify({ preview: vPreview.data, import: vImport.data?.imported,
+      again: vImportAgain.data, saudi: vAttSaudi, expat: vAttExpat }).slice(0, 300));
+
+  const vRevoke = await req(`/api/hr/biometric-keys/${vKey.data.key.id}`, { method: 'DELETE', token: U });
+  const vPunchRevoked = await vPunch({ punches: [
+    { employeeCode: 'SA-001', timestamp: '2026-12-04T08:00:00Z', direction: 'in' }] });
+  const vKeyB = await req('/api/hr/biometric-keys', { method: 'POST', token: B, body: { name: 'Beta gate' } });
+  const vPunchCross = await fetch(`${base}/api/biometric/punches`, { method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-api-key': vKeyB.data.key.apiKey },
+    body: JSON.stringify({ punches: [{ employeeCode: 'SA-001', timestamp: '2026-12-04T08:00:00Z', direction: 'in' }] }) })
+    .then(async r => ({ status: r.status, data: await r.json().catch(() => ({})) }));
+  const vListB = await req('/api/hr/employees', { token: B });
+  check('phase-q5: revoked key 401 + tenant isolation (B key cannot punch T code, B list has no T employees)',
+    vRevoke.status === 200 && vPunchRevoked.status === 401
+    && vPunchCross.data.imported === 0 && vPunchCross.data.errors === 1
+    && !vListB.data.employees.some(e => e.employee_code === 'SA-001'),
+    JSON.stringify({ revoke: vRevoke.status, revoked: vPunchRevoked.status, cross: vPunchCross.data }).slice(0, 200));
+
+  const vUi = readFileSync(new URL('../src/PhaseC.jsx', import.meta.url), 'utf8');
+  const vHrUi = readFileSync(new URL('../src/HrSaudi.jsx', import.meta.url), 'utf8');
+  const vSettingsUi2 = readFileSync(new URL('../src/CompanySettings.jsx', import.meta.url), 'utf8');
+  check('phase-q5: UI has expiry banner/badges, Iqama/passport/contract fields, CSV import, payroll adjustments + breakdown, Settings GOSI + biometric keys',
+    vUi.includes('HrExpiryBanner') && vUi.includes('Iqama number') && vUi.includes('Passport number')
+    && vUi.includes('Contract end') && vUi.includes('CsvAttendanceImport')
+    && vUi.includes('Overtime hours') && vUi.includes('Employer GOSI cost')
+    && vHrUi.includes('Saudi HR &amp; payroll (GOSI)') && vHrUi.includes('not legal advice')
+    && vHrUi.includes('Generate API key') && vHrUi.includes('Preview mapping')
+    && vSettingsUi2.includes('HrSaudiSettings'),
+    'ui audit');
+
+  // --- Phase Q6: online payments (Moyasar + Stripe, mocked gateway HTTP) ---
+  // (createHmac already imported above for the WhatsApp webhook signature)
+  const wCust = await req('/api/contacts', { method: 'POST', token: U, body: {
+    name: 'Online Payer', email: 'payer@example.test', phone: '+966500000888', stage: 'customer' } });
+  const wCustId = wCust.data.contact.id;
+  const wInv = await req('/api/invoices', { method: 'POST', token: U, body: {
+    contactId: wCustId, customerPhone: '+966500000888',
+    lines: [{ description: 'Online deal', quantity: 1, unitPrice: 200 }] } });
+  const wInvId = wInv.data.invoice.id;
+  const wPending = async invoiceId =>
+    (await req(`/api/invoices/${invoiceId}`, { token: U })).data.invoice.paymentSummary.pending;
+  const wAttempts = async invoiceId =>
+    (await req(`/api/payment-gateways/attempts${invoiceId ? `?invoiceId=${invoiceId}` : ''}`, { token: U })).data.attempts;
+
+  // No gateway configured: clear setup state everywhere, checkout refused.
+  const wSettings0 = await req('/api/payment-gateways', { token: U });
+  const wStatus0 = await req('/api/payment-gateways/status', { token: U });
+  const wPortalLink = await req('/api/portal/links', { method: 'POST', token: U, body: { contactId: wCustId } });
+  const wPortalToken = new URL('http://x' + wPortalLink.data.portalUrl).searchParams.get('portal');
+  const wPortal0 = await req(`/api/portal/${wPortalToken}`);
+  const wPortalPay0 = await req(`/api/portal/${wPortalToken}/invoices/${wInvId}/pay`, { method: 'POST', body: {} });
+  const wLink = await req(`/api/invoices/${wInvId}/payment-link`, { method: 'POST', token: U,
+    body: { sendWhatsapp: true } });
+  const wPayToken = new URL(wLink.data.payUrl).searchParams.get('pay');
+  const wPayPage0 = await req(`/api/pay/${wPayToken}`);
+  const wPayCheckout0 = await req(`/api/pay/${wPayToken}/checkout`, { method: 'POST', body: {} });
+  const wLinkQueue = await lDb.execute({
+    sql: "SELECT recipient,body FROM delivery_queue WHERE company_id=? AND kind='invoice_payment_link' AND reference_id=?",
+    args: [companyT, wInvId] });
+  check('phase-q6: no gateway = clear setup state (settings/status/portal/pay page), checkout 409 NO_GATEWAY, WhatsApp link queued',
+    wSettings0.data.available === false && wSettings0.data.gateways.moyasar.missing.includes('secret key')
+    && wStatus0.data.onlinePayments.available === false
+    && wPortal0.data.onlinePayments.available === false
+    && wPortalPay0.status === 409 && wPortalPay0.data.code === 'NO_GATEWAY'
+    && wLink.status === 201 && wLink.data.whatsapp.queued === true
+    && wLinkQueue.rows.length === 1 && wLinkQueue.rows[0].recipient === '966500000888'
+    && wLinkQueue.rows[0].body.includes('?pay=')
+    && wPayPage0.data.invoice.pending === 20000 && wPayPage0.data.onlinePayments.available === false
+    && /not set up/.test(wPayPage0.data.onlinePayments.setupMessage)
+    && wPayCheckout0.status === 409 && wPayCheckout0.data.code === 'NO_GATEWAY'
+    && await wPending(wInvId) === 20000,
+    JSON.stringify({ settings: wSettings0.data.available, portalPay: wPortalPay0.status,
+      link: wLink.data.whatsapp, checkout: wPayCheckout0.status }).slice(0, 250));
+
+  // Save both gateways (test keys): masked hints, mode label, role + tenant isolation.
+  const wSave = await req('/api/payment-gateways', { method: 'PUT', token: U, body: {
+    moyasar: { enabled: true, publishableKey: 'pk_test_moypk1111', secretKey: 'sk_test_moysk2222',
+      webhookSecret: 'moy-webhook-secret-3333' },
+    stripe: { enabled: true, publishableKey: 'pk_test_strpk4444', secretKey: 'sk_test_strsk5555',
+      webhookSecret: 'whsec_stripewebhook6666' } } });
+  const wSettings = await req('/api/payment-gateways', { token: U });
+  const wBadKey = await req('/api/payment-gateways', { method: 'PUT', token: U,
+    body: { stripe: { secretKey: 'not-a-stripe-key' } } });
+  const wAcctPut = await req('/api/payment-gateways', { method: 'PUT', token: iAccountant,
+    body: { moyasar: { enabled: false } } });
+  const wSettingsB = await req('/api/payment-gateways', { token: B });
+  check('phase-q6: gateway keys encrypted/masked (hints only, no secrets in API), TEST mode label, webhook URLs, bad key 400, accountant 403, B unset',
+    wSave.status === 200 && wSettings.data.available === true
+    && wSettings.data.gateways.moyasar.ready === true && wSettings.data.gateways.moyasar.mode === 'test'
+    && wSettings.data.gateways.stripe.ready === true && wSettings.data.gateways.stripe.mode === 'test'
+    && wSettings.data.gateways.moyasar.keys.secretKey.hint === '••••2222'
+    && wSettings.data.gateways.stripe.keys.webhookSecret.hint === '••••6666'
+    && !JSON.stringify(wSettings.data).includes('sk_test_moysk2222')
+    && !JSON.stringify(wSettings.data).includes('whsec_stripewebhook6666')
+    && wSettings.data.gateways.stripe.webhookUrl.includes(`/api/webhooks/payments/${companyT}/stripe`)
+    && wSettings.data.gateways.moyasar.webhookUrl.includes(`/api/webhooks/payments/${companyT}/moyasar`)
+    && wBadKey.status === 400 && wAcctPut.status === 403 && wSettingsB.data.available === false,
+    JSON.stringify({ save: wSave.status, bad: wBadKey.status, acct: wAcctPut.status,
+      moyasar: wSettings.data.gateways?.moyasar?.ready }).slice(0, 250));
+
+  // Moyasar partial payment through the shareable link (50 of 200).
+  const wOverpay = await req(`/api/pay/${wPayToken}/checkout`, { method: 'POST', body: { amount: 201 } });
+  const wCheckout1 = await req(`/api/pay/${wPayToken}/checkout`, { method: 'POST',
+    body: { amount: 50, gateway: 'moyasar' } });
+  const wAttempt1 = (await wAttempts(wInvId))[0];
+  const wMoyCapture = captures.filter(c => c.path === '/v1/invoices').at(-1);
+  check('phase-q6: Moyasar session payload (amount/currency/callback/metadata, Basic secret auth), overpay 400, attempt logged redirected',
+    wOverpay.status === 400 && wCheckout1.status === 201
+    && wCheckout1.data.checkout.amount === 5000 && wCheckout1.data.checkout.mode === 'test'
+    && wCheckout1.data.checkout.checkoutUrl.includes('/moyasar-checkout/')
+    && wMoyCapture.body.amount === 5000 && wMoyCapture.body.currency === 'USD'
+    && wMoyCapture.body.callback_url.includes(`payReturn=${wCheckout1.data.checkout.attemptId}`)
+    && wMoyCapture.body.metadata.invoice_id === wInvId
+    && wMoyCapture.auth === `Basic ${Buffer.from('sk_test_moysk2222:').toString('base64')}`
+    && wAttempt1.status === 'redirected' && wAttempt1.gateway === 'moyasar' && !!wAttempt1.providerSessionId,
+    JSON.stringify({ overpay: wOverpay.status, checkout: wCheckout1.data, capture: wMoyCapture?.body }).slice(0, 300));
+
+  const wMoyWebhook = (secretToken, data) => fetch(`${base}/api/webhooks/payments/${companyT}/moyasar`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'evt_moy', type: 'payment_paid', secret_token: secretToken, data }) })
+    .then(async r => ({ status: r.status, data: await r.json().catch(() => ({})) }));
+  const wMoyData = { id: 'moy_pay_1', status: 'paid', amount: 5000, currency: 'USD',
+    invoice_id: wAttempt1.providerSessionId, metadata: { attempt_id: wAttempt1.id } };
+  const wMoyWrong = await wMoyWebhook('wrong-secret', wMoyData);
+  const wPendingAfterWrong = await wPending(wInvId);
+  const wMoyOk = await wMoyWebhook('moy-webhook-secret-3333', wMoyData);
+  const wMoyDup = await wMoyWebhook('moy-webhook-secret-3333', wMoyData);
+  check('phase-q6: Moyasar webhook secret token (wrong 401 no pay, correct confirms partial, duplicate idempotent)',
+    wMoyWrong.status === 401 && wPendingAfterWrong === 20000
+    && wMoyOk.status === 200 && wMoyOk.data.confirmed === true
+    && wMoyDup.data.duplicate === true && await wPending(wInvId) === 15000
+    && (await wAttempts(wInvId))[0].status === 'paid',
+    JSON.stringify({ wrong: wMoyWrong.status, ok: wMoyOk.data, dup: wMoyDup.data }).slice(0, 200));
+
+  // Stripe full-remaining payment through the portal (150 of 200).
+  const wPortalPay = await req(`/api/portal/${wPortalToken}/invoices/${wInvId}/pay`,
+    { method: 'POST', body: { gateway: 'stripe' } });
+  const wAttempt2 = (await wAttempts(wInvId))[0];
+  const wStripeCapture = captures.filter(c => c.path === '/v1/checkout/sessions').at(-1);
+  const wStripeForm = new URLSearchParams(wStripeCapture.raw);
+  check('phase-q6: Stripe Checkout Session payload (unit_amount/currency/success+cancel/metadata, Bearer secret, idempotency key)',
+    wPortalPay.status === 201 && wPortalPay.data.checkout.amount === 15000
+    && wPortalPay.data.checkout.checkoutUrl.includes('/stripe-checkout/')
+    && wStripeForm.get('mode') === 'payment'
+    && wStripeForm.get('line_items[0][price_data][unit_amount]') === '15000'
+    && wStripeForm.get('line_items[0][price_data][currency]') === 'usd'
+    && wStripeForm.get('success_url').includes(`payReturn=${wAttempt2.id}`)
+    && wStripeForm.get('cancel_url').includes('result=cancel')
+    && wStripeForm.get('metadata[invoice_id]') === wInvId
+    && wStripeCapture.auth === 'Bearer sk_test_strsk5555'
+    && wStripeCapture.idempotencyKey === wAttempt2.id,
+    JSON.stringify({ pay: wPortalPay.data, form: Object.fromEntries(wStripeForm) }).slice(0, 300));
+
+  const wStripeWebhook = (companyId, secret, event) => {
+    const rawBody = JSON.stringify(event);
+    const t = Math.floor(Date.now() / 1000);
+    const signature = `t=${t},v1=${createHmac('sha256', secret).update(`${t}.${rawBody}`).digest('hex')}`;
+    return fetch(`${base}/api/webhooks/payments/${companyId}/stripe`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'stripe-signature': signature }, body: rawBody })
+      .then(async r => ({ status: r.status, data: await r.json().catch(() => ({})) }));
+  };
+  const wStripeEvent = { id: 'evt_stripe_1', type: 'checkout.session.completed',
+    data: { object: { id: wAttempt2.providerSessionId, payment_status: 'paid', amount_total: 15000,
+      payment_intent: 'pi_test_w2', metadata: { attempt_id: wAttempt2.id } } } };
+  const wStripeBadSig = await wStripeWebhook(companyT, 'whsec_wrongsecret', wStripeEvent);
+  const wPendingAfterBadSig = await wPending(wInvId);
+  const wStripeOk = await wStripeWebhook(companyT, 'whsec_stripewebhook6666', wStripeEvent);
+  const wStripeDup = await wStripeWebhook(companyT, 'whsec_stripewebhook6666', wStripeEvent);
+  const wInvDetail = await req(`/api/invoices/${wInvId}`, { token: U });
+  const wPaymentsCount = await lDb.execute({
+    sql: 'SELECT COUNT(*) AS n FROM payments WHERE company_id=? AND invoice_id=?', args: [companyT, wInvId] });
+  const wJournalCount = await lDb.execute({
+    sql: "SELECT COUNT(*) AS n FROM journal_entries WHERE company_id=? AND source_type='online_payment'", args: [companyT] });
+  const wReceipts = await lDb.execute({
+    sql: "SELECT channel,recipient FROM delivery_queue WHERE company_id=? AND kind='online_payment_receipt' AND reference_id=?",
+    args: [companyT, wInvId] });
+  const wNotifs = await req('/api/notifications', { token: U });
+  const wInbox = await req('/api/inbox', { token: U });
+  check('phase-q6: Stripe webhook signature (invalid 400 no pay, valid confirms to Paid in full, duplicate idempotent) + journal/receipt/inbox/bell',
+    wStripeBadSig.status === 400 && wPendingAfterBadSig === 15000
+    && wStripeOk.status === 200 && wStripeOk.data.confirmed === true && wStripeDup.data.duplicate === true
+    && wInvDetail.data.invoice.paymentSummary.pending === 0
+    && wInvDetail.data.invoice.paymentSummary.status === 'paid'
+    && wInvDetail.data.invoice.paymentSummary.paidSoFar === 20000
+    && Number(wPaymentsCount.rows[0].n) === 2 && Number(wJournalCount.rows[0].n) === 2
+    && wReceipts.rows.some(r => r.channel === 'email' && r.recipient === 'payer@example.test')
+    && wReceipts.rows.some(r => r.channel === 'whatsapp' && r.recipient === '966500000888')
+    && wNotifs.data.notifications.some(n => n.kind === 'online_payment')
+    && wInbox.data.threads.some(t => /Online payment received/.test(t.subject || '')),
+    JSON.stringify({ bad: wStripeBadSig.status, ok: wStripeOk.data, dup: wStripeDup.data,
+      summary: wInvDetail.data.invoice.paymentSummary }).slice(0, 300));
+
+  // Installment allocation + commission hooks fire on online payment.
+  const wSeller = await uStaff('Online Seller', 'sales');
+  await req('/api/commissions/rules', { method: 'POST', token: U, body: {
+    userId: wSeller.id, kind: 'flat', flatRatePct: 5, activeFrom: '2020-01-01' } });
+  const wSaraBefore = (await uRow(U, wSeller.id))?.collected || 0;
+  const wPlanInv = await req('/api/invoices', { method: 'POST', token: U, body: {
+    contactId: wCustId, salespersonId: wSeller.id,
+    lines: [{ description: 'Qiston online', quantity: 1, unitPrice: 300 }] } });
+  const wPlanInvId = wPlanInv.data.invoice.id;
+  const wPlan = await req(`/api/invoices/${wPlanInvId}/installment-plan`, { method: 'POST', token: U, body: {
+    installments: 3, frequency: 'monthly', firstDueDate: sDay(30) } });
+  const wPlanLink = await req(`/api/invoices/${wPlanInvId}/payment-link`, { method: 'POST', token: U, body: {} });
+  const wPlanToken = new URL(wPlanLink.data.payUrl).searchParams.get('pay');
+  const wPlanCheckout = await req(`/api/pay/${wPlanToken}/checkout`, { method: 'POST',
+    body: { amount: 100, gateway: 'moyasar' } });
+  const wPlanAttempt = (await wAttempts(wPlanInvId))[0];
+  await wMoyWebhook('moy-webhook-secret-3333', { id: 'moy_pay_plan', status: 'paid', amount: 10000,
+    invoice_id: wPlanAttempt.providerSessionId, metadata: { attempt_id: wPlanAttempt.id } });
+  const wQists = await lDb.execute({
+    sql: 'SELECT seq,paid_amount,status FROM installments WHERE company_id=? AND plan_id=? ORDER BY seq',
+    args: [companyT, wPlan.data.plan.id] });
+  const wSaraAfter = (await uRow(U, wSeller.id))?.collected || 0;
+  check('phase-q6: online payment allocates earliest qist + commission collected rises (paid-only earning)',
+    wPlan.status === 201 && wPlanCheckout.status === 201
+    && Number(wQists.rows[0].paid_amount) === 10000 && wQists.rows[0].status === 'paid'
+    && Number(wQists.rows[1].paid_amount) === 0
+    && await wPending(wPlanInvId) === 20000
+    && wSaraAfter - wSaraBefore === 10000,
+    JSON.stringify({ qists: wQists.rows, sara: [wSaraBefore, wSaraAfter] }).slice(0, 250));
+
+  // Countdown stop: overdue reminder dismissed when paid online in full.
+  const wDueInv = await req('/api/invoices', { method: 'POST', token: U, body: {
+    contactId: wCustId, customerPhone: '+966500000888', dueDate: sDay(-1),
+    lines: [{ description: 'Overdue online', quantity: 1, unitPrice: 80 }] } });
+  const wDueInvId = wDueInv.data.invoice.id;
+  await lDb.execute({ sql: 'UPDATE invoices SET payment_deadline=? WHERE id=?',
+    args: [new Date(Date.now() - 86400000).toISOString(), wDueInvId] });
+  await fetch(`${base}/api/jobs/run`, { method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-cron-secret': 'smoke-cron-secret-1234567890' }, body: '{}' });
+  const wRemBefore = (await req('/api/payment-reminders', { token: U })).data.reminders
+    .filter(r => r.invoiceId === wDueInvId && r.status === 'open');
+  const wDueLink = await req(`/api/invoices/${wDueInvId}/payment-link`, { method: 'POST', token: U, body: {} });
+  const wDueToken = new URL(wDueLink.data.payUrl).searchParams.get('pay');
+  await req(`/api/pay/${wDueToken}/checkout`, { method: 'POST', body: { gateway: 'moyasar' } });
+  const wDueAttempt = (await wAttempts(wDueInvId))[0];
+  await wMoyWebhook('moy-webhook-secret-3333', { id: 'moy_pay_due', status: 'paid', amount: 8000,
+    invoice_id: wDueAttempt.providerSessionId, metadata: { attempt_id: wDueAttempt.id } });
+  const wRemAfter = await lDb.execute({
+    sql: 'SELECT status FROM invoice_payment_reminders WHERE company_id=? AND invoice_id=?',
+    args: [companyT, wDueInvId] });
+  check('phase-q6: countdown reminder open when overdue, dismissed + Paid after online payment in full',
+    wRemBefore.length === 1 && await wPending(wDueInvId) === 0
+    && wRemAfter.rows.length >= 1 && wRemAfter.rows.every(r => r.status === 'dismissed'),
+    JSON.stringify({ before: wRemBefore.length, after: wRemAfter.rows }).slice(0, 200));
+
+  // Return-page verification (no webhook) + cancel, then late webhook still records.
+  const wRetInv = await req('/api/invoices', { method: 'POST', token: U, body: {
+    contactId: wCustId, lines: [{ description: 'Return verify', quantity: 1, unitPrice: 60 }] } });
+  const wRetLink = await req(`/api/invoices/${wRetInv.data.invoice.id}/payment-link`,
+    { method: 'POST', token: U, body: {} });
+  const wRetToken = new URL(wRetLink.data.payUrl).searchParams.get('pay');
+  const wRetCheckout = await req(`/api/pay/${wRetToken}/checkout`, { method: 'POST', body: { gateway: 'stripe' } });
+  const wReturn = await req(`/api/pay/return/${wRetCheckout.data.checkout.attemptId}?result=success`);
+  const wCancelInv = await req('/api/invoices', { method: 'POST', token: U, body: {
+    contactId: wCustId, lines: [{ description: 'Cancel then pay', quantity: 1, unitPrice: 40 }] } });
+  const wCancelLink = await req(`/api/invoices/${wCancelInv.data.invoice.id}/payment-link`,
+    { method: 'POST', token: U, body: {} });
+  const wCancelToken = new URL(wCancelLink.data.payUrl).searchParams.get('pay');
+  const wCancelCheckout = await req(`/api/pay/${wCancelToken}/checkout`, { method: 'POST', body: { gateway: 'stripe' } });
+  const wCancelReturn = await req(`/api/pay/return/${wCancelCheckout.data.checkout.attemptId}?result=cancel`);
+  const wCancelAttempt = (await wAttempts(wCancelInv.data.invoice.id))[0];
+  const wLateWebhook = await wStripeWebhook(companyT, 'whsec_stripewebhook6666', {
+    id: 'evt_stripe_late', type: 'checkout.session.completed',
+    data: { object: { id: wCancelAttempt.providerSessionId, payment_status: 'paid', amount_total: 4000,
+      payment_intent: 'pi_test_late', metadata: { attempt_id: wCancelAttempt.id } } } });
+  check('phase-q6: success return verifies with gateway + confirms; cancel marks cancelled (no pay), late webhook still records money',
+    wReturn.data.attempt.status === 'paid' && wReturn.data.invoice.pending === 0
+    && /Payment received/.test(wReturn.data.message)
+    && wCancelReturn.data.attempt.status === 'cancelled' && wCancelReturn.data.invoice.pending === 4000
+    && wLateWebhook.data.confirmed === true && await wPending(wCancelInv.data.invoice.id) === 0,
+    JSON.stringify({ ret: wReturn.data.attempt?.status, cancel: wCancelReturn.data.attempt?.status,
+      late: wLateWebhook.data }).slice(0, 250));
+
+  // Amount mismatch webhook never auto-confirms; correct amount then does.
+  const wMisInv = await req('/api/invoices', { method: 'POST', token: U, body: {
+    contactId: wCustId, lines: [{ description: 'Mismatch', quantity: 1, unitPrice: 30 }] } });
+  const wMisLink = await req(`/api/invoices/${wMisInv.data.invoice.id}/payment-link`,
+    { method: 'POST', token: U, body: {} });
+  const wMisToken = new URL(wMisLink.data.payUrl).searchParams.get('pay');
+  await req(`/api/pay/${wMisToken}/checkout`, { method: 'POST', body: { gateway: 'moyasar' } });
+  const wMisAttempt = (await wAttempts(wMisInv.data.invoice.id))[0];
+  const wMisWrong = await wMoyWebhook('moy-webhook-secret-3333', { id: 'moy_pay_mis', status: 'paid',
+    amount: 9999, invoice_id: wMisAttempt.providerSessionId, metadata: { attempt_id: wMisAttempt.id } });
+  const wMisPending = await wPending(wMisInv.data.invoice.id);
+  const wMisOk = await wMoyWebhook('moy-webhook-secret-3333', { id: 'moy_pay_mis2', status: 'paid',
+    amount: 3000, invoice_id: wMisAttempt.providerSessionId, metadata: { attempt_id: wMisAttempt.id } });
+  check('phase-q6: webhook amount mismatch ignored (not auto-confirmed), correct amount confirms',
+    wMisWrong.data.ignored === 'amount_mismatch' && wMisPending === 3000
+    && wMisOk.data.confirmed === true && await wPending(wMisInv.data.invoice.id) === 0,
+    JSON.stringify({ wrong: wMisWrong.data, ok: wMisOk.data }).slice(0, 200));
+
+  // Storefront pay-online (order + invoice + checkout) and no-gateway fallback.
+  const wProduct = await req('/api/inventory/products', { method: 'POST', token: U, body: {
+    name: 'Q6 Widget', sku: 'Q6W1', unit: 'each', costPrice: 5, salePrice: 25, openingQuantity: 10 } });
+  const wStoreSlug = `q6-store-${stamp}`;
+  await req('/api/storefronts', { method: 'POST', token: U, body: { name: 'Q6 Store', slug: wStoreSlug } });
+  const wStorePublic = await req(`/api/store/${wStoreSlug}`);
+  const wStoreOrder = await req(`/api/store/${wStoreSlug}/order`, { method: 'POST', body: {
+    name: 'Store Buyer', phone: '+966500000999', email: 'storebuyer@example.test',
+    paymentMethod: 'online', gateway: 'moyasar',
+    items: [{ productId: wProduct.data.product.id, quantity: 2 }] } });
+  const wStoreAttempt = (await wAttempts(wStoreOrder.data.payment?.invoiceId))[0];
+  await wMoyWebhook('moy-webhook-secret-3333', { id: 'moy_pay_store', status: 'paid', amount: 5000,
+    invoice_id: wStoreAttempt?.providerSessionId, metadata: { attempt_id: wStoreAttempt?.id } });
+  const wStoreOrders = await req('/api/storefront/orders', { token: U });
+  const wStoreOrderRow = wStoreOrders.data.orders.find(o => o.id === wStoreOrder.data.orderId);
+  const wFallbackOrder = await req(`/api/store/${kSlugB}/order`, { method: 'POST', body: {
+    name: 'Beta Online Buyer', phone: '+966533333334', paymentMethod: 'online',
+    items: [{ productId: kBProduct.data.product.id, quantity: 1 }] } });
+  check('phase-q6: storefront pay-online (order+invoice+checkout, webhook marks order paid/confirmed); no-gateway store falls back to order request',
+    wStorePublic.data.store.onlinePayments.available === true
+    && wStoreOrder.status === 201 && wStoreOrder.data.payment.status === 'redirect'
+    && !!wStoreOrder.data.payment.checkoutUrl && wStoreOrder.data.payment.amount === 5000
+    && wStoreOrderRow.payment_status === 'paid' && wStoreOrderRow.status === 'confirmed'
+    && wStoreOrderRow.invoice_id === wStoreOrder.data.payment.invoiceId
+    && await wPending(wStoreOrder.data.payment.invoiceId) === 0
+    && wFallbackOrder.status === 201 && wFallbackOrder.data.payment.status === 'unavailable'
+    && wFallbackOrder.data.payment.fallback === 'order_request'
+    && !wFallbackOrder.data.payment.checkoutUrl,
+    JSON.stringify({ store: wStoreOrder.data.payment, row: wStoreOrderRow?.payment_status,
+      fallback: wFallbackOrder.data.payment }).slice(0, 300));
+
+  // Tenant isolation: company B webhook (valid for B) cannot pay T invoice.
+  await req('/api/payment-gateways', { method: 'PUT', token: B, body: {
+    stripe: { enabled: true, publishableKey: 'pk_test_betapk1111', secretKey: 'sk_test_betask2222',
+      webhookSecret: 'whsec_betawebhook3333' } } });
+  const wIsoInv = await req('/api/invoices', { method: 'POST', token: U, body: {
+    contactId: wCustId, lines: [{ description: 'Isolation', quantity: 1, unitPrice: 20 }] } });
+  const wIsoLink = await req(`/api/invoices/${wIsoInv.data.invoice.id}/payment-link`,
+    { method: 'POST', token: U, body: {} });
+  const wIsoToken = new URL(wIsoLink.data.payUrl).searchParams.get('pay');
+  const wIsoCheckout = await req(`/api/pay/${wIsoToken}/checkout`, { method: 'POST', body: { gateway: 'stripe' } });
+  const wIsoAttempt = (await wAttempts(wIsoInv.data.invoice.id))[0];
+  const wCompanyB = (await req('/api/payment-gateways', { token: B })).data.gateways.stripe.webhookUrl
+    .split('/webhooks/payments/')[1].split('/')[0];
+  const wCrossWebhook = await wStripeWebhook(wCompanyB, 'whsec_betawebhook3333', {
+    id: 'evt_cross', type: 'checkout.session.completed',
+    data: { object: { id: wIsoAttempt.providerSessionId, payment_status: 'paid', amount_total: 2000,
+      payment_intent: 'pi_cross', metadata: { attempt_id: wIsoAttempt.id } } } });
+  const wAttemptsB = await req('/api/payment-gateways/attempts', { token: B });
+  const wIsoPending = await wPending(wIsoInv.data.invoice.id);
+  const wRevoke = await req(`/api/invoices/${wIsoInv.data.invoice.id}/payment-links/${wIsoLink.data.link.id}/revoke`,
+    { method: 'POST', token: U, body: {} });
+  const wRevokedPage = await req(`/api/pay/${wIsoToken}`);
+  check('phase-q6: tenant isolation (B webhook cannot pay T invoice, B attempts empty of T) + revoked link 404',
+    wCrossWebhook.status === 200 && wCrossWebhook.data.ignored === 'attempt_not_found'
+    && wIsoPending === 2000
+    && !wAttemptsB.data.attempts.some(a => a.id === wIsoAttempt.id)
+    && wRevoke.status === 200 && wRevokedPage.status === 404,
+    JSON.stringify({ cross: wCrossWebhook.data, pending: wIsoPending, revoked: wRevokedPage.status }).slice(0, 200));
+
+  const wUi = readFileSync(new URL('../src/OnlinePayments.jsx', import.meta.url), 'utf8');
+  const wSettingsUi = readFileSync(new URL('../src/CompanySettings.jsx', import.meta.url), 'utf8');
+  const wPortalUi = readFileSync(new URL('../src/PhaseC.jsx', import.meta.url), 'utf8');
+  const wStoreUi = readFileSync(new URL('../src/Storefronts.jsx', import.meta.url), 'utf8');
+  const wAppUi = readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8');
+  check('phase-q6: UI has Settings gateways+attempts, invoice payment link + WhatsApp, portal Pay now, storefront pay-online, pay/return pages',
+    wUi.includes('Online payments (Moyasar / Stripe)') && wUi.includes('Payment attempts')
+    && wUi.includes('Create + send on WhatsApp') && wUi.includes('Pay now via')
+    && wUi.includes('Online payment is not set up yet')
+    && wSettingsUi.includes('PaymentGatewaySettings') && wSettingsUi.includes('InvoicePaymentLinkPanel')
+    && wPortalUi.includes('PayNowBox') && wStoreUi.includes('Pay online now')
+    && wAppUi.includes('payReturn'),
+    'ui audit');
+
+
+  // --- Defect-fix 2026-12-29: full-system live-test defects ---
+  // Fresh company via workspace-create (auth signup budget is rate-limited
+  // and nearly spent by this point in the suite).
+  const dfSignup = await req('/api/workspaces', { method: 'POST', token: U, body: { companyName: 'Defect Fix Co' } });
+  const DF = dfSignup.data.token;
+  await req('/api/company-settings', { method: 'PUT', token: DF, body: { zatcaEnabled: false, taxRateBps: 0 } });
+  const dfContact = await req('/api/contacts', { method: 'POST', token: DF, body: {
+    name: 'Donut Customer', email: 'donut@example.test', phone: '+966500000111', stage: 'customer' } });
+  const dfContactId = dfContact.data.contact.id;
+  const dfMkInv = async amount => (await req('/api/invoices', { method: 'POST', token: DF, body: {
+    contactId: dfContactId, lines: [{ description: `Donut ${amount}`, quantity: 1, unitPrice: amount }] } })).data.invoice;
+  const dfPaidInv = await dfMkInv(100);
+  await req(`/api/invoices/${dfPaidInv.id}/payments`, { method: 'POST', token: DF, body: { amount: 100, method: 'cash' } });
+  const dfPartialInv = await dfMkInv(100);
+  await req(`/api/invoices/${dfPartialInv.id}/payments`, { method: 'POST', token: DF, body: { amount: 40, method: 'cash' } });
+  const dfUnpaidInv = await dfMkInv(50);
+  const dfGraphs = await req('/api/crm/overview/graphs?days=90', { token: DF });
+  const dfStatus = dfGraphs.data.invoiceStatus;
+  check('defect-fix: donut pending split (partial 60 under Partially paid, unpaid 50 under Unpaid, paid-invoice total 100)',
+    dfStatus.paid === 1 && dfStatus.partial === 1 && dfStatus.unpaid === 1
+    && dfStatus.partialPendingTotal === 6000 && dfStatus.unpaidPendingTotal === 5000
+    && dfStatus.pendingTotal === 11000 && dfStatus.paidInvoiceTotal === 10000,
+    JSON.stringify(dfStatus));
+
+  // Money rounding: 64.9800033 against a 65.00 balance snaps to full.
+  const dfRoundInv = await dfMkInv(130);
+  await req(`/api/invoices/${dfRoundInv.id}/payments`, { method: 'POST', token: DF, body: { amount: 65, method: 'cash' } });
+  const dfSnap = await req(`/api/invoices/${dfRoundInv.id}/payments`, { method: 'POST', token: DF,
+    body: { amount: 64.9800033, method: 'cash' } });
+  const dfBigInv = await dfMkInv(300);
+  await req(`/api/invoices/${dfBigInv.id}/payments`, { method: 'POST', token: DF,
+    body: { amount: 100, method: 'cash' } });
+  const dfBigPay = await req(`/api/invoices/${dfBigInv.id}/payments`, { method: 'POST', token: DF,
+    body: { amount: 199.96, method: 'cash' } });
+  check('defect-fix: epsilon close-out (64.9800033 records exact 65.00, pending 0, paid) + percent never 100 while 0.04 pending',
+    dfSnap.status === 201 && dfSnap.data.payment.amount === 6500 && dfSnap.data.pending === 0
+    && dfSnap.data.status === 'paid' && dfSnap.data.snappedToBalance === true
+    && dfSnap.data.paymentSummary.percentSettled === 100
+    && dfBigPay.data.pending === 4 && dfBigPay.data.paymentSummary.percentSettled === 99
+    && dfBigPay.data.paymentSummary.percentPaid === 99,
+    JSON.stringify({ snap: dfSnap.data, big: dfBigPay.data.paymentSummary }).slice(0, 300));
+
+  // Contacts search / edit / detail / delete.
+  const dfSearch = await req('/api/contacts?limit=100&q=donut%40example', { token: DF });
+  const dfEdit = await req(`/api/contacts/${dfContactId}`, { method: 'PATCH', token: DF,
+    body: { name: 'Donut Customer Edited', phone: '+966500000222' } });
+  const dfDetail = await req(`/api/contacts/${dfContactId}`, { token: DF });
+  const dfTempContact = await req('/api/contacts', { method: 'POST', token: DF, body: { name: 'Delete Me Contact' } });
+  const dfDelContact = await req(`/api/contacts/${dfTempContact.data.contact.id}`, { method: 'DELETE', token: DF });
+  const dfDelDetail = await req(`/api/contacts/${dfTempContact.data.contact.id}`, { token: DF });
+  check('defect-fix: contacts search + edit + detail summary + delete',
+    dfSearch.data.contacts.some(c => c.id === dfContactId)
+    && dfEdit.status === 200
+    && dfDetail.data.contact.name === 'Donut Customer Edited'
+    && dfDetail.data.contact.phone === '+966500000222'
+    && dfDetail.data.summary.invoiceCount >= 5 && dfDetail.data.summary.pendingTotal > 0
+    && dfDelContact.status === 204 && dfDelDetail.status === 404,
+    JSON.stringify({ detail: dfDetail.data.contact, summary: dfDetail.data.summary }).slice(0, 300));
+
+  // Inventory edit / delete guard / archive.
+  const dfProd = await req('/api/inventory/products', { method: 'POST', token: DF, body: {
+    name: 'Guard Widget', sku: 'DF-GW1', unit: 'each', costPrice: 5, salePrice: 10, openingQuantity: 10 } });
+  const dfProdId = dfProd.data.product.id;
+  const dfProdEdit = await req(`/api/inventory/products/${dfProdId}`, { method: 'PATCH', token: DF,
+    body: { name: 'Guard Widget Pro', salePrice: 12.5 } });
+  const dfProdDelStock = await req(`/api/inventory/products/${dfProdId}`, { method: 'DELETE', token: DF });
+  const dfSaleInv = await req('/api/invoices', { method: 'POST', token: DF, body: {
+    contactId: dfContactId, lines: [{ description: 'Guard Widget Pro', quantity: 2, unitPrice: 12.5, productId: dfProdId }] } });
+  const dfProdDelSales = await req(`/api/inventory/products/${dfProdId}`, { method: 'DELETE', token: DF });
+  const dfArchive = await req(`/api/inventory/products/${dfProdId}/deactivate`, { method: 'POST', token: DF, body: {} });
+  const dfCatalog = await req('/api/inventory/products?limit=200', { token: DF });
+  const dfEmptyProd = await req('/api/inventory/products', { method: 'POST', token: DF, body: {
+    name: 'Empty Widget', sku: 'DF-EW1', unit: 'each', costPrice: 1, salePrice: 2, openingQuantity: 0 } });
+  const dfEmptyDel = await req(`/api/inventory/products/${dfEmptyProd.data.product.id}`, { method: 'DELETE', token: DF });
+  check('defect-fix: product edit; delete blocked by stock then by sales history (archive offered); archive hides; empty product deletes',
+    dfProdEdit.status === 200 && dfProdEdit.data.product.name === 'Guard Widget Pro'
+    && dfProdEdit.data.product.sale_price === 1250
+    && dfProdDelStock.status === 409 && dfProdDelStock.data.canDeactivate === true
+    && dfSaleInv.status === 201
+    && dfProdDelSales.status === 409 && dfProdDelSales.data.sales >= 1
+    && dfArchive.status === 200
+    && !dfCatalog.data.products.some(x => x.id === dfProdId)
+    && dfEmptyDel.status === 200 && dfEmptyDel.data.deleted === true,
+    JSON.stringify({ edit: dfProdEdit.data, delStock: dfProdDelStock.data, delSales: dfProdDelSales.data }).slice(0, 300));
+
+  // Quote does not deduct stock; quote detail carries contact phone.
+  const dfQuoteProd = await req('/api/inventory/products', { method: 'POST', token: DF, body: {
+    name: 'Quote Widget', sku: 'DF-QW1', unit: 'each', costPrice: 3, salePrice: 8, openingQuantity: 7 } });
+  const dfQuote = await req('/api/quotes', { method: 'POST', token: DF, body: {
+    contactId: dfContactId, lines: [{ description: 'Quote Widget', quantity: 3, unitPrice: 8, productId: dfQuoteProd.data.product.id }] } });
+  const dfQuoteDetail = await req(`/api/quotes/${dfQuote.data.quote.id}`, { token: DF });
+  const dfQuoteCatalog = await req('/api/inventory/products?limit=200&q=Quote%20Widget', { token: DF });
+  check('defect-fix: quote leaves stock untouched (7 on hand) + detail has contact WhatsApp phone like the list',
+    dfQuote.status === 201
+    && Number(dfQuoteCatalog.data.products[0].on_hand) === 7
+    && String(dfQuoteDetail.data.quote.contact_phone || '').includes('966500000222'),
+    JSON.stringify({ quote: dfQuote.data.quote, phone: dfQuoteDetail.data.quote.contact_phone,
+      onHand: dfQuoteCatalog.data.products[0]?.on_hand }).slice(0, 250));
+
+  // Opportunity Lost sticks; project name; helpdesk close; automation task-only.
+  const dfOpp = await req('/api/opportunities', { method: 'POST', token: DF, body: {
+    title: 'Lost Deal', contactId: dfContactId, amount: 750, stage: 'won' } });
+  const dfOppLost = await req(`/api/opportunities/${dfOpp.data.opportunity.id}`, { method: 'PATCH', token: DF, body: { stage: 'lost' } });
+  const dfOppList = await req('/api/opportunities', { token: DF });
+  const dfOppRow = dfOppList.data.opportunities.find(o => o.id === dfOpp.data.opportunity.id);
+  const dfProject = await req('/api/projects', { method: 'POST', token: DF, body: { name: 'Internal Rollout Alpha', budget: 500 } });
+  const dfProjects = await req('/api/projects', { token: DF });
+  const dfTicket = await req('/api/helpdesk/tickets', { method: 'POST', token: DF, body: {
+    subject: 'Defect ticket', description: 'View must show detail', priority: 'high' } });
+  const dfTicketDetail = await req(`/api/helpdesk/tickets/${dfTicket.data.ticket.id}`, { token: DF });
+  const dfTicketClose = await req(`/api/helpdesk/tickets/${dfTicket.data.ticket.id}`, { method: 'PATCH', token: DF, body: { status: 'closed' } });
+  const dfRuleTask = await req('/api/automation/rules', { method: 'POST', token: DF, body: {
+    name: 'Task only rule', trigger: 'lead_idle', days: 2, channel: 'none' } });
+  const dfRuleEmail = await req('/api/automation/rules', { method: 'POST', token: DF, body: {
+    name: 'Email no template', trigger: 'lead_idle', days: 2, channel: 'email' } });
+  check('defect-fix: opportunity Lost sticks (amount preserved), project list carries name, helpdesk detail+close, task-only automation needs no template',
+    dfOppLost.data.opportunity.stage === 'lost' && dfOppRow.stage === 'lost' && dfOppRow.amount === 75000
+    && dfProjects.data.projects.some(x => x.id === dfProject.data.project.id && x.name === 'Internal Rollout Alpha')
+    && dfTicketDetail.data.ticket.description === 'View must show detail'
+    && dfTicketClose.data.ticket.status === 'closed'
+    && dfRuleTask.status === 201 && dfRuleEmail.status === 400,
+    JSON.stringify({ opp: dfOppRow, ticket: dfTicketClose.data.ticket?.status,
+      rule: dfRuleTask.status, emailRule: dfRuleEmail.data }).slice(0, 300));
+
+  // Invoice void (stock + journal reversal) and delete guards.
+  const dfVoidProd = await req('/api/inventory/products', { method: 'POST', token: DF, body: {
+    name: 'Void Widget', sku: 'DF-VW1', unit: 'each', costPrice: 4, salePrice: 20, openingQuantity: 5 } });
+  const dfVoidInv = await req('/api/invoices', { method: 'POST', token: DF, body: {
+    contactId: dfContactId, lines: [{ description: 'Void Widget', quantity: 2, unitPrice: 20, productId: dfVoidProd.data.product.id }] } });
+  const dfStockMid = await req('/api/inventory/products?limit=200&q=Void%20Widget', { token: DF });
+  const dfVoid = await req(`/api/invoices/${dfVoidInv.data.invoice.id}/void`, { method: 'POST', token: DF, body: { reason: 'smoke' } });
+  const dfStockAfter = await req('/api/inventory/products?limit=200&q=Void%20Widget', { token: DF });
+  const dfVoidDetail = await req(`/api/invoices/${dfVoidInv.data.invoice.id}`, { token: DF });
+  const dfVoidAgain = await req(`/api/invoices/${dfVoidInv.data.invoice.id}/void`, { method: 'POST', token: DF, body: {} });
+  const dfFinancial = await req('/api/reports/financial', { token: DF });
+  check('defect-fix: void unpaid invoice restocks (3 -> 5), status void, re-void 409, ledger balanced',
+    Number(dfStockMid.data.products[0].on_hand) === 3
+    && dfVoid.status === 200 && dfVoid.data.invoice.status === 'void'
+    && dfVoid.data.restocked[0]?.quantity === 2
+    && Number(dfStockAfter.data.products[0].on_hand) === 5
+    && dfVoidDetail.data.invoice.status === 'void'
+    && dfVoidAgain.status === 409
+    && dfFinancial.data.balanced === true,
+    JSON.stringify({ void: dfVoid.data, balanced: dfFinancial.data.balanced }).slice(0, 300));
+
+  // Paid invoice: sales cannot void, owner (manager+) can, refund payable.
+  // Existing sales user joins DF as a member + switches (no auth-budget spend).
+  await req('/api/workspaces/members', { method: 'POST', token: DF,
+    body: { email: `sales-${stamp}@example.test`, role: 'sales' } });
+  const dfSales = await req('/api/workspaces/switch', { method: 'POST', token: sales.data.token,
+    body: { companyId: dfSignup.data.user.companyId } });
+  const dfPaidVoidBySales = await req(`/api/invoices/${dfPaidInv.id}/void`, { method: 'POST', token: dfSales.data.token, body: {} });
+  const dfPaidDelete = await req(`/api/invoices/${dfPaidInv.id}`, { method: 'DELETE', token: DF });
+  const dfPartialDelete = await req(`/api/invoices/${dfPartialInv.id}`, { method: 'DELETE', token: DF });
+  const dfPaidVoid = await req(`/api/invoices/${dfPaidInv.id}/void`, { method: 'POST', token: DF, body: { reason: 'manager void' } });
+  const dfDraftDelete = await req(`/api/invoices/${dfUnpaidInv.id}`, { method: 'DELETE', token: DF });
+  const dfDraftGone = await req(`/api/invoices/${dfUnpaidInv.id}`, { token: DF });
+  const dfFinancial2 = await req('/api/reports/financial', { token: DF });
+  check('defect-fix: paid void blocked for sales, allowed manager+ with refund payable; delete only unpaid/no-payments',
+    dfPaidVoidBySales.status === 403
+    && dfPaidDelete.status === 409 && dfPartialDelete.status === 409
+    && dfPaidVoid.status === 200 && dfPaidVoid.data.refundPayable === 10000
+    && dfDraftDelete.status === 200 && dfDraftDelete.data.deleted === true
+    && dfDraftGone.status === 404
+    && dfFinancial2.data.balanced === true,
+    JSON.stringify({ salesVoid: dfPaidVoidBySales.status, paidVoid: dfPaidVoid.data,
+      del: dfDraftDelete.data, balanced: dfFinancial2.data.balanced }).slice(0, 300));
+
+  // POS incl-VAT total + partial epsilon snap under 15% ZATCA VAT.
+  await req('/api/company-settings', { method: 'PUT', token: DF, body: { zatcaEnabled: true, zatcaRateBps: 1500 } });
+  const dfPos = await req('/api/pos/sales', { method: 'POST', token: DF, body: {
+    paymentMode: 'paid', method: 'cash', lines: [{ description: 'VAT sale', quantity: 1, unitPrice: 100 }] } });
+  const dfPosPartialSnap = await req('/api/pos/sales', { method: 'POST', token: DF, body: {
+    paymentMode: 'partial', method: 'cash', paidAmount: 114.98,
+    lines: [{ description: 'VAT sale snap', quantity: 1, unitPrice: 100 }] } });
+  await req('/api/company-settings', { method: 'PUT', token: DF, body: { zatcaEnabled: false, taxRateBps: 0 } });
+  check('defect-fix: POS total is incl-VAT (100 + 15 VAT = 115) and 114.98 partial snaps to paid-in-full',
+    dfPos.data.sale?.total === 11500 && dfPos.data.sale?.tax === 1500
+    && dfPos.data.sale?.status === 'paid' && dfPos.data.sale?.contact_name === 'Walk-in customer'
+    && dfPosPartialSnap.data.sale?.total === 11500
+    && dfPosPartialSnap.data.sale?.paid === 11500
+    && dfPosPartialSnap.data.sale?.pending === 0
+    && dfPosPartialSnap.data.sale?.status === 'paid',
+    JSON.stringify({ pos: dfPos.data, snap: dfPosPartialSnap.data }).slice(0, 300));
+
+  // UI string / responsive audit for the defect-fix batch.
+  const dfWs = readFileSync(new URL('../src/CRMWorkspace.jsx', import.meta.url), 'utf8');
+  const dfGraphsUi = readFileSync(new URL('../src/OverviewGraphs.jsx', import.meta.url), 'utf8');
+  const dfPhaseB = readFileSync(new URL('../src/PhaseB.jsx', import.meta.url), 'utf8');
+  const dfPhaseC = readFileSync(new URL('../src/PhaseC.jsx', import.meta.url), 'utf8');
+  const dfStoreUi2 = readFileSync(new URL('../src/Storefronts.jsx', import.meta.url), 'utf8');
+  const dfDocUi = readFileSync(new URL('../src/CompanySettings.jsx', import.meta.url), 'utf8');
+  const dfCss = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  check('defect-fix UI: donut split, axis anchors, skeletons, contacts/inventory CRUD, incl-VAT modal, quote label, Lost verify, helpdesk close, automation task-only, currency-neutral heading, scroll reset, nowrap amounts, void/delete',
+    dfGraphsUi.includes('partialPendingTotal') && dfGraphsUi.includes('unpaidPendingTotal')
+    && dfGraphsUi.includes("i === trend.length - 1 ? 'end'")
+    && dfWs.includes('Loading reports…') && dfWs.includes('loadedViews')
+    && dfPhaseC.includes('Loading employees') && dfStoreUi2.includes('Loading storefronts')
+    && dfStoreUi2.includes('loaded && !canManage')
+    && dfWs.includes('Search name, email, phone or company') && dfWs.includes('contact-clickable')
+    && dfWs.includes('Edit contact') && dfWs.includes('Delete contact')
+    && dfWs.includes('inventory-actions') && dfWs.includes('Archive') && dfCss.includes('grid-template-areas:"product qty"')
+    && dfWs.includes('(incl. {vatLabel})') && dfWs.includes('Subtotal (ex-{vatLabel})')
+    && dfWs.includes("number:'Saving…'") && dfWs.includes('sanitizeMoneyInput')
+    && dfWs.includes('stock deducted only when converted to an invoice')
+    && dfWs.includes('Stage saved:') && dfPhaseB.includes('Internal project')
+    && dfPhaseB.includes('Close ticket') && dfPhaseB.includes('scrollIntoView')
+    && dfPhaseB.includes('Task only — a follow-up task is created')
+    && dfWs.includes('make every amount traceable') && !dfWs.includes('make every dollar')
+    && dfWs.includes('window.scrollTo({top:0')
+    && dfCss.includes('white-space:nowrap;word-break:keep-all')
+    && dfWs.includes('Void</button>') && dfDocUi.includes('Void invoice') && dfDocUi.includes('Delete invoice')
+    && dfDocUi.includes('doc.contact_phone'),
+    'ui audit');
+
+
+  // --- Phase Q7: POS offline PWA (catalog cache, queue sync, conflicts) ---
+  const q7Signup = await req('/api/workspaces', { method: 'POST', token: U, body: { companyName: 'Offline POS Co' } });
+  const Q7 = q7Signup.data.token;
+  const q7bSignup = await req('/api/workspaces', { method: 'POST', token: U, body: { companyName: 'Offline Other Co' } });
+  const Q7B = q7bSignup.data.token;
+  await req('/api/company-settings', { method: 'PUT', token: Q7, body: { zatcaEnabled: false, taxRateBps: 0 } });
+  await req('/api/company-settings', { method: 'PUT', token: Q7B, body: { zatcaEnabled: false, taxRateBps: 0 } });
+  const q7Contact = await req('/api/contacts', { method: 'POST', token: Q7, body: { name: 'Offline Customer', phone: '+966500000222', stage: 'customer' } });
+  const q7Widget = await req('/api/inventory/products', { method: 'POST', token: Q7, body: {
+    name: 'Offline Widget', sku: 'Q7-W1', unit: 'each', costPrice: 4, salePrice: 10, openingQuantity: 5 } });
+  const q7Short = await req('/api/inventory/products', { method: 'POST', token: Q7, body: {
+    name: 'Short Widget', sku: 'Q7-S1', unit: 'each', costPrice: 8, salePrice: 20, openingQuantity: 1 } });
+  const q7Serial = await req('/api/inventory/products', { method: 'POST', token: Q7, body: {
+    name: 'Serial Gadget', sku: 'Q7-G1', unit: 'each', costPrice: 20, salePrice: 50, openingQuantity: 2,
+    trackingMode: 'serial', serialNumbers: 'SN-Q7-1\nSN-Q7-2' } });
+  const q7WidgetId = q7Widget.data.product.id, q7ShortId = q7Short.data.product.id, q7SerialId = q7Serial.data.product.id;
+  const q7Stock = async (token, q) => Number((await req(`/api/inventory/products?limit=200&q=${encodeURIComponent(q)}`, { token })).data.products[0]?.on_hand);
+  const q7Sale = (over = {}) => ({
+    idempotencyKey: `q7-${stamp}-${Math.random().toString(36).slice(2, 10)}`,
+    provisionalNumber: 'OFF-20261229-ABC123', soldAt: new Date().toISOString(), deviceId: 'dev-smoke',
+    paymentMode: 'paid', method: 'cash', contactId: null,
+    lines: [{ description: 'Offline Widget', quantity: 2, unitPrice: 10, productId: q7WidgetId }],
+    tenders: [{ method: 'cash', amount: 20 }], expectedTotalCents: 2000, ...over,
+  });
+
+  const q7Catalog = await req('/api/pos/catalog', { token: Q7 });
+  const q7CatalogB = await req('/api/pos/catalog', { token: Q7B });
+  const q7CatalogAnon = await req('/api/pos/catalog');
+  check('q7 catalog: products+prices+stock, contacts, serials, tax settings cached; tenant-isolated; auth required',
+    q7Catalog.status === 200
+    && q7Catalog.data.catalog.products.some(p => p.id === q7WidgetId && Number(p.sale_price) === 1000 && Number(p.on_hand) === 5 && p.tracking_mode === 'none')
+    && q7Catalog.data.catalog.contacts.some(c => c.id === q7Contact.data.contact.id)
+    && q7Catalog.data.catalog.serials.some(s => s.serial_number === 'SN-Q7-1')
+    && q7Catalog.data.catalog.settings.zatcaEnabled === false
+    && !!q7Catalog.data.catalog.cachedAt
+    && !q7CatalogB.data.catalog.products.some(p => p.id === q7WidgetId)
+    && q7CatalogAnon.status === 401,
+    JSON.stringify({ status: q7Catalog.status, anon: q7CatalogAnon.status }).slice(0, 300));
+
+  const q7Paid = q7Sale();
+  const q7Sync1 = await req('/api/pos/offline-sync', { method: 'POST', token: Q7, body: { sales: [q7Paid] } });
+  const q7Sync2 = await req('/api/pos/offline-sync', { method: 'POST', token: Q7, body: { sales: [q7Paid] } });
+  const q7Invoice = await req(`/api/invoices/${q7Sync1.data.results[0].invoice.id}`, { token: Q7 });
+  check('q7 sync idempotent: duplicate sync = one invoice, stock deducted once (5->3), payment recorded once',
+    q7Sync1.data.results[0].status === 'synced' && q7Sync1.data.results[0].duplicate === false
+    && q7Sync1.data.results[0].invoice.total === 2000 && q7Sync1.data.results[0].invoice.paid === 2000
+    && q7Sync1.data.results[0].invoice.status === 'paid'
+    && q7Sync2.data.results[0].status === 'synced' && q7Sync2.data.results[0].duplicate === true
+    && q7Sync2.data.results[0].invoice.number === q7Sync1.data.results[0].invoice.number
+    && await q7Stock(Q7, 'Offline Widget') === 3
+    && Number(q7Invoice.data.invoice.paid) === 2000
+    && q7Invoice.data.invoice.offline_provisional_number === q7Paid.provisionalNumber,
+    JSON.stringify({ s1: q7Sync1.data, s2: q7Sync2.data }).slice(0, 300));
+
+  const q7Partial = await req('/api/pos/offline-sync', { method: 'POST', token: Q7, body: { sales: [
+    q7Sale({ paymentMode: 'partial', paidAmount: 4, tenders: [{ method: 'cash', amount: 4 }],
+      lines: [{ description: 'Offline Widget', quantity: 1, unitPrice: 10, productId: q7WidgetId }], expectedTotalCents: 1000 }),
+    q7Sale({ paymentMode: 'unpaid', tenders: undefined, lines: [{ description: 'Repair service', quantity: 1, unitPrice: 15 }], expectedTotalCents: 1500 }),
+  ] } });
+  check('q7 sync partial + unpaid walk-in sales become receivable invoices with pending balances',
+    q7Partial.data.synced === 2
+    && q7Partial.data.results[0].invoice.status === 'partial' && q7Partial.data.results[0].invoice.pending === 600
+    && q7Partial.data.results[1].invoice.status === 'unpaid' && q7Partial.data.results[1].invoice.pending === 1500
+    && q7Partial.data.results[1].invoice.contact_name === 'Walk-in customer',
+    JSON.stringify(q7Partial.data).slice(0, 300));
+
+  const q7Conflict = await req('/api/pos/offline-sync', { method: 'POST', token: Q7, body: { sales: [
+    q7Sale({ lines: [{ description: 'Short Widget', quantity: 3, unitPrice: 20, productId: q7ShortId }],
+      tenders: [{ method: 'cash', amount: 60 }], expectedTotalCents: 6000 }),
+  ] } });
+  const q7Exceptions = await req('/api/pos/offline-exceptions', { token: Q7 });
+  const q7ShortException = q7Exceptions.data.exceptions.find(x => x.kind === 'insufficient_stock');
+  const q7Notifs = await req('/api/notifications', { token: Q7 });
+  const q7Resolve = q7ShortException
+    ? await req(`/api/pos/offline-exceptions/${q7ShortException.id}/resolve`, { method: 'PATCH', token: Q7, body: {} }) : { status: 0 };
+  const q7ExceptionsAfter = await req('/api/pos/offline-exceptions', { token: Q7 });
+  check('q7 stock conflict: paid sale still recorded, stock to zero (never negative), exception flagged + notified + resolvable',
+    q7Conflict.data.results[0].status === 'synced'
+    && q7Conflict.data.results[0].invoice.status === 'paid' && q7Conflict.data.results[0].invoice.paid === 6000
+    && q7Conflict.data.results[0].stockExceptions.some(x => x.kind === 'insufficient_stock' && Number(x.shortfallQuantity) === 2 && Number(x.deductedQuantity) === 1)
+    && await q7Stock(Q7, 'Short Widget') === 0
+    && !!q7ShortException && q7Notifs.data.notifications.some(n => n.kind === 'pos_stock_exception')
+    && q7Resolve.status === 200
+    && !q7ExceptionsAfter.data.exceptions.some(x => x.id === q7ShortException.id),
+    JSON.stringify({ conflict: q7Conflict.data, resolve: q7Resolve.status }).slice(0, 300));
+
+  const q7SerialOk = await req('/api/pos/offline-sync', { method: 'POST', token: Q7, body: { sales: [
+    q7Sale({ lines: [{ description: 'Serial Gadget', quantity: 1, unitPrice: 50, productId: q7SerialId, serialNumbers: ['SN-Q7-1'] }],
+      tenders: [{ method: 'card', amount: 50 }], expectedTotalCents: 5000 }),
+  ] } });
+  const q7SerialBad = await req('/api/pos/offline-sync', { method: 'POST', token: Q7, body: { sales: [
+    q7Sale({ lines: [{ description: 'Serial Gadget', quantity: 1, unitPrice: 50, productId: q7SerialId, serialNumbers: ['SN-Q7-1'] }],
+      tenders: [{ method: 'cash', amount: 50 }], expectedTotalCents: 5000 }),
+  ] } });
+  const q7CatalogAfter = await req('/api/pos/catalog', { token: Q7 });
+  check('q7 serial tracking: valid serial consumed at sync; already-sold serial flagged, sale still recorded',
+    q7SerialOk.data.results[0].status === 'synced' && q7SerialOk.data.results[0].stockExceptions.length === 0
+    && !q7CatalogAfter.data.catalog.serials.some(s => s.serial_number === 'SN-Q7-1')
+    && q7CatalogAfter.data.catalog.serials.some(s => s.serial_number === 'SN-Q7-2')
+    && q7SerialBad.data.results[0].status === 'synced'
+    && q7SerialBad.data.results[0].invoice.status === 'paid'
+    && q7SerialBad.data.results[0].stockExceptions.some(x => x.kind === 'tracking_validation'),
+    JSON.stringify({ ok: q7SerialOk.data, bad: q7SerialBad.data }).slice(0, 300));
+
+  const q7Price = await req('/api/inventory/products', { method: 'POST', token: Q7, body: {
+    name: 'Price Widget', sku: 'Q7-P1', unit: 'each', costPrice: 4, salePrice: 10, openingQuantity: 5 } });
+  await req(`/api/inventory/products/${q7Price.data.product.id}`, { method: 'PATCH', token: Q7, body: { salePrice: 12 } });
+  const q7PriceSync = await req('/api/pos/offline-sync', { method: 'POST', token: Q7, body: { sales: [
+    q7Sale({ lines: [{ description: 'Price Widget', quantity: 1, unitPrice: 10, productId: q7Price.data.product.id }],
+      tenders: [{ method: 'cash', amount: 10 }], expectedTotalCents: 1000 }),
+  ] } });
+  check('q7 price snapshot honoured: offline catalog price wins over later price change, flagged price_changed',
+    q7PriceSync.data.results[0].invoice.total === 1000
+    && q7PriceSync.data.results[0].stockExceptions.some(x => x.kind === 'price_changed'),
+    JSON.stringify(q7PriceSync.data).slice(0, 300));
+
+  const q7Mixed = await req('/api/pos/offline-sync', { method: 'POST', token: Q7, body: { sales: [
+    { idempotencyKey: 'short', provisionalNumber: 'OFF-1', paymentMode: 'paid', lines: [] },
+    q7Sale({ paymentMode: 'unpaid', tenders: [{ method: 'cash', amount: 5 }],
+      lines: [{ description: 'Bad unpaid', quantity: 1, unitPrice: 5 }], expectedTotalCents: 500 }),
+    q7Sale({ lines: [{ description: 'Good service', quantity: 1, unitPrice: 7 }],
+      tenders: [{ method: 'cash', amount: 7 }], expectedTotalCents: 700 }),
+  ] } });
+  const q7Empty = await req('/api/pos/offline-sync', { method: 'POST', token: Q7, body: { sales: [] } });
+  const q7SalesRole = await req('/api/pos/offline-sync', { method: 'POST', token: sales.data.token, body: { sales: [q7Sale()] } });
+  check('q7 queue payload validation: bad sales fail per-sale with reason, good sale in same batch syncs; empty batch 400; sales role 403',
+    q7Mixed.data.results[0].status === 'failed' && !!q7Mixed.data.results[0].error
+    && q7Mixed.data.results[1].status === 'synced'
+    && q7Mixed.data.results[2].status === 'synced'
+    && q7Empty.status === 400 && q7SalesRole.status === 403,
+    JSON.stringify({ mixed: q7Mixed.data, empty: q7Empty.status, role: q7SalesRole.status }).slice(0, 300));
+
+  const q7StockBeforeTenant = await q7Stock(Q7, 'Offline Widget');
+  const q7Tenant = await req('/api/pos/offline-sync', { method: 'POST', token: Q7B, body: { sales: [
+    q7Sale({ contactId: q7Contact.data.contact.id,
+      lines: [{ description: 'Offline Widget', quantity: 1, unitPrice: 10, productId: q7WidgetId }],
+      tenders: [{ method: 'cash', amount: 10 }], expectedTotalCents: 1000 }),
+  ] } });
+  const q7TenantInvoice = await req(`/api/invoices/${q7Tenant.data.results[0].invoice.id}`, { token: Q7B });
+  const q7TenantExceptionsB = await req('/api/pos/offline-exceptions', { token: Q7B });
+  check('q7 tenant isolation: other-company product/contact unlinked + flagged, source stock untouched, exceptions scoped',
+    q7Tenant.data.results[0].status === 'synced'
+    && q7Tenant.data.results[0].stockExceptions.some(x => x.kind === 'product_missing')
+    && q7Tenant.data.results[0].stockExceptions.some(x => x.kind === 'contact_missing')
+    && !q7TenantInvoice.data.invoice.contact_id
+    && await q7Stock(Q7, 'Offline Widget') === q7StockBeforeTenant
+    && q7TenantExceptionsB.data.exceptions.length >= 2
+    && q7TenantExceptionsB.data.exceptions.every(x => x.invoice_number === q7Tenant.data.results[0].invoice.number),
+    JSON.stringify(q7Tenant.data).slice(0, 300));
+
+
+  const q7Batch = await req('/api/inventory/products', { method: 'POST', token: Q7, body: {
+    name: 'Batch Milk', sku: 'Q7-B1', unit: 'each', costPrice: 2, salePrice: 6, openingQuantity: 4,
+    trackingMode: 'batch', batchCode: 'B-Q7-1', expiryDate: '2027-06-01' } });
+  const q7BatchSync = await req('/api/pos/offline-sync', { method: 'POST', token: Q7, body: { sales: [
+    q7Sale({ lines: [{ description: 'Batch Milk', quantity: 2, unitPrice: 6, productId: q7Batch.data.product.id }],
+      tenders: [{ method: 'cash', amount: 12 }], expectedTotalCents: 1200 }),
+    q7Sale({ lines: [{ description: 'Batch Milk', quantity: 1, unitPrice: 6, productId: q7Batch.data.product.id,
+        batchAllocations: [{ batchCode: 'NO-SUCH-BATCH', quantity: 1 }] }],
+      tenders: [{ method: 'cash', amount: 6 }], expectedTotalCents: 600 }),
+  ] } });
+  check('q7 batch tracking: FEFO consumption at sync; unknown queued batch flagged, sale still recorded',
+    q7BatchSync.data.results[0].status === 'synced' && q7BatchSync.data.results[0].stockExceptions.length === 0
+    && q7BatchSync.data.results[1].status === 'synced'
+    && q7BatchSync.data.results[1].stockExceptions.some(x => x.kind === 'tracking_validation')
+    && await q7Stock(Q7, 'Batch Milk') === 1,
+    JSON.stringify(q7BatchSync.data).slice(0, 300));
+
+  const offlinePos = await import(new URL('../src/offline-pos.js', import.meta.url).href);
+  const q7Built = offlinePos.buildOfflineSale({
+    body: { idempotencyKey: 'q7-unit-key-1234', paymentMode: 'partial', method: 'cash', paidAmount: 4,
+      contactId: null, customerPhone: '', lines: [{ description: 'Widget', quantity: 1, unitPrice: 10 }] },
+    totals: { total: 1000, tax: 0 }, contactName: 'Walk-in customer',
+  });
+  const q7Receipt = offlinePos.receiptHtml(q7Built, { companyName: 'Offline POS Co', currencySymbol: '$' });
+  const q7ReceiptSynced = offlinePos.receiptHtml(
+    { ...q7Built, invoice: { number: 'INV-00042', total: 1000, paid: 400 } }, { companyName: 'Offline POS Co' });
+  check('q7 queue unit: build/validate/provisional/scope + provisional & final receipt numbers',
+    offlinePos.validateOfflineSale(q7Built).ok === true
+    && offlinePos.validateOfflineSale({ ...q7Built, lines: [] }).ok === false
+    && offlinePos.validateOfflineSale({ ...q7Built, paymentMode: 'unpaid', tenders: [{ method: 'cash', amount: 1 }] }).ok === false
+    && /^OFF-\d{8}-/.test(q7Built.provisionalNumber)
+    && offlinePos.offlineScope('u1', 'c1') !== offlinePos.offlineScope('u1', 'c2')
+    && offlinePos.isUnsynced({ status: 'queued' }) && !offlinePos.isUnsynced({ status: 'synced' })
+    && q7Receipt.includes(q7Built.provisionalNumber) && q7Receipt.includes('Provisional number')
+    && q7ReceiptSynced.includes('INV-00042') && q7ReceiptSynced.includes(q7Built.provisionalNumber),
+    JSON.stringify(q7Built).slice(0, 300));
+
+  const q7Manifest = JSON.parse(readFileSync(new URL('../public/manifest.webmanifest', import.meta.url), 'utf8'));
+  const q7Sw = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
+  const q7Index = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const q7Vercel = readFileSync(new URL('../vercel.json', import.meta.url), 'utf8');
+  const q7Ws = readFileSync(new URL('../src/CRMWorkspace.jsx', import.meta.url), 'utf8');
+  const q7OfflineSrc = readFileSync(new URL('../src/offline-pos.js', import.meta.url), 'utf8');
+  check('q7 PWA static: manifest+icons, SW network-first index/API-never-cached/no auto skipWaiting, update prompt, offline banner/queue/logout warning UI',
+    q7Manifest.name.includes('Fieldnote') && q7Manifest.display === 'standalone' && q7Manifest.start_url === '/'
+    && q7Manifest.icons.length >= 2 && q7Manifest.icons.every(i => i.type === 'image/svg+xml' && i.sizes === 'any' && readFileSync(new URL(`../public${i.src}`, import.meta.url)).length > 100)
+    && q7Manifest.icons.some(i => i.purpose === 'any') && q7Manifest.icons.some(i => i.purpose === 'maskable')
+    && q7Index.includes('/icons/icon.svg')
+    && q7Sw.includes('fieldnote-shell-') && q7Sw.includes("request.mode === 'navigate'")
+    && q7Sw.includes("url.pathname.startsWith('/api/')") && q7Sw.includes("request.method !== 'GET'")
+    && q7Sw.includes('NO self.skipWaiting') && q7Sw.includes("'SKIP_WAITING'")
+    && q7Sw.includes("url.pathname.startsWith('/assets/')")
+    && q7Index.includes('rel="manifest"') && q7Index.includes('fieldnote-offline')
+    && q7Vercel.includes('"/sw.js"') && q7Vercel.includes('application/manifest+json')
+    && q7Ws.includes("You're offline") && q7Ws.includes('Sync now') && q7Ws.includes('Offline queue')
+    && q7Ws.includes('have not synced yet. Signing out deletes them')
+    && q7Ws.includes('Print receipt') && q7OfflineSrc.includes('registerServiceWorker')
+    && q7OfflineSrc.includes('indexedDB') && q7OfflineSrc.includes('offlineScope'),
+    'pwa static audit');
+
+
+  // --- Phase Q8: ZATCA Phase 2 Fatoora (fresh company Q8, mocked ZATCA) ---
+  const zatcaUbl = await import(new URL('../server/zatca-ubl.js', import.meta.url).href);
+  const nodeCrypto = await import('node:crypto');
+  check('q8 unit: env base URLs + initial PIH (hash of "0") + paths',
+    zatcaUbl.ZATCA_ENVIRONMENTS.sandbox.baseUrl === 'https://gw-fatoora.zatca.gov.sa/e-invoicing/developer-portal'
+    && zatcaUbl.ZATCA_ENVIRONMENTS.production.baseUrl === 'https://gw-fatoora.zatca.gov.sa/e-invoicing/core'
+    && zatcaUbl.INITIAL_PIH === 'NWZlY2ViNjZmZmM4NmYzOGQ5NTI3ODZjNmQ2OTZjNzljMmRiYzIzOWRkNGU5MWI0NjcyOWQ3M2EyN2ZiNTdlOQ=='
+    && zatcaUbl.ZATCA_PATHS.clearance === '/invoices/clearance/single'
+    && zatcaUbl.ZATCA_PATHS.reporting === '/invoices/reporting/single', zatcaUbl.INITIAL_PIH);
+  const q8Keys = zatcaUbl.generateStampKeyPair();
+  const q8Csr = zatcaUbl.buildCsr({ privateKeyPem: q8Keys.privateKeyPem, publicKeyPem: q8Keys.publicKeyPem,
+    environment: 'production', commonName: 'Unit EGS', organizationName: 'Unit Co', organizationUnit: 'HQ',
+    serialNumber: zatcaUbl.egsSerialNumber(), vatNumber: '300000000000003', invoiceTypes: '1100',
+    registeredAddress: 'King Fahd Road, Riyadh', businessCategory: 'Retail' });
+  const q8Unsigned = zatcaUbl.buildUblDocument({ documentType: 'credit_note', subtype: 'standard',
+    number: 'CN-00001', uuid: '123e4567-e89b-12d3-a456-426614174000', issueDate: '2026-12-29', issueTime: '10:15:00',
+    icv: 7, pih: zatcaUbl.INITIAL_PIH, billingReference: 'INV-00001', note: 'Return',
+    seller: { name: 'Unit Co', vatNumber: '300000000000003', address: { street: 'S', buildingNumber: '1', district: 'D', city: 'Riyadh', postalCode: '12212' } },
+    buyer: { name: 'Buyer Co', vatNumber: '310000000000003', address: { street: 'S2', buildingNumber: '2', district: 'D2', city: 'Riyadh', postalCode: '12641' } },
+    lines: [{ description: 'Return', quantity: 1, lineTotalCents: 10000, taxRateBps: 1500, taxAmountCents: 1500 }],
+    subtotalCents: 10000, taxCents: 1500, totalCents: 11500 });
+  const q8Signed = zatcaUbl.signUblDocument(q8Unsigned, { privateKeyPem: q8Keys.privateKeyPem,
+    publicKeyPem: q8Keys.publicKeyPem, subtype: 'standard', sellerName: 'Unit Co',
+    vatNumber: '300000000000003', timestamp: '2026-12-29T10:15:00', totalCents: 11500, vatCents: 1500 });
+  check('q8 unit: CSR PEM + UBL credit note 381/0100000 + XAdES + hash recompute + ECDSA verify',
+    q8Csr.includes('BEGIN CERTIFICATE REQUEST')
+    && q8Signed.signedXml.includes('<cbc:InvoiceTypeCode name="0100000">381</cbc:InvoiceTypeCode>')
+    && q8Signed.signedXml.includes('UBLDocumentSignatures') && q8Signed.signedXml.includes('xades:QualifyingProperties')
+    && q8Signed.signedXml.includes(`<ds:DigestValue>${q8Signed.invoiceHash}</ds:DigestValue>`)
+    && zatcaUbl.computeInvoiceHash(q8Signed.signedXml) === q8Signed.invoiceHash
+    && zatcaUbl.verifyStampSignature({ invoiceHash: q8Signed.invoiceHash,
+      signatureBase64: q8Signed.signatureBase64, publicKeyPem: q8Keys.publicKeyPem }),
+    q8Signed.invoiceHash);
+
+  // Reuse company G (SAR + VAT set in Phase G, Phase 2 untouched): the
+  // suite is at the auth rate limit, so no new signups here.
+  const Q8 = G;
+  await req('/api/company-settings', { method: 'PUT', token: Q8,
+    body: { zatcaEnabled: true, pricesIncludeVat: false, vatNumber: '300000000000003', sellerLegalName: 'Q8 Trading Co', currencyCode: 'SAR', currencySymbol: 'SAR' } });
+  const q8Settings0 = await req('/api/zatca/settings', { token: Q8 });
+  check('q8 phase1 fallback: settings label Phase 1 before onboarding, CSID not started',
+    q8Settings0.status === 200 && q8Settings0.data.zatca.phase === 'phase1'
+    && q8Settings0.data.zatca.csidStatus === 'not_started'
+    && q8Settings0.data.zatca.phaseLabel.includes('Phase 1'), JSON.stringify(q8Settings0.data).slice(0, 250));
+  const q8InvPhase1 = await req('/api/invoices', { method: 'POST', token: Q8, body: { lines: [{ description: 'Phase1 sale', quantity: 1, unitPrice: 100 }] } });
+  const q8StatusPhase1 = await req(`/api/invoices/${q8InvPhase1.data.invoice.id}/zatca`, { token: Q8 });
+  const q8SubmitPhase1 = await req(`/api/invoices/${q8InvPhase1.data.invoice.id}/zatca/submit`, { method: 'POST', token: Q8, body: {} });
+  check('q8 phase1 fallback: invoice issues with Phase 1 QR, status not_submitted, submit refused 409',
+    q8InvPhase1.status === 201 && !!q8InvPhase1.data.invoice.zatcaQr
+    && q8InvPhase1.data.invoice.zatcaPhase2?.phase === 'phase1'
+    && q8StatusPhase1.data.zatca.status === 'not_submitted' && q8StatusPhase1.data.zatca.phase === 'phase1'
+    && q8SubmitPhase1.status === 409 && q8SubmitPhase1.data.code === 'ZATCA_PHASE1',
+    JSON.stringify({ s: q8StatusPhase1.data, sub: q8SubmitPhase1.data }).slice(0, 300));
+
+  const q8Put = await req('/api/zatca/settings', { method: 'PUT', token: Q8, body: {
+    environment: 'sandbox', invoiceTypes: '1100', organizationUnit: 'Riyadh Branch', industry: 'Retail',
+    street: 'King Fahd Road', buildingNumber: '1234', district: 'Al Olaya', city: 'Riyadh',
+    postalCode: '12212', countrySubentity: 'Riyadh' } });
+  check('q8 settings: sandbox env + structured seller address saved',
+    q8Put.status === 200 && q8Put.data.zatca.environment === 'sandbox' && q8Put.data.zatca.city === 'Riyadh',
+    JSON.stringify(q8Put.data).slice(0, 200));
+  const q8CsrRes = await req('/api/zatca/onboarding/csr', { method: 'POST', token: Q8, body: {} });
+  check('q8 onboarding: CSR generated, private key never returned, status csr_generated',
+    q8CsrRes.status === 201 && q8CsrRes.data.zatca.csrPem.includes('BEGIN CERTIFICATE REQUEST')
+    && q8CsrRes.data.zatca.csidStatus === 'csr_generated' && q8CsrRes.data.zatca.hasPrivateKey === true
+    && !JSON.stringify(q8CsrRes.data).includes('PRIVATE KEY'), JSON.stringify(q8CsrRes.data).slice(0, 200));
+  const q8BadOtp = await req('/api/zatca/onboarding/compliance-csid', { method: 'POST', token: Q8, body: { otp: '000000' } });
+  check('q8 onboarding: wrong OTP rejected by (mock) ZATCA, status rejected',
+    q8BadOtp.status === 502 && q8BadOtp.data.code === 'ZATCA_ONBOARDING', JSON.stringify(q8BadOtp.data).slice(0, 200));
+  const q8Compliance = await req('/api/zatca/onboarding/compliance-csid', { method: 'POST', token: Q8, body: { otp: '123456' } });
+  const q8ComplianceCapture = captures.filter(c => c.path === '/zatca/compliance').pop();
+  check('q8 onboarding: compliance CSID via OTP+CSR, secret masked/never returned',
+    q8Compliance.status === 201 && q8Compliance.data.zatca.csidStatus === 'compliance'
+    && !!q8Compliance.data.zatca.complianceCsidHint
+    && !JSON.stringify(q8Compliance.data).includes('mock-compliance-secret')
+    && q8ComplianceCapture?.otp === '123456' && !!q8ComplianceCapture?.body?.csr,
+    JSON.stringify(q8Compliance.data).slice(0, 250));
+  const q8ProdEarly = await req('/api/zatca/onboarding/production-csid', { method: 'POST', token: Q8, body: {} });
+  check('q8 onboarding: production CSID refused before compliance checks', q8ProdEarly.status === 409, q8ProdEarly.status);
+  const q8Checks = await req('/api/zatca/onboarding/compliance-checks', { method: 'POST', token: Q8, body: {} });
+  check('q8 onboarding: 6 compliance checks (standard+simplified x invoice/credit/debit) pass mocked',
+    q8Checks.status === 200 && q8Checks.data.results.length === 6
+    && q8Checks.data.results.every(r => r.status === 'pass')
+    && q8Checks.data.zatca.csidStatus === 'compliance_passed'
+    && captures.filter(c => c.path === '/zatca/compliance/invoices').length === 6,
+    JSON.stringify(q8Checks.data).slice(0, 300));
+  const q8Prod = await req('/api/zatca/onboarding/production-csid', { method: 'POST', token: Q8, body: {} });
+  check('q8 onboarding: production CSID active -> Phase 2 label, secret never returned',
+    q8Prod.status === 201 && q8Prod.data.zatca.phase === 'phase2' && q8Prod.data.zatca.csidStatus === 'active'
+    && !!q8Prod.data.zatca.productionCsidHint
+    && !JSON.stringify(q8Prod.data).includes('mock-production-secret'),
+    JSON.stringify(q8Prod.data).slice(0, 250));
+  const q8PublicKeyPem = q8Prod.data.zatca.publicKeyPem;
+
+  // Simplified B2C -> reporting.
+  const q8B2c = await req('/api/invoices', { method: 'POST', token: Q8, body: { lines: [{ description: 'Retail sale', quantity: 2, unitPrice: 50 }] } });
+  const q8B2cSubmit = await req(`/api/invoices/${q8B2c.data.invoice.id}/zatca/submit`, { method: 'POST', token: Q8, body: {} });
+  const q8Doc1 = q8B2cSubmit.data.document;
+  const q8TagsRaw = zatcaUbl.decodeZatcaQrTags(q8Doc1?.qrPayload || '');
+  const q8Verifier = nodeCrypto.createVerify('sha256');
+  q8Verifier.update(Buffer.from(q8Doc1?.invoiceHash || '', 'base64'));
+  const q8SigOk = q8Verifier.verify(q8PublicKeyPem, Buffer.from(q8TagsRaw[7]?.toString('utf8') || '', 'base64'));
+  check('q8 reporting: simplified B2C reported, ICV 1, PIH initial, QR tags 1-9 (hash/signature/public key/cert signature)',
+    q8B2cSubmit.status === 200 && q8Doc1.status === 'reported' && q8Doc1.subtype === 'simplified'
+    && q8Doc1.icv === 1 && q8Doc1.pih === zatcaUbl.INITIAL_PIH
+    && q8TagsRaw[1]?.toString() === 'Q8 Trading Co' && q8TagsRaw[2]?.toString() === '300000000000003'
+    && q8TagsRaw[4]?.toString() === '115.00' && q8TagsRaw[5]?.toString() === '15.00'
+    && q8TagsRaw[6]?.toString() === q8Doc1.invoiceHash && q8SigOk
+    && q8TagsRaw[8]?.length === 88 && (q8TagsRaw[9]?.length || 0) > 40,
+    JSON.stringify({ doc: q8Doc1, sigOk: q8SigOk, tags: Object.fromEntries(Object.entries(q8TagsRaw).map(([k,v])=>[k,[v.length,v.toString('utf8').slice(0,44)]])) }).slice(0, 500));
+  const q8XmlRes = await raw(`/api/invoices/${q8B2c.data.invoice.id}/zatca/xml`, Q8);
+  check('q8 UBL: signed XML download has UBL 2.1, 388/0200000, ICV/PIH/QR refs, XAdES, hash recomputes',
+    q8XmlRes.status === 200 && q8XmlRes.buf.includes('urn:oasis:names:specification:ubl:schema:xsd:Invoice-2')
+    && q8XmlRes.buf.includes('<cbc:InvoiceTypeCode name="0200000">388</cbc:InvoiceTypeCode>')
+    && q8XmlRes.buf.includes('<cbc:ID>ICV</cbc:ID>') && q8XmlRes.buf.includes('<cbc:ID>PIH</cbc:ID>')
+    && q8XmlRes.buf.includes('<cbc:ID>QR</cbc:ID>') && q8XmlRes.buf.includes('UBLDocumentSignatures')
+    && zatcaUbl.computeInvoiceHash(q8XmlRes.buf) === q8Doc1.invoiceHash,
+    `${q8XmlRes.status} ${q8XmlRes.buf.slice(0, 200)}`);
+
+  // Standard B2B -> clearance.
+  const q8Buyer = await req('/api/contacts', { method: 'POST', token: Q8,
+    body: { name: 'Buyer Co', organization: 'Buyer Co', vatNumber: '310000000000003', stage: 'customer' } });
+  const q8B2b = await req('/api/invoices', { method: 'POST', token: Q8,
+    body: { contactId: q8Buyer.data.contact.id, lines: [{ description: 'Wholesale goods', quantity: 1, unitPrice: 1000 }] } });
+  const q8B2bNoAddr = await req(`/api/invoices/${q8B2b.data.invoice.id}/zatca/submit`, { method: 'POST', token: Q8, body: {} });
+  check('q8 clearance: standard B2B without buyer address refused 422 with missing list (no fabricated address)',
+    q8B2bNoAddr.status === 422 && q8B2bNoAddr.data.code === 'ZATCA_BUYER'
+    && (q8B2bNoAddr.data.missing || []).some(m => m.includes('buyer street')),
+    JSON.stringify(q8B2bNoAddr.data).slice(0, 250));
+  const q8BuyerAddress = { street: 'Tahlia Street', buildingNumber: '5678', district: 'Al Malaz', city: 'Riyadh', postalCode: '12641' };
+  const clearanceBefore = captures.filter(c => c.path === '/zatca/invoices/clearance/single').length;
+  const q8B2bSubmit = await req(`/api/invoices/${q8B2b.data.invoice.id}/zatca/submit`,
+    { method: 'POST', token: Q8, body: { buyerAddress: q8BuyerAddress } });
+  const q8Doc2 = q8B2bSubmit.data.document;
+  const q8ClearanceCapture = captures.filter(c => c.path === '/zatca/invoices/clearance/single').pop();
+  check('q8 clearance: standard B2B cleared, ICV 2, PIH chains to doc 1 hash, warnings stored, Clearance-Status header + payload',
+    q8B2bSubmit.status === 200 && q8Doc2.status === 'cleared' && q8Doc2.subtype === 'standard'
+    && q8Doc2.icv === 2 && q8Doc2.pih === q8Doc1.invoiceHash
+    && q8Doc2.warnings.some(w => w.includes('Mock warning'))
+    && q8ClearanceCapture?.clearanceStatus === '1'
+    && q8ClearanceCapture?.body?.uuid === q8Doc2.uuid
+    && q8ClearanceCapture?.body?.invoiceHash === q8Doc2.invoiceHash
+    && Buffer.from(q8ClearanceCapture?.body?.invoice || '', 'base64').toString('utf8').includes('310000000000003'),
+    JSON.stringify(q8Doc2).slice(0, 300));
+  const q8Resubmit = await req(`/api/invoices/${q8B2b.data.invoice.id}/zatca/submit`,
+    { method: 'POST', token: Q8, body: { buyerAddress: q8BuyerAddress } });
+  const q8RetryCleared = await req(`/api/zatca/documents/${q8Doc2.id}/retry`, { method: 'POST', token: Q8, body: {} });
+  check('q8 idempotent: resubmit/retry of cleared doc does not re-call ZATCA or bump attempts',
+    q8Resubmit.data.document.attempts === q8Doc2.attempts
+    && q8RetryCleared.data.document.attempts === q8Doc2.attempts
+    && captures.filter(c => c.path === '/zatca/invoices/clearance/single').length === clearanceBefore + 1,
+    JSON.stringify({ a: q8Resubmit.data.document?.attempts, b: q8RetryCleared.data.document?.attempts }));
+
+  // Rejection + retry queue (same UUID/ICV/hash every attempt).
+  const q8RejectInv = await req('/api/invoices', { method: 'POST', token: Q8, body: { lines: [{ description: 'MockReject item', quantity: 1, unitPrice: 10 }] } });
+  const q8RejectSubmit = await req(`/api/invoices/${q8RejectInv.data.invoice.id}/zatca/submit`, { method: 'POST', token: Q8, body: {} });
+  const q8Doc3 = q8RejectSubmit.data.document;
+  const q8RejectRetry = await req(`/api/zatca/documents/${q8Doc3.id}/retry`, { method: 'POST', token: Q8, body: {} });
+  const q8Queue = await req('/api/zatca/queue/process', { method: 'POST', token: Q8, body: { force: true } });
+  check('q8 rejection+queue: rejected with ZATCA error code, retry + queue reuse same UUID/ICV/hash, attempts climb',
+    q8Doc3.status === 'rejected' && q8Doc3.errors.some(e => e.includes('BR-KSA-TEST'))
+    && q8RejectRetry.data.document.status === 'rejected' && q8RejectRetry.data.document.attempts === 2
+    && q8RejectRetry.data.document.uuid === q8Doc3.uuid && q8RejectRetry.data.document.icv === q8Doc3.icv
+    && q8Queue.data.processed >= 1
+    && q8Queue.data.results.some(d => d.id === q8Doc3.id && d.attempts === 3 && d.invoiceHash === q8Doc3.invoiceHash),
+    JSON.stringify({ doc3: q8Doc3, queue: q8Queue.data }).slice(0, 300));
+
+  // Credit + debit notes.
+  const q8Credit = await req(`/api/invoices/${q8B2c.data.invoice.id}/credit-notes`,
+    { method: 'POST', token: Q8, body: { amount: 11.50, reason: 'Returned item', apply: true } });
+  const q8CreditSubmit = await req(`/api/credit-notes/${q8Credit.data.creditNote.id}/zatca/submit`, { method: 'POST', token: Q8, body: {} });
+  const q8Debit = await req(`/api/invoices/${q8B2c.data.invoice.id}/zatca/debit-note`,
+    { method: 'POST', token: Q8, body: { amount: 23, reason: 'Extra charge' } });
+  check('q8 notes: credit note (381) + debit note (383) generated, signed and reported',
+    q8CreditSubmit.status === 200 && q8CreditSubmit.data.document.documentType === 'credit_note'
+    && q8CreditSubmit.data.document.status === 'reported'
+    && q8Debit.status === 201 && q8Debit.data.document.documentType === 'debit_note'
+    && q8Debit.data.document.status === 'reported',
+    JSON.stringify({ c: q8CreditSubmit.data, d: q8Debit.data }).slice(0, 300));
+  const q8Docs = await req('/api/zatca/documents', { token: Q8 });
+  const q8Chain = [...q8Docs.data.documents].sort((a, b) => a.icv - b.icv);
+  check('q8 chain: ICV sequential from 1 and every PIH equals previous document hash',
+    q8Chain.length >= 5 && q8Chain.every((d, i) => d.icv === i + 1
+      && d.pih === (i === 0 ? zatcaUbl.INITIAL_PIH : q8Chain[i - 1].invoiceHash)),
+    JSON.stringify(q8Chain.map(d => [d.icv, d.number, d.status])));
+
+  // Auto-submit toggle.
+  await req('/api/zatca/settings', { method: 'PUT', token: Q8, body: { autoSubmit: true } });
+  const q8Auto = await req('/api/invoices', { method: 'POST', token: Q8, body: { lines: [{ description: 'Auto sale', quantity: 1, unitPrice: 20 }] } });
+  const q8AutoB2b = await req('/api/invoices', { method: 'POST', token: Q8,
+    body: { contactId: q8Buyer.data.contact.id, lines: [{ description: 'Auto B2B', quantity: 1, unitPrice: 20 }] } });
+  check('q8 auto-submit: B2C reported on issue; B2B missing buyer address stays not_submitted but invoice still issues',
+    q8Auto.status === 201 && q8Auto.data.invoice.zatcaPhase2?.status === 'reported'
+    && q8AutoB2b.status === 201 && q8AutoB2b.data.invoice.zatcaPhase2?.status === 'not_submitted'
+    && /buyer/.test(q8AutoB2b.data.invoice.zatcaPhase2?.error || ''),
+    JSON.stringify({ a: q8Auto.data.invoice.zatcaPhase2, b: q8AutoB2b.data.invoice.zatcaPhase2 }).slice(0, 300));
+
+  // Tenant isolation.
+  const Q8B = Q7B; // other tenant from Phase Q7 (Phase 2 untouched)
+  const q8bSettings = await req('/api/zatca/settings', { token: Q8B });
+  const q8bDocs = await req('/api/zatca/documents', { token: Q8B });
+  const q8bRetry = await req(`/api/zatca/documents/${q8Doc1.id}/retry`, { method: 'POST', token: Q8B, body: {} });
+  const q8bInvoiceStatus = await req(`/api/invoices/${q8B2c.data.invoice.id}/zatca`, { token: Q8B });
+  const q8bSubmit = await req(`/api/invoices/${q8B2c.data.invoice.id}/zatca/submit`, { method: 'POST', token: Q8B, body: {} });
+  check('q8 tenant isolation: other company sees Phase 1, no documents, cannot retry/read/submit Q8 invoice',
+    q8bSettings.data.zatca.phase === 'phase1' && q8bSettings.data.zatca.csidStatus === 'not_started'
+    && q8bDocs.data.documents.length === 0 && q8bRetry.status === 404
+    && q8bInvoiceStatus.status === 404 && q8bSubmit.status === 404,
+    JSON.stringify({ s: q8bSettings.data.zatca?.phase, r: q8bRetry.status, i: q8bInvoiceStatus.status, sub: q8bSubmit.status }));
+
+  // Environment switch guard + reset.
+  const q8EnvSwitch = await req('/api/zatca/settings', { method: 'PUT', token: Q8, body: { environment: 'production' } });
+  const q8EnvSwitchConfirmed = await req('/api/zatca/settings', { method: 'PUT', token: Q8, body: { environment: 'production', confirmReset: true } });
+  check('q8 environment: switch with live CSID needs confirm, then resets onboarding to Phase 1',
+    q8EnvSwitch.status === 409 && q8EnvSwitch.data.code === 'ZATCA_CONFIRM_RESET'
+    && q8EnvSwitchConfirmed.status === 200 && q8EnvSwitchConfirmed.data.zatca.environment === 'production'
+    && q8EnvSwitchConfirmed.data.zatca.phase === 'phase1'
+    && q8EnvSwitchConfirmed.data.zatca.csidStatus === 'not_started',
+    JSON.stringify({ a: q8EnvSwitch.data, b: q8EnvSwitchConfirmed.data.zatca?.phase }).slice(0, 250));
+
+  const q8Ui = readFileSync(new URL('../src/ZatcaPhase2.jsx', import.meta.url), 'utf8');
+  const q8SettingsUi = readFileSync(new URL('../src/CompanySettings.jsx', import.meta.url), 'utf8');
+  check('q8 UI static: onboarding steps + OTP + queue + Phase 1 honesty + invoice panel wired in Settings',
+    q8Ui.includes('Fatoora portal OTP') && q8Ui.includes('Submission queue')
+    && q8Ui.includes('Phase 1 (VAT + QR only)') && q8Ui.includes('Auto-submit on invoice issue')
+    && q8SettingsUi.includes('ZatcaPhase2Settings') && q8SettingsUi.includes('ZatcaInvoicePanel'),
+    'q8 ui static audit');
+
 
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }

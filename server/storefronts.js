@@ -10,6 +10,7 @@ import QRCode from 'qrcode';
 import { db } from './db.js';
 import { notifyRoles, audit, validImage } from './phase-a.js';
 import { moduleEnabled, permissionFor } from './permissions.js';
+import { gatewayPublicState, createCheckout, invoiceForPayment } from './online-payments.js';
 
 export const RESERVED_SLUGS = new Set(['api', 'admin', 'login', 'logout', 'signup', 'register', 'store', 'stores',
   'portal', 'sign', 'settings', 'dashboard', 'app', 'www', 'fieldnote', 'support', 'help', 'about', 'pricing',
@@ -90,7 +91,7 @@ function effectiveSections(row, companyName) {
 }
 
 export function registerStorefronts(app, H) {
-  const { auth, getCompanySettings } = H;
+  const { auth, getCompanySettings, createDocument } = H;
   const wrap = fn => async (req, res) => { try { await fn(req, res); } catch (e) {
     console.error('storefronts failed', req.path, e);
     res.status(e.status || 500).json({ error: e.status ? e.message : 'Something went wrong. Please try again.' }); } };
@@ -435,7 +436,10 @@ export function registerStorefronts(app, H) {
           note: settings.zatcaEnabled
             ? (settings.pricesIncludeVat ? `Prices include VAT (${settings.zatcaRateBps / 100}%).` : `VAT (${settings.zatcaRateBps / 100}%) applies on invoice.`)
             : '' },
-        categories: [...new Set(products.map(p => p.category).filter(Boolean))].sort() },
+        categories: [...new Set(products.map(p => p.category).filter(Boolean))].sort(),
+        // Phase Q6: pay-online availability (clear setup state when the
+        // company has no gateway keys — order request stays the fallback).
+        onlinePayments: await gatewayPublicState(row.company_id) },
       products });
   }));
 
@@ -447,6 +451,11 @@ export function registerStorefronts(app, H) {
       whatsapp: z.string().trim().max(40).optional(), city: z.string().trim().max(120).optional(),
       address: z.string().trim().max(500).optional(), note: z.string().trim().max(1000).optional(),
       website: z.string().max(200).optional(), // honeypot: humans never fill this
+      // Phase Q6: 'online' = pay now through the company's gateway (order +
+      // invoice + checkout); falls back to a plain order request when the
+      // company has no gateway set up. Default stays order request.
+      paymentMethod: z.enum(['request', 'online']).default('request'),
+      gateway: z.enum(['moyasar', 'stripe']).optional(),
       items: z.array(z.object({ productId: z.string().uuid(), quantity: z.number().positive().max(10000) })).min(1).max(50) }),
       req.body, res);
     if (!d) return;
@@ -498,7 +507,47 @@ export function registerStorefronts(app, H) {
         linkView: 'Storefront', dedupeKey: `store-order:${orderId}` });
     await audit({ companyId: row.company_id, sub: null, branchId: row.branch_id }, 'storefront_order', 'storefront', row.id,
       `order=${orderId} items=${lines.length}`);
+    // Phase Q6 pay-online: order + invoice + hosted checkout. No gateway =
+    // clear fallback to the order request above (never a fake success); a
+    // checkout failure keeps the order/invoice and says so plainly.
+    let payment = null;
+    if (d.paymentMethod === 'online') {
+      const state = await gatewayPublicState(row.company_id);
+      if (!state.available) {
+        payment = { method: 'online', status: 'unavailable', fallback: 'order_request',
+          message: 'Online payment is not set up for this store yet, so your order was sent as a request. The team will confirm availability, pricing and how to pay.' };
+      } else {
+        try {
+          const invoice = await createDocument('invoice',
+            { companyId: row.company_id, sub: null, role: 'owner', branchId: row.branch_id || null },
+            { contactId: contact.id, customerPhone: phone, branchId: row.branch_id || null, discount: 0, dueDate: null,
+              lines: lines.map(l => ({ description: l.name, quantity: l.quantity, unitPrice: l.unitPrice / 100, productId: l.productId })) });
+          await db.execute({
+            sql: `UPDATE storefront_orders SET invoice_id=?,payment_status='pending' WHERE id=? AND company_id=?`,
+            args: [invoice.id, orderId, row.company_id],
+          });
+          const invRow = await invoiceForPayment(row.company_id, invoice.id);
+          const checkout = await createCheckout(req, { companyId: row.company_id, invoice: invRow,
+            gateway: d.gateway, source: 'storefront', storefrontOrderId: orderId });
+          await db.execute({
+            sql: 'UPDATE storefront_orders SET payment_attempt_id=? WHERE id=? AND company_id=?',
+            args: [checkout.attemptId, orderId, row.company_id],
+          });
+          payment = { method: 'online', status: 'redirect', gateway: checkout.gateway,
+            gatewayLabel: checkout.gatewayLabel, mode: checkout.mode, amount: checkout.amount,
+            currency: checkout.currency, checkoutUrl: checkout.checkoutUrl,
+            invoiceId: invoice.id, invoiceNumber: invoice.number,
+            message: `Order placed. Redirecting to ${checkout.gatewayLabel} to pay invoice ${invoice.number} securely.` };
+        } catch (e) {
+          console.error('storefront pay-online failed', e);
+          payment = { method: 'online', status: 'failed', fallback: 'order_request',
+            message: `Your order request was received, but online payment could not start (${e.message}). The team will contact you to complete payment — no money was taken.` };
+        }
+      }
+    }
     res.status(201).json({ ok: true, orderId, total: Number(row.show_prices) !== 0 ? total : null,
-      message: 'Order request received. The team will confirm availability and pricing with you.' });
+      ...(payment ? { payment } : {}),
+      message: payment ? payment.message
+        : 'Order request received. The team will confirm availability and pricing with you.' });
   }));
 }

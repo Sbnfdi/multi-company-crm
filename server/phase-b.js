@@ -11,7 +11,7 @@ import { notify, notifyRoles, audit } from './phase-a.js';
 import { MODULES, moduleEnabled, effectiveModules, LANDING_VIEW, invalidatePermissions } from './permissions.js';
 export { MODULES, moduleEnabled };
 
-const cents = n => Math.round(Number(n) * 100);
+const cents = n => Math.round(Number((Number(n) * 100).toFixed(6))); // 2dp money, float-safe
 const today = () => new Date().toISOString().slice(0, 10);
 const addDays = (dateStr, days) => { const d = new Date(`${dateStr}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10); };
 function addCycle(dateStr, cycle) {
@@ -394,8 +394,11 @@ export function registerPhaseB(app, H) {
       trigger: z.enum(['quote_unanswered', 'invoice_overdue', 'sale_completed', 'lead_idle']),
       days: z.number().int().min(0).max(365).default(3),
       channel: z.enum(['email', 'sms', 'whatsapp', 'none']).default('email'),
-      template: z.string().trim().max(2000).optional() }).safeParse(req.body);
-    if (!p.success) return res.status(400).json({ error: 'Check the automation rule.' });
+      template: z.string().trim().max(2000).optional() })
+      .refine(d => d.channel === 'none' || !!d.template,
+        { message: 'Add a message template, or choose "No message (task only)".' })
+      .safeParse(req.body);
+    if (!p.success) return res.status(400).json({ error: p.error.issues[0]?.message || 'Check the automation rule.' });
     const id = randomUUID();
     await db.execute({ sql: 'INSERT INTO automation_rules(id,company_id,branch_id,name,trigger,days,channel,template,created_by) VALUES(?,?,?,?,?,?,?,?,?)',
       args: [id, req.identity.companyId, req.identity.branchId || null, p.data.name, p.data.trigger, p.data.days,
