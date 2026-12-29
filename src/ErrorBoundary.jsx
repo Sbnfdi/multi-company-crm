@@ -38,6 +38,43 @@ export function lazyWithRetry(loader) {
       try { return await loader(); }
       catch (e) { lastError = e; if (attempt < 2) await new Promise(r => setTimeout(r, 350 * (attempt + 1))); }
     }
+    // Stale chunk after a deploy: one automatic cache-busting reload
+    // (guarded so it can never loop), then the boundary takes over.
+    try {
+      if (sessionStorage.getItem('fieldnote-chunk-retry') !== '1') {
+        sessionStorage.setItem('fieldnote-chunk-retry', '1');
+        window.location.replace(window.location.pathname + '?v=' + Date.now());
+        return new Promise(() => {});
+      }
+    } catch { /* storage unavailable: fall through to boundary */ }
     throw lastError;
   });
+}
+
+// Top-level boundary (main.jsx): even if App itself throws during render
+// (corrupt cached shell, unexpected bootstrap shape), the user gets a
+// recovery screen with reload/reset — never a blank page. Inline styles
+// only, so it renders even if the stylesheet failed to load.
+export class RootErrorBoundary extends Component {
+  state = { error: null };
+  static getDerivedStateFromError(error) { return { error }; }
+  componentDidCatch(error) { console.error('[fieldnote] root error:', error); }
+  resetApp = () => {
+    try { Object.keys(localStorage).filter(k => k.startsWith('fieldnote')).forEach(k => localStorage.removeItem(k)); } catch { /* noop */ }
+    window.location.replace(window.location.pathname + '?v=' + Date.now());
+  };
+  render() {
+    if (!this.state.error) return this.props.children;
+    return <main style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', background: '#f6f4ee', color: '#202920', fontFamily: 'system-ui,sans-serif', textAlign: 'center', padding: 24 }}>
+      <div>
+        <div style={{ fontSize: 22, fontWeight: 700 }}>fieldnote.</div>
+        <h1 style={{ fontSize: 20 }}>Something went wrong opening the app</h1>
+        <p style={{ color: '#6b7268' }}>Your data is safe. Reload to continue; if it keeps happening, reset the app data on this device and sign in again.</p>
+        <p>
+          <button type="button" onClick={() => window.location.reload()} style={{ padding: '12px 20px', border: 0, borderRadius: 10, background: '#405c3d', color: '#fff', fontWeight: 700, marginRight: 8 }}>Reload page</button>
+          <button type="button" onClick={this.resetApp} style={{ padding: '12px 20px', border: '1px solid #c9cec2', borderRadius: 10, background: '#fff', fontWeight: 700 }}>Reset &amp; reload</button>
+        </p>
+      </div>
+    </main>;
+  }
 }

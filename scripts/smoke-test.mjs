@@ -1906,6 +1906,31 @@ try {
     && oCss.includes('@media (hover:none)'),
     'css audit');
 
+  // --- Blank-page-on-reload guard (2026-12-29): app must never blank ---
+  const bHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const bMain = readFileSync(new URL('../src/main.jsx', import.meta.url), 'utf8');
+  const bCache = readFileSync(new URL('../src/cache.js', import.meta.url), 'utf8');
+  const bVercel = readFileSync(new URL('../vercel.json', import.meta.url), 'utf8');
+  check('blank-guard: boot fallback + watchdog in index.html (never empty root)',
+    bHtml.includes('boot-fallback') && bHtml.includes('fieldnote-boot-retry') && bHtml.includes('Reset'),
+    'index audit');
+  check('blank-guard: top-level RootErrorBoundary wraps App in main.jsx',
+    bMain.includes('RootErrorBoundary') && bMain.includes('<App />'),
+    'main audit');
+  check('blank-guard: shell cache versioned + shape-validated, storage guarded',
+    bCache.includes('SHELL_VERSION') && bCache.includes('validShell') && bCache.includes('storageGet'),
+    'cache audit');
+  check('blank-guard: index.html served no-store (no stale chunk pointers)',
+    bVercel.includes('no-store') && bVercel.includes('/index.html'),
+    'vercel audit');
+  const { validShell } = await import('../src/cache.js');
+  check('blank-guard: old/corrupt shell shapes are discarded, valid shell kept',
+    validShell({ user: { id: 'u', companyId: 'c' } }) === null
+    && validShell({ v: 2, user: 'nope' }) === null
+    && validShell({ v: 2, bootstrap: { modules: {} } }) === null
+    && validShell({ v: 2, user: { id: 'u', companyId: 'c' }, bootstrap: { modules: [], overview: {} } }) !== null,
+    'validShell unit');
+
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }
   check('auth rate limiting returns 429', rateLimited, 'no 429 within 40 attempts');

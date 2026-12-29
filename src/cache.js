@@ -32,13 +32,43 @@ export const optimisticReplace = (list, tempId, item) =>
 export const optimisticRemove = (list, tempId) => (Array.isArray(list) ? list : []).filter(x => x.id !== tempId);
 
 // Shell cache (instant paint on reload; revalidated in background).
+// Versioned + shape-validated: a shell saved by an older deploy (different
+// bootstrap shape) or a corrupt entry must never reach render — it is
+// discarded and the app falls back to a fresh session check / sign-in.
+// (Blank-page-on-reload guard, 2026-12-29.)
 const SHELL_KEY = 'fieldnote-shell';
+export const SHELL_VERSION = 2;
+const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
+export function validShell(sh) {
+  if (!isObj(sh) || sh.v !== SHELL_VERSION) return null;
+  if (sh.user != null && (!isObj(sh.user) || typeof sh.user.id !== 'string' || typeof sh.user.companyId !== 'string')) return null;
+  if (sh.bootstrap != null) {
+    const b = sh.bootstrap;
+    if (!isObj(b)) return null;
+    if (b.modules != null && !Array.isArray(b.modules)) return null;
+    if (b.workspaces != null && !Array.isArray(b.workspaces)) return null;
+    if (b.branches != null && !Array.isArray(b.branches)) return null;
+    if (b.overview != null && !isObj(b.overview)) return null;
+    if (b.settings != null && !isObj(b.settings)) return null;
+  }
+  if (sh.settings != null && !isObj(sh.settings)) return null;
+  return sh;
+}
 export function shellSave(shell) {
-  try { localStorage.setItem(SHELL_KEY, JSON.stringify(shell)); } catch { /* quota */ }
+  try { localStorage.setItem(SHELL_KEY, JSON.stringify({ ...shell, v: SHELL_VERSION })); } catch { /* quota */ }
 }
 export function shellLoad() {
-  try { return JSON.parse(localStorage.getItem(SHELL_KEY) || 'null'); } catch { return null; }
+  try {
+    const sh = validShell(JSON.parse(localStorage.getItem(SHELL_KEY) || 'null'));
+    if (!sh) { try { localStorage.removeItem(SHELL_KEY); } catch { /* noop */ } }
+    return sh;
+  } catch { return null; }
 }
+// Storage can throw in some Android WebViews (blocked cookies / private
+// mode); every token read/write goes through these guards.
+export const storageGet = k => { try { return localStorage.getItem(k); } catch { return null; } };
+export const storageSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* noop */ } };
+export const storageRemove = k => { try { localStorage.removeItem(k); } catch { /* noop */ } };
 export function shellClear() {
   try { localStorage.removeItem(SHELL_KEY); } catch { /* noop */ }
   cacheClear();

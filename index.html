@@ -14,7 +14,16 @@
     <noscript><link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,500;0,9..144,600;1,9..144,400;1,9..144,500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" /></noscript>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"><div id="boot-fallback" style="min-height:100vh;display:grid;place-items:center;background:#f6f4ee;color:#202920;font-family:system-ui,sans-serif;text-align:center;padding:24px"><div><div style="font-size:22px;font-weight:700">fieldnote.</div><p id="boot-msg" style="color:#6b7268">Opening your workspace…</p><p id="boot-actions" style="display:none"><button onclick="location.reload()" style="padding:12px 20px;border:0;border-radius:10px;background:#405c3d;color:#fff;font-weight:700">Reload page</button> <button onclick="try{Object.keys(localStorage).filter(k=>k.indexOf('fieldnote')===0).forEach(k=>localStorage.removeItem(k))}catch(e){};location.reload()" style="padding:12px 20px;border:1px solid #c9cec2;border-radius:10px;background:#fff;font-weight:700">Reset &amp; reload</button></p></div></div></div>
+    <script>
+    // Never-blank watchdog: if the app bundle fails to load/run (stale cached
+    // index pointing at a deleted chunk after a deploy, corrupt shell state),
+    // the fallback above stays visible and offers recovery instead of a
+    // blank cream page. One automatic cache-busting reload for asset errors.
+    (function(){var reloaded=false;try{reloaded=sessionStorage.getItem('fieldnote-boot-retry')==='1'}catch(e){}
+    window.addEventListener('error',function(ev){var t=ev&&ev.target;if(t&&(t.tagName==='SCRIPT'||t.tagName==='LINK')&&!reloaded){try{sessionStorage.setItem('fieldnote-boot-retry','1')}catch(e){}location.replace(location.pathname+'?v='+Date.now())}},true);
+    setTimeout(function(){var f=document.getElementById('boot-fallback');if(f){var m=document.getElementById('boot-msg'),a=document.getElementById('boot-actions');if(m)m.textContent='This is taking longer than usual. Your data is safe — reload to continue.';if(a)a.style.display='block'}},9000);})();
+    </script>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>
