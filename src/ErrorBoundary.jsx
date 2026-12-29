@@ -22,6 +22,7 @@ export class ViewErrorBoundary extends Component {
       <div className="view-error-actions">
         {!chunkFailed && <button type="button" className="primary-action" onClick={this.reset}>Try again</button>}
         <button type="button" className={chunkFailed ? 'primary-action' : 'small-link'} onClick={() => window.location.reload()}>Reload page</button>
+        {this.props.onSignOut && <button type="button" className="small-link" onClick={this.props.onSignOut}>Sign out</button>}
       </div>
     </section>;
   }

@@ -4015,6 +4015,22 @@ try {
     && q8SettingsUi.includes('ZatcaPhase2Settings') && q8SettingsUi.includes('ZatcaInvoicePanel'),
     'q8 ui static audit');
 
+  // Phase Q live incident (2026-12-30): the salesperson-picker useEffect sat
+  // BEFORE `const req = useCallback(...)` while its dependency array read
+  // `req` during render — a TDZ ReferenceError that bricked the whole
+  // workspace for every login. Guard the ordering, and the sign-out escape
+  // hatch on the workspace error screen (no menu renders there).
+  const wsSrc = readFileSync(new URL('../src/CRMWorkspace.jsx', import.meta.url), 'utf8');
+  const ebSrc = readFileSync(new URL('../src/ErrorBoundary.jsx', import.meta.url), 'utf8');
+  const appSrcQ = readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8');
+  check('workspace render: salesperson effect after req definition (no TDZ brick)',
+    wsSrc.indexOf('const req=useCallback') > -1
+    && wsSrc.indexOf("/api/commissions/salespeople") > wsSrc.indexOf('const req=useCallback'),
+    'salespeople effect must stay after const req');
+  check('workspace error screen: sign-out escape hatch wired',
+    ebSrc.includes('onSignOut') && appSrcQ.includes('onSignOut={logout}'),
+    'boundary sign-out');
+
 
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }
