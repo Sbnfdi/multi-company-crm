@@ -41,12 +41,15 @@ export function StorefrontManager({ req, data, money, refresh, t = x => x, user 
     [contactId, setContactId] = useState(''), [busy, setBusy] = useState(false);
   const load = useCallback(async () => {
     const [s, o, l, b] = await Promise.all([
-      req('/api/storefronts').catch(() => ({})), req('/api/storefront/orders').catch(() => ({})),
+      req('/api/storefronts').catch(e => ({ _error: e.message })), req('/api/storefront/orders').catch(() => ({})),
       req('/api/portal/links').catch(() => ({})), req('/api/branches').catch(() => ({}))]);
-    setStores(s.storefronts || []); setCanManage(!!s.canManage);
+    if (s._error) setMsg(`Could not load storefronts: ${s._error} Pull to retry or reopen this screen.`);
+    setStores(s.storefronts || []);
+    // Owner/admin can always manage; never let a failed load hide the button.
+    setCanManage(s.canManage !== undefined ? !!s.canManage : ['owner', 'admin'].includes(user.role));
     setSuggestedSlug(s.suggestedSlug || ''); setPortalEnabled(s.portalEnabled !== false);
     setOrders(o.orders || []); setLinks(l.links || []); setBranches(b.branches || []);
-  }, [req]);
+  }, [req, user.role]);
   useEffect(() => { load(); }, [load]);
   const set = (k, v) => setDraft(d => ({ ...d, [k]: v }));
   const setSection = (k, v) => setDraft(d => ({ ...d, sections: { ...(d.sections || {}), [k]: v } }));

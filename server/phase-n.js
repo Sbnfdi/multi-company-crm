@@ -67,12 +67,12 @@ export function registerPhaseN(app, { auth, branchClause }) {
           args: [cid, ...is.args],
         }) : empty,
         can('invoices') ? db.execute({
-          sql: `SELECT COALESCE(c.name,'Walk-in customer') AS name, COUNT(*) AS invoices,
+          sql: `SELECT COALESCE(c.name,'Walk-in sales (no contact linked)') AS name, COUNT(*) AS invoices,
                        COALESCE(SUM(i.total),0) AS total,
                        COALESCE(SUM(CASE WHEN ${pendingDerivedSql('i')}>0 THEN ${pendingDerivedSql('i')} ELSE 0 END),0) AS pending
                 FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id AND c.company_id=i.company_id
                 WHERE i.company_id=?${is.sql} AND i.status!='void' AND substr(i.created_at,1,10) >= ${since}
-                GROUP BY COALESCE(c.name,'Walk-in customer') ORDER BY total DESC LIMIT 5`,
+                GROUP BY COALESCE(c.name,'Walk-in sales (no contact linked)') ORDER BY total DESC LIMIT 5`,
           args: [cid, ...is.args],
         }) : empty,
         can('inventory') ? db.execute({

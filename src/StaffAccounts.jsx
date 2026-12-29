@@ -66,11 +66,12 @@ export default function TeamManagement({ req, user, t = x => x }) {
   const load = useCallback(async () => {
     if (!canEdit) return;
     const [team, br, emp] = await Promise.all([
-      req('/api/team').catch(() => ({})),
+      req('/api/team').catch(e => ({ _error: e.message })),
       req('/api/branches').catch(() => ({})),
       req('/api/hr/employees').catch(() => ({})),
     ]);
-    setMembers(team.members || []); setBranches(br.branches || []); setEmployees(emp.employees || []);
+    if (team._error) setMsg(`Could not load team members: ${team._error} Reopen Settings to retry.`);
+    else if (team.members) setMembers(team.members); setBranches(br.branches || []); setEmployees(emp.employees || []);
   }, [req, canEdit]);
   useEffect(() => { load(); }, [load]);
 
@@ -184,7 +185,7 @@ export default function TeamManagement({ req, user, t = x => x }) {
           )}
         </div>
       ))}
-      {!members.length && <p className="ops-empty">No team members yet.</p>}
+      {!members.length && !msg && <p className="ops-empty">Loading team members…</p>}
       <CredentialSlip slip={slip} onClose={() => setSlip(null)} />
     </section>
   );

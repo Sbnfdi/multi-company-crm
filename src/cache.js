@@ -4,18 +4,41 @@
 const store = new Map();      // key -> {value, at}
 const inflight = new Map();   // key -> Promise
 export const FRESH_MS = 30000;
+// Phase P: module data also persists in sessionStorage (keyed user+company,
+// 10 min) so revisiting a module after a reload paints instantly instead of
+// "Loading your workspace…" for seconds. Cleared on logout via shellClear.
+const PERSIST_MS = 10 * 60000, PERSIST_PREFIX = 'fieldnote-data:';
+const persistGet = key => { try {
+  const raw = sessionStorage.getItem(PERSIST_PREFIX + key); if (!raw) return null;
+  const hit = JSON.parse(raw);
+  if (!hit || typeof hit.at !== 'number' || Date.now() - hit.at > PERSIST_MS) {
+    sessionStorage.removeItem(PERSIST_PREFIX + key); return null;
+  }
+  return hit;
+} catch { return null; } };
+const persistSet = (key, value) => { try {
+  const raw = JSON.stringify({ value, at: Date.now() });
+  if (raw.length < 400000) sessionStorage.setItem(PERSIST_PREFIX + key, raw);
+} catch { /* quota */ } };
+export function persistClear() { try {
+  for (const k of Object.keys(sessionStorage)) if (k.startsWith(PERSIST_PREFIX)) sessionStorage.removeItem(k);
+} catch { /* noop */ } }
 
 export const cacheKey = (userId, companyId, path) => `${userId || ''}:${companyId || ''}:${path}`;
 
 export function cacheGet(key) {
-  const hit = store.get(key);
+  let hit = store.get(key);
+  if (!hit) { hit = persistGet(key); if (hit) store.set(key, hit); }
   return hit ? { value: hit.value, fresh: Date.now() - hit.at < FRESH_MS } : null;
 }
-export function cacheSet(key, value) { store.set(key, { value, at: Date.now() }); }
+export function cacheSet(key, value) { store.set(key, { value, at: Date.now() }); persistSet(key, value); }
 export function cacheInvalidate(prefix) {
   for (const k of store.keys()) if (k.includes(prefix)) store.delete(k);
+  try { for (const k of Object.keys(sessionStorage))
+    if (k.startsWith(PERSIST_PREFIX) && k.slice(PERSIST_PREFIX.length).includes(prefix)) sessionStorage.removeItem(k);
+  } catch { /* noop */ }
 }
-export function cacheClear() { store.clear(); inflight.clear(); }
+export function cacheClear() { store.clear(); inflight.clear(); persistClear(); }
 
 // Dedupe concurrent identical GETs; returns the shared promise.
 export function dedupe(key, factory) {

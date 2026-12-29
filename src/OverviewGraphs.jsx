@@ -259,7 +259,7 @@ export default function OverviewGraphs({ req, money, onOpen }) {
                     name: c.name, value: c.total, pending: c.pending,
                     note: c.pending > 0 ? `${money(c.pending)} pending` : 'settled',
                   }))} />
-                  <p className="graph-footnote">Amber segment = still pending. <button className="small-link" onClick={() => onOpen?.('Invoices')}>Open invoices</button></p>
+                  <p className="graph-footnote">Amber segment = still pending. Walk-in sales have no contact linked, so they do not appear in Contacts. <button className="small-link" onClick={() => onOpen?.('Invoices')}>Open invoices</button></p>
                 </>
               ) : <GraphEmpty text="Customer billing will rank here after the first invoices." />}
             </GraphPanel>

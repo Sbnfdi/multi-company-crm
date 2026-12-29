@@ -540,6 +540,8 @@ export function DocumentPreview({ kind, doc, settings, t, money, date, onClose, 
           {token && current.id && <button className="quiet-action" onClick={() => downloadAuthed(token, `/api/${kind === 'quote' ? 'quotes' : 'invoices'}/${current.id}/pdf`, `${current.number}.pdf`)}><Download size={15} />PDF</button>}
           <button className="quiet-action" onClick={onClose}><X size={15} />{t('Close')}</button>
         </div>
+        {current._loading && <p className="ops-msg" role="status">Loading full {kind} details…</p>}
+        {current._error && <p className="form-error">Could not load full details: {current._error}</p>}
         <div className="print-area">
           <DocumentSheet kind={kind} doc={current} settings={settings} t={t} money={money} date={date} />
         </div>

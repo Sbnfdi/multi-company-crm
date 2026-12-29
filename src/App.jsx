@@ -22,7 +22,17 @@ export default function App(){
 const warm=setTimeout(()=>{prefetchWorkspace();fetch('/api/health').catch(()=>{})},350);
 const id=idle(()=>setShowScene(true),{timeout:2500});
 return()=>{clearTimeout(warm);window.cancelIdleCallback?.(id)}},[]);
- const freshToken=useRef(null);useEffect(()=>{if(!token||token===freshToken.current)return;fetch('/api/auth/me',{headers:{Authorization:`Bearer ${token}`}}).then(r=>r.ok?r.json():Promise.reject()).then(d=>{setUser(d.user);if(d.bootstrap)setBootstrap(d.bootstrap);shellSave({user:d.user,bootstrap:d.bootstrap||bootstrap})}).catch(()=>{storageRemove('fieldnote-token');shellClear();setToken(null);setUser(null)})},[token]);
+ const freshToken=useRef(null);useEffect(()=>{if(!token||token===freshToken.current)return;let alive=true;
+ // Session restore: only a real 401 ends the session. A 304 from a WebView
+ // HTTP cache, a cold-start HTML page, or a network drop must keep the
+ // signed-in shell and retry — reload must never sign the user out.
+ const restore=async(attempt=0)=>{try{const r=await fetch('/api/auth/me',{cache:'no-store',headers:{Authorization:`Bearer ${token}`}});
+  if(r.status===401){if(alive){storageRemove('fieldnote-token');shellClear();setToken(null);setUser(null)}return}
+  if(!r.ok)throw new Error('restore '+r.status);
+  const d=await readJsonResponse(r);if(!alive)return;
+  setUser(d.user);if(d.bootstrap)setBootstrap(d.bootstrap);shellSave({user:d.user,bootstrap:d.bootstrap||null});
+ }catch{if(alive&&attempt<2)setTimeout(()=>restore(attempt+1),900*(attempt+1))}};
+ restore();return()=>{alive=false}},[token]);
  async function submit(e){e.preventDefault();setBusy(true);setError('');try{const r=await fetch(`/api/auth/${mode==='login'?'login':'signup'}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(mode==='login'?{identifier:email,password}:{email,password,name,companyName:invitationToken?undefined:company,...(invitationToken?{invitationToken}:{})})});let d=await readJsonResponse(r);if(!r.ok)throw new Error(d.error||'Please check your details and try again.');if(mode==='login'&&invitationToken){const accepted=await fetch('/api/workspaces/invitations/accept',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${d.token}`},body:JSON.stringify({invitationToken})});d=await readJsonResponse(accepted);if(!accepted.ok)throw new Error(d.error||'Could not accept the workspace invitation.')}storageSet('fieldnote-token',d.token);freshToken.current=d.token;setToken(d.token);setUser(d.user);if(d.bootstrap)setBootstrap(d.bootstrap);shellSave({user:d.user,bootstrap:d.bootstrap||null});if(invitationToken){window.history.replaceState({},'',window.location.pathname)}}catch(e){setError(e.message)}finally{setBusy(false)}}
  function acceptSession(nextToken,nextUser,nextBootstrap){freshToken.current=nextToken;storageSet('fieldnote-token',nextToken);setToken(nextToken);setUser(nextUser);if(nextBootstrap)setBootstrap(nextBootstrap);shellSave({user:nextUser,bootstrap:nextBootstrap||bootstrap})}
  function logout(){storageRemove('fieldnote-token');shellClear();setToken(null);setUser(null);setBootstrap(null)}

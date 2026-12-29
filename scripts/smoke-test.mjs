@@ -1170,7 +1170,8 @@ try {
   const et1 = await fetch(base + '/api/modules', { headers: { Authorization: `Bearer ${A}` } });
   const etag = et1.headers.get('etag'); await et1.text();
   const et2 = await fetch(base + '/api/modules', { headers: { Authorization: `Bearer ${A}`, 'If-None-Match': etag || '' } });
-  check('phase-j: ETag revalidation returns 304', !!etag && et2.status === 304, `${etag}/${et2.status}`);
+  check('phase-p: API never answers 304 to revalidation (WebView session-loss fix)',
+    !etag && et2.status === 200, `${etag}/${et2.status}`);
   // pagination + server search
   const page1 = await req('/api/inventory/products?limit=2&offset=0', { token: A });
   const page2 = await req('/api/inventory/products?limit=2&offset=2', { token: A });
@@ -1930,6 +1931,58 @@ try {
     && validShell({ v: 2, bootstrap: { modules: {} } }) === null
     && validShell({ v: 2, user: { id: 'u', companyId: 'c' }, bootstrap: { modules: [], overview: {} } }) !== null,
     'validShell unit');
+
+  // --- Phase P: logged-in live-test defects (2026-12-29) ---
+  // Root cause of session loss + zero reports + empty team/storefront was a
+  // 304 surfacing to fetch() in the Android WebView on revalidation.
+  for (const path of ['/api/auth/me', '/api/reports/financial', '/api/storefronts', '/api/team']) {
+    const first = await fetch(base + path, { headers: { Authorization: `Bearer ${A}` } });
+    const et = first.headers.get('etag'); await first.text();
+    const second = await fetch(base + path, { headers: { Authorization: `Bearer ${A}`, 'If-None-Match': et || '"stale"' } });
+    const body = await second.text();
+    check(`phase-p: ${path} revalidation returns fresh 200 JSON, never 304`,
+      second.status === 200 && (second.headers.get('cache-control') || '').includes('no-store') && body.length > 2,
+      `${second.status}/${second.headers.get('cache-control')}`);
+  }
+  const pMe1 = await req('/api/auth/me', { token: A });
+  const pMe2 = await req('/api/auth/me', { token: A });
+  check('phase-p: session survives repeated reload restores',
+    pMe1.status === 200 && pMe2.status === 200 && pMe2.data.user.companyId === companyA,
+    `${pMe1.status}/${pMe2.status}`);
+  const pFin = await req('/api/reports/financial', { token: A });
+  const pStmt = await req('/api/reports/statements?from=2026-01-01&to=2026-12-31', { token: A });
+  check('phase-p: reports reflect sales (non-zero, trial balance balanced)',
+    pFin.data.balanced === true && pFin.data.totals.debits > 0
+    && pStmt.data.profitLoss.revenue > 0 && pStmt.data.balanceSheet.balanced === true,
+    JSON.stringify({ fin: pFin.data.totals, pl: pStmt.data.profitLoss }).slice(0, 250));
+  const pStore = await req('/api/storefronts', { token: A });
+  check('phase-p: owner canManage storefronts (add button path)',
+    pStore.status === 200 && pStore.data.canManage === true, JSON.stringify(pStore.data).slice(0, 200));
+  const pTeam = await req('/api/team', { token: A });
+  check('phase-p: team list includes owner + staff logins',
+    pTeam.data.members?.some(m => m.role === 'owner') && pTeam.data.members.length >= 2,
+    JSON.stringify(pTeam.data.members?.map(m => m.role)));
+  const pRepair1 = await req('/api/accounting/repair-journals', { method: 'POST', token: A, body: {} });
+  const pRepair2 = await req('/api/accounting/repair-journals', { method: 'POST', token: A, body: {} });
+  check('phase-p: journal repair idempotent (second run creates none)',
+    pRepair1.status === 200 && pRepair2.data.created === 0,
+    `${JSON.stringify(pRepair1.data)}/${JSON.stringify(pRepair2.data)}`);
+  const pSrc = readFileSync(new URL('../src/CRMWorkspace.jsx', import.meta.url), 'utf8');
+  const pApp = readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8');
+  const pCss2 = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  check('phase-p: currency labels use company currency, no USD/dollar wording',
+    !pSrc.includes('(USD)') && !pSrc.includes('CircleDollarSign') && pSrc.includes('settings?.currencyCode'),
+    'currency audit');
+  check('phase-p: money text wraps (no Pending truncation) + skeleton loading',
+    pCss2.includes('.record-main small{white-space:normal') && pCss2.includes('.list-skeleton')
+    && pSrc.includes('list-skeleton') && !pSrc.includes('Loading your workspace'),
+    'css audit');
+  check('phase-p: session restore only ends on 401, retries transient failures',
+    pApp.includes("r.status===401") && pApp.includes("cache:'no-store'") && pApp.includes('attempt<2'),
+    'app audit');
+  check('phase-p: invoice detail opens instantly with loading state, then hydrates',
+    pSrc.includes('_loading:true') && pSrc.includes('prefetchView'),
+    'workspace audit');
 
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }
