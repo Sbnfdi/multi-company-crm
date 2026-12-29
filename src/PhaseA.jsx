@@ -108,7 +108,7 @@ export function Operations({ req, data, money, token, user, refresh }) {
           {invoices.map(i => <option key={i.id} value={i.id}>{i.number} · {money(i.total)}</option>)}</select>
         <input type="number" min="0" step="0.01" placeholder="Credit amount" value={form.cnAmount || ''} onChange={e => set('cnAmount', e.target.value)} />
         <input placeholder="Reason" value={form.cnReason || ''} onChange={e => set('cnReason', e.target.value)} />
-        <button className="primary-action" onClick={() => act('Credit note', () => post(`/api/invoices/${form.cnInvoice}/credit-notes`, { amount: Number(form.cnAmount), reason: form.cnReason, apply: true }))}>Issue & apply</button>
+        <button className="primary-action" onClick={() => act('Credit note', () => post(`/api/invoices/${form.cnInvoice}/credit-notes`, { amount: Number(form.cnAmount), reason: form.cnReason, apply: true, restock: true }))}>Issue & apply</button>
       </div>
       {(state.creditNotes?.creditNotes || []).slice(0, 5).map(c => <Row key={c.id} main={`${c.number} · ${c.invoice_number}`} sub={`${c.status} · ${c.reason || ''}`} value={money(c.amount)} />)}
       {(state.reminders?.reminders || []).map(i => <Row key={i.id} main={`${i.number} · ${i.contact_name || 'Customer'}`}
@@ -126,7 +126,7 @@ export function Operations({ req, data, money, token, user, refresh }) {
         <select value={form.refundInvoice || ''} onChange={e => set('refundInvoice', e.target.value)}><option value="">Choose sale…</option>
           {invoices.map(i => <option key={i.id} value={i.id}>{i.number} · paid {money(i.paid)}</option>)}</select>
         <input type="number" min="0" step="0.01" placeholder="Refund amount" value={form.refundAmount || ''} onChange={e => set('refundAmount', e.target.value)} />
-        <button className="primary-action" onClick={() => act('Refund', () => post('/api/pos/refunds', { invoiceId: form.refundInvoice, amount: Number(form.refundAmount), method: 'cash' }))}>Refund cash</button>
+        <button className="primary-action" onClick={() => act('Refund', () => post('/api/pos/refunds', { invoiceId: form.refundInvoice, amount: Number(form.refundAmount), method: 'cash', restock: true }))}>Refund cash</button>
         <button className="row-action" onClick={() => act('Receipt', async () => { const r = await req(`/api/pos/sales/${form.refundInvoice}/receipt`); setReceipt(r.receipt); setMsg(`Receipt ${r.receipt.invoice.number}: total ${money(r.receipt.invoice.total)} incl. VAT ${money(r.receipt.invoice.tax)}`); })}><Printer size={13} /> Receipt</button>
       </div>
       {receipt && <div className="print-area" style={{ marginTop: 12 }}>

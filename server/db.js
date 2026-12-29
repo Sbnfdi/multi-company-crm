@@ -15,7 +15,7 @@ export const db = createClient({ url, authToken: process.env.TURSO_AUTH_TOKEN ||
 // take several seconds and intermittently blow the function time limit
 // (Vercel then returns an HTML error page, and the app shows "Failed to
 // fetch" / "returned a web page instead of API JSON").
-const SCHEMA_VERSION = 'schema_init_v2';
+const SCHEMA_VERSION = 'schema_init_v3';
 
 export async function initializeDatabase() {
   try {
@@ -285,6 +285,13 @@ async function runSchemaMigrations() {
       WHERE s.storefront_slug IS NOT NULL OR COALESCE(s.storefront_enabled,0)=1`);
     await db.execute(`INSERT OR IGNORE INTO schema_migrations(key) VALUES('phase_k_storefronts')`);
   }
+  // Inventory stock fix: idempotency keys so a double-submit can never
+  // decrement (or adjust) stock twice, and source tracking on movements
+  // so every sale/restock is traceable to its invoice/credit/refund.
+  const stockFixColumns=[['invoices','idempotency_key','TEXT'],['stock_movements','source_type','TEXT'],['stock_movements','source_id','TEXT']];
+  for (const [table,name,type] of stockFixColumns){const info=new Set((await db.execute(`PRAGMA table_info(${table})`)).rows.map(r=>r.name));if(!info.has(name))await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);}
+  await db.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_invoices_idempotency ON invoices(company_id,idempotency_key) WHERE idempotency_key IS NOT NULL`);
+  await db.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_source ON stock_movements(company_id,source_type,source_id,product_id) WHERE source_type IS NOT NULL AND source_id IS NOT NULL`);
   const inviteSql = await db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='workspace_invitations'");
   if (inviteSql.rows[0]?.sql && !inviteSql.rows[0].sql.includes("'hr'")) {
     await db.batch([

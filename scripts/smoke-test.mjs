@@ -1386,6 +1386,94 @@ try {
     kDisabled.status === 404 && kDeleted.status === 200 && kGone.status === 404 && kPrimaryStill.status === 200,
     `${kDisabled.status}/${kDeleted.status}/${kGone.status}/${kPrimaryStill.status}`);
 
+  // --- Inventory stock fix (2026-12-29): sale paths + Adjust ---
+  // Abdullah's exact journey: opening 80, sell 20, sell 20, adjust to 50.
+  const stockOnHand = async (token, id) => {
+    const r = await req('/api/inventory/products?limit=200', { token });
+    return Number(r.data.products.find(x => x.id === id)?.on_hand);
+  };
+  const sfProduct = await req('/api/inventory/products', { method: 'POST', token: A,
+    body: { name: 'Sarah Golden Basmati 1211', unit: 'each', costPrice: 100, salePrice: 145, openingQuantity: 80 } });
+  const sfId = sfProduct.data.product.id;
+  const sfPos = await req('/api/pos/sales', { method: 'POST', token: A,
+    body: { productId: sfId, method: 'cash', idempotencyKey: `sf-pos-${stamp}`, lines: [{ description: 'Sarah Golden Basmati 1211', quantity: 20, unitPrice: 145 }] } });
+  const sfAfterPos = await stockOnHand(A, sfId);
+  const sfPosDup = await req('/api/pos/sales', { method: 'POST', token: A,
+    body: { productId: sfId, method: 'cash', idempotencyKey: `sf-pos-${stamp}`, lines: [{ description: 'Sarah Golden Basmati 1211', quantity: 20, unitPrice: 145 }] } });
+  check('stock-fix: POS sell 20 of 80 -> 60, double-submit does not deduct twice',
+    sfPos.status === 201 && sfAfterPos === 60 && sfPosDup.data.sale.id === sfPos.data.sale.id
+    && await stockOnHand(A, sfId) === 60,
+    `${sfPos.status}/${sfAfterPos}/${sfPosDup.status}`);
+  const sfInvoice = await req('/api/invoices', { method: 'POST', token: A,
+    body: { idempotencyKey: `sf-inv-${stamp}`, lines: [{ description: 'Sarah Golden Basmati 1211', quantity: 20, unitPrice: 145, productId: sfId }] } });
+  const sfInvoiceDup = await req('/api/invoices', { method: 'POST', token: A,
+    body: { idempotencyKey: `sf-inv-${stamp}`, lines: [{ description: 'Sarah Golden Basmati 1211', quantity: 20, unitPrice: 145, productId: sfId }] } });
+  check('stock-fix: manual invoice sell 20 -> 40 with sale movement, duplicate key safe',
+    sfInvoice.status === 201 && sfInvoice.data.invoice.stockDeducted?.[0]?.onHand === 40
+    && sfInvoiceDup.data.invoice.id === sfInvoice.data.invoice.id
+    && await stockOnHand(A, sfId) === 40,
+    `${sfInvoice.status}/${JSON.stringify(sfInvoice.data.invoice?.stockDeducted)}`);
+  const sfAdjust = await req('/api/inventory/movements', { method: 'POST', token: A,
+    body: { productId: sfId, setToQuantity: 50, note: 'Cycle count correction', idempotencyKey: `sf-adj-${stamp}` } });
+  const sfAdjustDup = await req('/api/inventory/movements', { method: 'POST', token: A,
+    body: { productId: sfId, setToQuantity: 50, note: 'Cycle count correction', idempotencyKey: `sf-adj-${stamp}` } });
+  const sfMoves = await req('/api/inventory/movements', { token: A });
+  const sfMine = sfMoves.data.movements.filter(m => m.product_id === sfId);
+  check('stock-fix: Adjust set-to 50 -> 50 (was crashing), audit movements for every change',
+    sfAdjust.status === 201 && sfAdjust.data.onHand === 50 && sfAdjustDup.data.movement.duplicate === true
+    && await stockOnHand(A, sfId) === 50
+    && sfMine.some(m => m.kind === 'sale' && Number(m.quantity) === -20 && m.reference === sfInvoice.data.invoice.number)
+    && sfMine.some(m => m.kind === 'adjustment' && Number(m.quantity) === 10),
+    `${sfAdjust.status}/${JSON.stringify(sfAdjust.data)}/${JSON.stringify(sfMine.map(m => [m.kind, m.quantity, m.reference]))}`);
+  const sfDelta = await req('/api/inventory/movements', { method: 'POST', token: A,
+    body: { productId: sfId, quantity: -20, note: 'Sold correction' } });
+  check('stock-fix: legacy delta adjustment -20 still works (50 -> 30)',
+    sfDelta.status === 201 && await stockOnHand(A, sfId) === 30, `${sfDelta.status}`);
+  const sfTooMany = await req('/api/invoices', { method: 'POST', token: A,
+    body: { lines: [{ description: 'Sarah Golden Basmati 1211', quantity: 999, unitPrice: 145, productId: sfId }] } });
+  check('stock-fix: insufficient stock blocks invoice with clear 409, stock untouched',
+    sfTooMany.status === 409 && /Not enough stock/.test(sfTooMany.data.error || '')
+    && await stockOnHand(A, sfId) === 30,
+    `${sfTooMany.status}/${sfTooMany.data.error}`);
+  // Quote does not deduct; conversion does.
+  const sfQuote = await req('/api/quotes', { method: 'POST', token: A,
+    body: { lines: [{ description: 'Sarah Golden Basmati 1211', quantity: 10, unitPrice: 145, productId: sfId }] } });
+  const sfQuoteStock = await stockOnHand(A, sfId);
+  await req(`/api/quotes/${sfQuote.data.quote.id}/status`, { method: 'PATCH', token: A, body: { status: 'accepted' } });
+  const sfConvert = await req(`/api/quotes/${sfQuote.data.quote.id}/convert`, { method: 'POST', token: A, body: {} });
+  const sfConvertAgain = await req(`/api/quotes/${sfQuote.data.quote.id}/convert`, { method: 'POST', token: A, body: {} });
+  check('stock-fix: quote holds stock, conversion deducts once (30 -> 20)',
+    sfQuoteStock === 30 && sfConvert.status === 201 && sfConvertAgain.status === 409
+    && await stockOnHand(A, sfId) === 20,
+    `${sfQuoteStock}/${sfConvert.status}/${sfConvertAgain.status}`);
+  // Credit note (full amount, restock) returns the invoiced quantity.
+  const sfCredit = await req(`/api/invoices/${sfInvoice.data.invoice.id}/credit-notes`, { method: 'POST', token: A,
+    body: { amount: sfInvoice.data.invoice.total / 100, reason: 'Customer return', apply: true, restock: true } });
+  check('stock-fix: credit note restocks product-linked lines (20 -> 40)',
+    sfCredit.status === 201 && sfCredit.data.creditNote.restocked?.[0]?.quantity === 20
+    && await stockOnHand(A, sfId) === 40,
+    `${sfCredit.status}/${JSON.stringify(sfCredit.data.creditNote?.restocked)}`);
+  // POS refund (full, restock) returns the POS quantity.
+  const sfRefund = await req('/api/pos/refunds', { method: 'POST', token: A,
+    body: { invoiceId: sfPos.data.sale.id, amount: sfPos.data.sale.total / 100, method: 'cash', restock: true } });
+  check('stock-fix: POS refund restocks product-linked lines (40 -> 60)',
+    sfRefund.status === 201 && sfRefund.data.refund.restocked?.[0]?.quantity === 20
+    && await stockOnHand(A, sfId) === 60,
+    `${sfRefund.status}/${JSON.stringify(sfRefund.data.refund?.restocked)}`);
+  // Roles + tenant isolation.
+  const sfCashierSale = await req('/api/pos/sales', { method: 'POST', token: iCashier,
+    body: { productId: sfId, method: 'cash', lines: [{ description: 'Sarah Golden Basmati 1211', quantity: 5, unitPrice: 145 }] } });
+  const sfViewerAdjust = await req('/api/inventory/movements', { method: 'POST', token: iViewer,
+    body: { productId: sfId, setToQuantity: 1, note: 'Viewer attempt' } });
+  const sfTenantAdjust = await req('/api/inventory/movements', { method: 'POST', token: B,
+    body: { productId: sfId, setToQuantity: 1, note: 'Cross tenant attempt' } });
+  const sfTenantInvoice = await req('/api/invoices', { method: 'POST', token: B,
+    body: { lines: [{ description: 'Sarah Golden Basmati 1211', quantity: 1, unitPrice: 145, productId: sfId }] } });
+  check('stock-fix: cashier sale deducts (60 -> 55), viewer + other tenant cannot touch stock',
+    sfCashierSale.status === 201 && await stockOnHand(A, sfId) === 55
+    && sfViewerAdjust.status === 403 && sfTenantAdjust.status === 404 && sfTenantInvoice.status === 400,
+    `${sfCashierSale.status}/${sfViewerAdjust.status}/${sfTenantAdjust.status}/${sfTenantInvoice.status}`);
+
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }
   check('auth rate limiting returns 429', rateLimited, 'no 429 within 40 attempts');

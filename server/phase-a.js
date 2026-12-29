@@ -221,6 +221,38 @@ export function registerPhaseA(app, H) {
     res.json({ ok: true });
   }));
 
+  // Restock product-linked invoice lines for a credit note / POS refund.
+  // Explicit productId+quantity wins; otherwise quantities are derived
+  // from the invoice lines in proportion to the credited/refunded amount,
+  // capped at what was sold less what earlier credits/refunds restocked,
+  // so stock can never be inflated beyond the original sale.
+  async function restockFromInvoice(req, inv, { fraction, sourceType, sourceId, note, reference, productId, quantity }) {
+    const wh = await ensureWarehouse(req.identity.companyId, inv.branch_id || null);
+    let items = [];
+    if (productId && quantity) {
+      const prod = (await db.execute({ sql: 'SELECT id,name,cost_price FROM products WHERE id=? AND company_id=?', args: [productId, req.identity.companyId] })).rows[0];
+      if (!prod) throw Object.assign(new Error('Restock product not found in this workspace.'), { status: 400 });
+      items = [{ prod, qty: Number(quantity) }];
+    } else {
+      const lines = (await db.execute({ sql: `SELECT il.product_id,SUM(il.quantity) AS qty,p.name,p.cost_price FROM invoice_lines il JOIN products p ON p.id=il.product_id AND p.company_id=? WHERE il.invoice_id=? AND il.product_id IS NOT NULL GROUP BY il.product_id`, args: [req.identity.companyId, inv.id] })).rows;
+      for (const line of lines) {
+        const prior = Number((await db.execute({ sql: `SELECT COALESCE(SUM(quantity),0) AS q FROM stock_movements WHERE company_id=? AND product_id=? AND source_type IN ('credit_restock','refund_restock') AND source_id LIKE ?`, args: [req.identity.companyId, line.product_id, `${inv.id}:%`] })).rows[0].q);
+        const remaining = Math.max(0, Number(line.qty) - prior);
+        const qty = Math.min(remaining, Math.round(Number(line.qty) * Math.min(1, Math.max(0, fraction)) * 1000) / 1000);
+        if (qty > 0) items.push({ prod: { id: line.product_id, name: line.name, cost_price: line.cost_price }, qty });
+      }
+    }
+    let cogsBack = 0;
+    for (const { prod, qty } of items) {
+      await db.execute({ sql: `INSERT INTO stock_movements(id,company_id,product_id,warehouse_id,branch_id,quantity,kind,note,reference,created_by,source_type,source_id) VALUES(?,?,?,?,?,?,'adjustment',?,?,?,?,?)`,
+        args: [randomUUID(), req.identity.companyId, prod.id, wh.id, wh.branch_id, qty, note, reference, req.identity.sub, sourceType, `${inv.id}:${sourceId}`] });
+      await addCostLayer(req.identity.companyId, prod.id, wh.id, qty, prod.cost_price, reference);
+      cogsBack += Math.round(Number(prod.cost_price) * qty);
+    }
+    if (cogsBack > 0) await postJournal(req.identity, { description: `COGS reversal ${reference}`, sourceType: `${sourceType}_cogs`, sourceId, lines: [{ code: '1200', debit: cogsBack }, { code: '5000', credit: cogsBack }] });
+    return items.map(({ prod, qty }) => ({ productId: prod.id, name: prod.name, quantity: qty }));
+  }
+
   // ---------- credit notes + reminders ----------
   app.get('/api/credit-notes', auth, wrap(async (req, res) => {
     const scope = branchClause(req.identity, 'c.');
@@ -250,16 +282,12 @@ export function registerPhaseA(app, H) {
     if (taxAmount) lines.push({ code: '2100', debit: taxAmount });
     lines.push({ code: '1100', credit: amount });
     await postJournal(req.identity, { description: `Credit note ${number} for ${inv.number}`, sourceType: 'credit_note', sourceId: id, lines: lines.filter(l => (l.debit || l.credit) > 0) });
-    if (p.data.restock && p.data.productId && p.data.quantity) {
-      const prod = (await db.execute({ sql: 'SELECT id,cost_price FROM products WHERE id=? AND company_id=?', args: [p.data.productId, req.identity.companyId] })).rows[0];
-      if (!prod) return res.status(400).json({ error: 'Restock product not found in this workspace.' });
-      const wh = await ensureWarehouse(req.identity.companyId, inv.branch_id || null);
-      await db.execute({ sql: `INSERT INTO stock_movements(id,company_id,product_id,warehouse_id,branch_id,quantity,kind,note,reference,created_by) VALUES(?,?,?,?,?,?,'adjustment',?,?,?)`,
-        args: [randomUUID(), req.identity.companyId, prod.id, wh.id, wh.branch_id, p.data.quantity, `Credit note ${number} return`, number, req.identity.sub] });
-      await addCostLayer(req.identity.companyId, prod.id, wh.id, p.data.quantity, prod.cost_price, number);
-    }
+    let restocked = [];
+    if (p.data.restock) restocked = await restockFromInvoice(req, inv, { fraction: Number(inv.total) > 0 ? amount / Number(inv.total) : 0,
+      sourceType: 'credit_restock', sourceId: id, note: `Credit note ${number} return`, reference: number,
+      productId: p.data.productId, quantity: p.data.quantity });
     await audit(req.identity, 'credit_note_issued', 'invoices', inv.id, `${number} amount=${amount}`);
-    res.status(201).json({ creditNote: { id, number, amount, taxAmount, status: p.data.apply ? 'applied' : 'issued', invoiceBalance: Math.max(0, balance - (p.data.apply ? amount : 0)) } });
+    res.status(201).json({ creditNote: { id, number, amount, taxAmount, status: p.data.apply ? 'applied' : 'issued', invoiceBalance: Math.max(0, balance - (p.data.apply ? amount : 0)), restocked } });
   }));
   app.get('/api/invoices/reminders/list', auth, wrap(async (req, res) => {
     const scope = branchClause(req.identity, 'i.');
@@ -351,18 +379,12 @@ export function registerPhaseA(app, H) {
     const refundVat = Number(inv.tax) > 0 && Number(inv.total) > 0 ? Math.round(amount * Number(inv.tax) / Number(inv.total)) : 0;
     await postJournal(req.identity, { description: `POS refund ${inv.number}`, sourceType: 'pos_refund', sourceId: id,
       lines: [{ code: '4000', debit: amount - refundVat }, ...(refundVat ? [{ code: '2100', debit: refundVat }] : []), { code: '1000', credit: amount }].filter(l => (l.debit || l.credit) > 0) });
-    if (p.data.restock && p.data.productId && p.data.quantity) {
-      const prod = (await db.execute({ sql: 'SELECT id,cost_price FROM products WHERE id=? AND company_id=?', args: [p.data.productId, req.identity.companyId] })).rows[0];
-      if (!prod) return res.status(400).json({ error: 'Restock product not found.' });
-      const wh = await ensureWarehouse(req.identity.companyId, inv.branch_id || null);
-      await db.execute({ sql: `INSERT INTO stock_movements(id,company_id,product_id,warehouse_id,branch_id,quantity,kind,note,reference,created_by) VALUES(?,?,?,?,?,?,'adjustment',?,?,?)`,
-        args: [randomUUID(), req.identity.companyId, prod.id, wh.id, wh.branch_id, p.data.quantity, 'POS refund restock', inv.number, req.identity.sub] });
-      await addCostLayer(req.identity.companyId, prod.id, wh.id, p.data.quantity, prod.cost_price, inv.number);
-      const cogsBack = Math.round(Number(prod.cost_price) * p.data.quantity);
-      if (cogsBack > 0) await postJournal(req.identity, { description: `COGS reversal ${inv.number}`, sourceType: 'pos_refund_cogs', sourceId: id, lines: [{ code: '1200', debit: cogsBack }, { code: '5000', credit: cogsBack }] });
-    }
+    let restocked = [];
+    if (p.data.restock) restocked = await restockFromInvoice(req, inv, { fraction: Number(inv.total) > 0 ? amount / Number(inv.total) : 0,
+      sourceType: 'refund_restock', sourceId: id, note: 'POS refund restock', reference: inv.number,
+      productId: p.data.productId, quantity: p.data.quantity });
     await audit(req.identity, 'pos_refund', 'invoices', inv.id, `amount=${amount}`);
-    res.status(201).json({ refund: { id, amount, method: p.data.method, invoiceStatus: status } });
+    res.status(201).json({ refund: { id, amount, method: p.data.method, invoiceStatus: status, restocked } });
   }));
   app.get('/api/pos/sales/:id/receipt', auth, wrap(async (req, res) => {
     const scope = branchClause(req.identity, 'i.');

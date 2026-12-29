@@ -96,7 +96,7 @@ export function registerPhaseB(app, H) {
       cycle: z.enum(['monthly', 'quarterly', 'yearly']).default('monthly'), amount: z.number().nonnegative().max(1e8),
       taxRateBps: z.number().int().min(0).max(10000).optional(), startDate: z.string().date(),
       nextBillingDate: z.string().date().optional(), renewalDate: z.string().date().nullable().optional(),
-      lines: z.array(z.object({ description: z.string().trim().min(1).max(200), quantity: z.number().positive().max(100000),
+      lines: z.array(z.object({ description: z.string().trim().min(1).max(200), quantity: z.number().positive().max(100000), productId: z.string().uuid().nullable().optional(),
         unitPrice: z.number().nonnegative().max(1e8) })).max(50).optional() }).safeParse(req.body);
     if (!p.success) return res.status(400).json({ error: p.error.issues[0]?.message || 'Check the contract details.' });
     if (!await contactOk(req.identity, p.data.contactId)) return res.status(400).json({ error: 'Choose a customer from this workspace.' });
@@ -155,7 +155,7 @@ export function registerPhaseB(app, H) {
         else {
           // Contract tax rate 0 = use the company default (ZATCA 15% when
           // enabled); an explicit contract rate overrides it per line.
-          const lines = JSON.parse(c.lines_json || '[]').map(l => ({ description: l.description, quantity: l.quantity,
+          const lines = JSON.parse(c.lines_json || '[]').map(l => ({ description: l.description, quantity: l.quantity, productId: l.productId || null,
             unitPrice: l.unitPrice, ...(Number(c.tax_rate_bps) > 0 ? { taxRateBps: Number(c.tax_rate_bps) } : {}) }));
           const invoice = await createDocument('invoice', { ...req.identity, branchId: c.branch_id || req.identity.branchId || null },
             { contactId: c.contact_id, discount: 0, dueDate: addDays(periodStart, 14), lines });
