@@ -1474,6 +1474,126 @@ try {
     && sfViewerAdjust.status === 403 && sfTenantAdjust.status === 404 && sfTenantInvoice.status === 400,
     `${sfCashierSale.status}/${sfViewerAdjust.status}/${sfTenantAdjust.status}/${sfTenantInvoice.status}`);
 
+
+  // --- Phase L: invoice payment countdown + overdue WhatsApp reminder ---
+  const lDb = createClient({ url: `file:${join(dir, 'smoke.db')}` });
+  const lSettings = await req('/api/company-settings', { method: 'PUT', token: A, body: {
+    paymentCountdownEnabled: true, paymentCountdownValue: 48, paymentCountdownUnit: 'hours',
+    paymentAutoWhatsapp: true, paymentRepeatDays: 0, paymentRepeatMax: 0,
+    paymentReminderTemplate: 'Hi {customer}, invoice {invoice} balance {amount} {currency} to {company} is overdue by {days_overdue} day(s), due {due_date}.' } });
+  check('phase-l: countdown settings save (48 hours, auto-WhatsApp, template)',
+    lSettings.status === 200 && lSettings.data.settings.paymentCountdownValue === 48
+    && lSettings.data.settings.paymentCountdownUnit === 'hours' && lSettings.data.settings.paymentAutoWhatsapp === true,
+    JSON.stringify(lSettings.data.settings).slice(0, 240));
+  const lContact = await req('/api/contacts', { method: 'POST', token: A,
+    body: { name: 'Countdown Customer', phone: '+966511111111', stage: 'customer' } });
+  const lContactId = lContact.data.contact.id;
+  const lInvoice = await req('/api/invoices', { method: 'POST', token: A, body: {
+    contactId: lContactId, customerPhone: '+966 5222 22222',
+    lines: [{ description: 'Basmati 20 bags', quantity: 1, unitPrice: 100 }] } });
+  const lInvId = lInvoice.data.invoice.id;
+  const lDeadlineMs = new Date(lInvoice.data.invoice.paymentDeadline).getTime() - Date.now();
+  // Contact number changes later — the invoice snapshot must not move.
+  await req(`/api/contacts/${lContactId}`, { method: 'PATCH', token: A, body: { phone: '+966533333333' } });
+  const lList1 = await req('/api/invoices?limit=200', { token: A });
+  const lRow = lList1.data.invoices.find(i => i.id === lInvId);
+  check('phase-l: invoice snapshots customer WhatsApp number + 48h deadline',
+    lInvoice.status === 201 && lInvoice.data.invoice.customerPhone === '966522222222'
+    && lDeadlineMs > 47 * 3600000 && lDeadlineMs <= 48 * 3600000 + 60000
+    && lRow.customer_phone === '966522222222' && !!lRow.payment_deadline,
+    `${lInvoice.status}/${lInvoice.data.invoice.customerPhone}/${lDeadlineMs}/${JSON.stringify(lRow).slice(0, 200)}`);
+  // Expire it: sweep twice, exactly one inbox alert + auto-WhatsApp queued
+  // to the snapshotted number (not the edited contact number).
+  await lDb.execute({ sql: "UPDATE invoices SET payment_deadline=? WHERE id=?",
+    args: [new Date(Date.now() - 86400000).toISOString(), lInvId] });
+  const lRem1 = await req('/api/payment-reminders', { token: A });
+  const lRem2 = await req('/api/payment-reminders', { token: A });
+  const lMine = lRem1.data.reminders.filter(r => r.invoiceId === lInvId);
+  const lQueue = await lDb.execute({ sql: "SELECT recipient,body,status FROM delivery_queue WHERE company_id=? AND kind='invoice_payment_reminder' AND reference_id=?", args: [companyA, lInvId] });
+  const lNotif = await req('/api/notifications', { token: A });
+  const lInbox = await req('/api/inbox', { token: A });
+  check('phase-l: expiry creates exactly one inbox alert, auto-WhatsApp queued to invoice number',
+    lMine.length === 1 && lRem2.data.reminders.filter(r => r.invoiceId === lInvId).length === 1
+    && lMine[0].whatsappStatus === 'queued' && lMine[0].phone === '966522222222'
+    && lQueue.rows.length === 1 && lQueue.rows[0].recipient === '966522222222'
+    && /Countdown Customer/.test(lQueue.rows[0].body) && /overdue by [12] day/.test(lQueue.rows[0].body)
+    && lNotif.data.notifications.some(n => n.kind === 'invoice_overdue')
+    && lInbox.data.threads.some(t => /Payment overdue/.test(t.subject || '')),
+    `${JSON.stringify(lMine).slice(0, 240)}/${JSON.stringify(lQueue.rows).slice(0, 200)}`);
+  // Invoice without a number: inbox alert with Add-number, nothing queued;
+  // adding the number then manual send works.
+  const lNoPhoneContact = await req('/api/contacts', { method: 'POST', token: A, body: { name: 'No Number Customer', stage: 'customer' } });
+  const lNoPhoneInv = await req('/api/invoices', { method: 'POST', token: A, body: {
+    contactId: lNoPhoneContact.data.contact.id, lines: [{ description: 'Salt', quantity: 1, unitPrice: 50 }] } });
+  const lNoPhoneId = lNoPhoneInv.data.invoice.id;
+  await lDb.execute({ sql: "UPDATE invoices SET payment_deadline=? WHERE id=?",
+    args: [new Date(Date.now() - 3600000).toISOString(), lNoPhoneId] });
+  const lRem3 = await req('/api/payment-reminders', { token: A });
+  const lNoPhoneRem = lRem3.data.reminders.find(r => r.invoiceId === lNoPhoneId);
+  const lNoQueue = await lDb.execute({ sql: "SELECT id FROM delivery_queue WHERE reference_id=? AND kind='invoice_payment_reminder'", args: [lNoPhoneId] });
+  const lAddNumber = await req(`/api/invoices/${lNoPhoneId}/customer-phone`, { method: 'POST', token: A, body: { phone: '+966544444444' } });
+  const lManual = await req(`/api/payment-reminders/${lNoPhoneRem.id}/send-whatsapp`, { method: 'POST', token: A,
+    body: { phone: '+966544444444', message: lNoPhoneRem.message } });
+  check('phase-l: no number -> inbox alert only; add number + manual send queues WhatsApp',
+    lNoPhoneInv.data.invoice.whatsappNumberMissing === true && !!lNoPhoneRem
+    && lNoPhoneRem.whatsappStatus === 'no_number' && lNoPhoneRem.hasNumber === false
+    && lNoQueue.rows.length === 0 && lAddNumber.status === 200 && lAddNumber.data.customerPhone === '966544444444'
+    && lManual.status === 201 && lManual.data.status === 'queued' && lManual.data.phone === '966544444444',
+    `${JSON.stringify(lNoPhoneRem).slice(0, 200)}/${lAddNumber.status}/${lManual.status}`);
+  // Paid invoice never reminds; partial reminds on the remaining balance.
+  const lPaidInv = await req('/api/invoices', { method: 'POST', token: A, body: {
+    contactId: lContactId, customerPhone: '+966522222222', lines: [{ description: 'Paid goods', quantity: 1, unitPrice: 80 }] } });
+  await req(`/api/invoices/${lPaidInv.data.invoice.id}/payments`, { method: 'POST', token: A, body: { amount: lPaidInv.data.invoice.total / 100, method: 'cash' } });
+  const lPartialInv = await req('/api/invoices', { method: 'POST', token: A, body: {
+    contactId: lContactId, customerPhone: '+966522222222', lines: [{ description: 'Partial goods', quantity: 1, unitPrice: 100 }] } });
+  await req(`/api/invoices/${lPartialInv.data.invoice.id}/payments`, { method: 'POST', token: A, body: { amount: 40, method: 'cash' } });
+  await lDb.execute({ sql: "UPDATE invoices SET payment_deadline=? WHERE id IN (?,?)",
+    args: [new Date(Date.now() - 7200000).toISOString(), lPaidInv.data.invoice.id, lPartialInv.data.invoice.id] });
+  const lRem4 = await req('/api/payment-reminders', { token: A });
+  const lPartialRem = lRem4.data.reminders.find(r => r.invoiceId === lPartialInv.data.invoice.id);
+  check('phase-l: paid invoice no reminder, partial reminds on balance only',
+    !lRem4.data.reminders.some(r => r.invoiceId === lPaidInv.data.invoice.id)
+    && !!lPartialRem && lPartialRem.balance === lPartialInv.data.invoice.total - 4000,
+    `${JSON.stringify(lPartialRem).slice(0, 200)}`);
+  // Repeat interval + max count.
+  await req('/api/company-settings', { method: 'PUT', token: A, body: { paymentRepeatDays: 1, paymentRepeatMax: 2 } });
+  await lDb.execute({ sql: "UPDATE invoice_payment_reminders SET created_at=? WHERE invoice_id=?",
+    args: [new Date(Date.now() - 2 * 86400000).toISOString(), lInvId] });
+  const lRem5 = await req('/api/payment-reminders', { token: A });
+  const lCycles = lRem5.data.reminders.filter(r => r.invoiceId === lInvId);
+  await lDb.execute({ sql: "UPDATE invoice_payment_reminders SET created_at=? WHERE invoice_id=?",
+    args: [new Date(Date.now() - 2 * 86400000).toISOString(), lInvId] });
+  const lRem6 = await req('/api/payment-reminders', { token: A });
+  check('phase-l: repeat reminder after interval, stops at max count',
+    lCycles.length === 2 && Math.max(...lCycles.map(r => r.cycle)) === 2
+    && lRem6.data.reminders.filter(r => r.invoiceId === lInvId).length === 2,
+    `${lCycles.length}/${lRem6.data.reminders.filter(r => r.invoiceId === lInvId).length}`);
+  await req('/api/company-settings', { method: 'PUT', token: A, body: { paymentRepeatDays: 0, paymentRepeatMax: 0 } });
+  // WhatsApp not connected (company C): inbox alert + wa.me fallback.
+  await req('/api/company-settings', { method: 'PUT', token: C, body: { paymentCountdownEnabled: true, paymentCountdownValue: 1, paymentCountdownUnit: 'hours', paymentAutoWhatsapp: true } });
+  const lCInv = await req('/api/invoices', { method: 'POST', token: C, body: {
+    customerPhone: '+966555555555', lines: [{ description: 'Gamma goods', quantity: 1, unitPrice: 10 }] } });
+  await lDb.execute({ sql: "UPDATE invoices SET payment_deadline=? WHERE id=?",
+    args: [new Date(Date.now() - 3600000).toISOString(), lCInv.data.invoice.id] });
+  const lCRem = await req('/api/payment-reminders', { token: C });
+  const lCMine = lCRem.data.reminders.find(r => r.invoiceId === lCInv.data.invoice.id);
+  const lCManual = await req(`/api/payment-reminders/${lCMine.id}/send-whatsapp`, { method: 'POST', token: C,
+    body: { phone: '+966555555555', message: lCMine.message } });
+  const lCMark = await req(`/api/payment-reminders/${lCMine.id}/mark-sent`, { method: 'POST', token: C, body: {} });
+  check('phase-l: WhatsApp not connected -> wa.me fallback with prefilled message',
+    !!lCMine && lCMine.whatsappStatus === 'not_connected' && lCRem.data.whatsappConnected === false
+    && lCManual.data.connected === false && /^https:\/\/wa\.me\/966555555555\?text=/.test(lCManual.data.waMeUrl || '')
+    && lCMark.data.status === 'sent',
+    `${JSON.stringify(lCMine).slice(0, 200)}/${JSON.stringify(lCManual.data).slice(0, 200)}`);
+  // Roles + tenant isolation.
+  const lViewer = await req('/api/payment-reminders', { token: iViewer });
+  const lSales = await req('/api/payment-reminders', { token: iSales });
+  const lTenantDismiss = await req(`/api/payment-reminders/${lPartialRem.id}/dismiss`, { method: 'POST', token: B, body: {} });
+  const lSalesSettings = await req('/api/company-settings', { method: 'PUT', token: iSales, body: { paymentCountdownValue: 1 } });
+  check('phase-l: sales can view/send, viewer blocked, other tenant cannot touch reminders, settings owner/admin only',
+    lViewer.status === 403 && lSales.status === 200 && lTenantDismiss.status === 404 && lSalesSettings.status === 403,
+    `${lViewer.status}/${lSales.status}/${lTenantDismiss.status}/${lSalesSettings.status}`);
+
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }
   check('auth rate limiting returns 429', rateLimited, 'no 429 within 40 attempts');

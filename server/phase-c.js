@@ -13,6 +13,7 @@ import { moduleEnabled, permissionFor, MODULE_KEYS, effectiveModules, invalidate
 export { permissionFor };
 import { encryptSecret, decryptSecret, secretHint, safeEqual, encryptionKeySource } from './integration-crypto.js';
 import { zatcaQrDataUrl } from './zatca.js';
+import { sweepInvoiceReminders } from './phase-l.js';
 
 const cents = n => Math.round(Number(n) * 100);
 const today = () => new Date().toISOString().slice(0, 10);
@@ -1154,7 +1155,7 @@ export function registerPhaseC(app, H) {
     if (a.length !== b.length || !timingSafeEqual(a, b)) return res.status(403).json({ error: 'Invalid cron secret.' });
     const origin = `${req.headers['x-forwarded-proto'] || req.protocol}://${req.headers.host}`;
     const companies = await db.execute({ sql: `SELECT c.id,(SELECT m.user_id FROM memberships m WHERE m.company_id=c.id AND m.role='owner' LIMIT 1) AS owner_id FROM companies c` });
-    const summary = { companies: 0, billing: [], automation: [], queue: null, slaNotified: 0, renewalsNotified: 0 };
+    const summary = { companies: 0, billing: [], automation: [], queue: null, slaNotified: 0, renewalsNotified: 0, paymentReminders: [] };
     for (const company of companies.rows) {
       if (!company.owner_id) continue;
       summary.companies++;
@@ -1165,6 +1166,8 @@ export function registerPhaseC(app, H) {
           summary[key].push({ companyId: company.id, status: r.status });
         } catch (e) { summary[key].push({ companyId: company.id, error: String(e.message || e).slice(0, 200) }); }
       }
+      try { summary.paymentReminders.push({ companyId: company.id, ...(await sweepInvoiceReminders(company.id)) }); }
+      catch (e) { summary.paymentReminders.push({ companyId: company.id, error: String(e.message || e).slice(0, 200) }); }
       const overdue = await db.execute({ sql: `SELECT id,number,subject FROM helpdesk_tickets
         WHERE company_id=? AND status IN ('open','in_progress','waiting') AND sla_due_at IS NOT NULL AND sla_due_at<CURRENT_TIMESTAMP`, args: [company.id] });
       for (const t of overdue.rows) {

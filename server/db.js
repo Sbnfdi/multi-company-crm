@@ -15,7 +15,7 @@ export const db = createClient({ url, authToken: process.env.TURSO_AUTH_TOKEN ||
 // take several seconds and intermittently blow the function time limit
 // (Vercel then returns an HTML error page, and the app shows "Failed to
 // fetch" / "returned a web page instead of API JSON").
-const SCHEMA_VERSION = 'schema_init_v3';
+const SCHEMA_VERSION = 'schema_init_v4';
 
 export async function initializeDatabase() {
   try {
@@ -292,6 +292,28 @@ async function runSchemaMigrations() {
   for (const [table,name,type] of stockFixColumns){const info=new Set((await db.execute(`PRAGMA table_info(${table})`)).rows.map(r=>r.name));if(!info.has(name))await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);}
   await db.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_invoices_idempotency ON invoices(company_id,idempotency_key) WHERE idempotency_key IS NOT NULL`);
   await db.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_source ON stock_movements(company_id,source_type,source_id,product_id) WHERE source_type IS NOT NULL AND source_id IS NOT NULL`);
+  // Phase L: invoice payment countdown + overdue reminders. Settings on
+  // company_settings; deadline + customer WhatsApp number snapshotted on
+  // the invoice at issue; one reminder row per expiry cycle (unique), so
+  // repeated cron/lazy sweeps can never duplicate the inbox alert.
+  const phaseLColumns=[['company_settings','payment_countdown_enabled','INTEGER NOT NULL DEFAULT 1'],
+    ['company_settings','payment_countdown_value','INTEGER NOT NULL DEFAULT 7'],
+    ['company_settings','payment_countdown_unit',"TEXT NOT NULL DEFAULT 'days'"],
+    ['company_settings','payment_auto_whatsapp','INTEGER NOT NULL DEFAULT 1'],
+    ['company_settings','payment_reminder_template',"TEXT NOT NULL DEFAULT ''"],
+    ['company_settings','payment_repeat_days','INTEGER NOT NULL DEFAULT 0'],
+    ['company_settings','payment_repeat_max','INTEGER NOT NULL DEFAULT 0'],
+    ['invoices','payment_deadline','TEXT'],
+    ['invoices','customer_phone',"TEXT NOT NULL DEFAULT ''"],
+    ['invoices','payment_reminder_count','INTEGER NOT NULL DEFAULT 0'],
+    ['invoices','payment_last_reminded_at','TEXT'],
+    ['invoices','payment_reminder_snoozed_until','TEXT']];
+  for (const [table,name,type] of phaseLColumns){const info=new Set((await db.execute(`PRAGMA table_info(${table})`)).rows.map(r=>r.name));if(!info.has(name))await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);}
+  await db.batch([
+    `CREATE TABLE IF NOT EXISTS invoice_payment_reminders (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, branch_id TEXT, invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE, contact_id TEXT, cycle INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','sent','dismissed','snoozed')), whatsapp_status TEXT NOT NULL DEFAULT 'not_sent', phone TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '', inbox_thread_id TEXT, delivery_queue_id TEXT, snoozed_until TEXT, sent_at TEXT, dismissed_at TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(company_id,invoice_id,cycle))`,
+    `CREATE INDEX IF NOT EXISTS idx_payment_reminders_company ON invoice_payment_reminders(company_id,status,created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_invoices_payment_deadline ON invoices(company_id,status,payment_deadline)`,
+  ], 'write');
   const inviteSql = await db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='workspace_invitations'");
   if (inviteSql.rows[0]?.sql && !inviteSql.rows[0].sql.includes("'hr'")) {
     await db.batch([

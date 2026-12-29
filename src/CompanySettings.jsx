@@ -243,6 +243,51 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
             </div>
             <p className="ops-msg">Every new invoice (manual, POS, contract, rental, quote conversion) automatically adds VAT and prints the ZATCA QR code. VAT collected is tracked as payable in the ledger (account 2100) and in the VAT summary — it is not sent to ZATCA automatically; your company files and pays it through the ZATCA portal. This is ZATCA Phase 1 (QR generation); Phase 2 Fatoora clearance/reporting is not included. Turn this off only if the company is not Saudi VAT-registered.</p>
           </>}
+          <div className="settings-subhead">Payments / Invoice countdown</div>
+          <label className="work-field" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <input type="checkbox" checked={form.paymentCountdownEnabled !== false}
+              onChange={e => set('paymentCountdownEnabled', e.target.checked)} />
+            <span>Show a payment countdown on unpaid invoices and alert the inbox when it expires</span>
+          </label>
+          {form.paymentCountdownEnabled !== false && <>
+            <div className="form-two">
+              <label className="work-field"><span>Countdown time</span>
+                <input type="number" min="1" max="3650" value={form.paymentCountdownValue ?? 7}
+                  onChange={e => set('paymentCountdownValue', Math.max(1, Number(e.target.value || 1)))} />
+              </label>
+              <label className="work-field"><span>Unit</span>
+                <select value={form.paymentCountdownUnit || 'days'} onChange={e => set('paymentCountdownUnit', e.target.value)}>
+                  <option value="days">Days</option>
+                  <option value="hours">Hours</option>
+                </select>
+              </label>
+            </div>
+            <label className="work-field" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <input type="checkbox" checked={form.paymentAutoWhatsapp !== false}
+                onChange={e => set('paymentAutoWhatsapp', e.target.checked)} />
+              <span>Automatically send a WhatsApp reminder to the customer number saved on the invoice (when WhatsApp is connected)</span>
+            </label>
+            <label className="work-field"><span>Reminder message — placeholders {'{customer} {invoice} {amount} {currency} {company} {days_overdue} {due_date}'}</span>
+              <textarea rows="3" value={form.paymentReminderTemplate || ''}
+                onChange={e => set('paymentReminderTemplate', e.target.value)}
+                placeholder="Assalamualaikum {customer}, invoice {invoice} of {amount} {currency} from {company} is still unpaid…" />
+            </label>
+            <div className="form-two">
+              <label className="work-field"><span>Repeat reminder every (days, 0 = only once)</span>
+                <input type="number" min="0" max="365" value={form.paymentRepeatDays ?? 0}
+                  onChange={e => set('paymentRepeatDays', Math.max(0, Number(e.target.value || 0)))} />
+              </label>
+              <label className="work-field"><span>Maximum reminders (0 = no limit)</span>
+                <input type="number" min="0" max="100" value={form.paymentRepeatMax ?? 0}
+                  onChange={e => set('paymentRepeatMax', Math.max(0, Number(e.target.value || 0)))} />
+              </label>
+            </div>
+            <p className="ops-msg">The countdown starts when the invoice is issued (or on its due date if that is later). Each invoice saves the customer WhatsApp number entered on it, so the automatic reminder goes to that same number. When time runs out unpaid, the team gets an inbox alert; if WhatsApp is connected in Integrations and the invoice has a number, the customer is messaged automatically. Changing these settings affects new invoices — use the button below to re-apply to existing unpaid invoices.</p>
+            {canEdit && <button type="button" className="row-action" onClick={async () => {
+              try { const d = await req('/api/payment-reminders/recalc', { method: 'POST', body: '{}' }); setSaved(true); setError(''); window.alert(`Countdown re-applied to ${d.updated} unpaid invoice(s).`); }
+              catch (e) { setError(e.message || 'Could not re-apply the countdown.'); }
+            }}>Re-apply countdown to existing unpaid invoices</button>}
+          </>}
           <label className="work-field"><span>Expense policy limits (JSON, category: amount in cents)</span>
             <textarea rows="2" value={typeof form.expensePolicy === 'string' ? form.expensePolicy : JSON.stringify(form.expensePolicy || {})}
               onChange={e => { try { set('expensePolicy', JSON.parse(e.target.value || '{}')); } catch { set('expensePolicy', e.target.value); } }}
@@ -337,6 +382,12 @@ export function DocumentSheet({ kind, doc, settings, t, money, date }) {
           <span><small>{t('Balance due')}</small><b>{money(Math.max(0, Number(doc.total) - Number(doc.paid) - Number(doc.credited || 0)), doc.currency)}</b></span>
         </>}
       </div>
+      {(kind === 'invoice' && doc.payment_deadline && Number(doc.total) - Number(doc.paid || 0) - Number(doc.credited || 0) > 0) && (
+        <p className="ops-msg">{new Date(doc.payment_deadline) < new Date()
+          ? `⚠ Payment overdue since ${String(doc.payment_deadline).slice(0, 10)}`
+          : `⏳ Payment countdown ends ${String(doc.payment_deadline).slice(0, 10)}`}
+          {doc.customer_phone ? ` · Customer WhatsApp +${doc.customer_phone}` : ' · No WhatsApp number on this invoice'}</p>
+      )}
       {kind === 'invoice' && settings.zatcaEnabled !== false && (
         <div className="doc-zatca" style={{ display: 'flex', gap: 14, alignItems: 'center', marginTop: 14 }}>
           {doc.zatca_qr_image
