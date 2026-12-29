@@ -1170,7 +1170,7 @@ export function registerPhaseC(app, H) {
           summary[key].push({ companyId: company.id, status: r.status });
         } catch (e) { summary[key].push({ companyId: company.id, error: String(e.message || e).slice(0, 200) }); }
       }
-      try { summary.paymentReminders.push({ companyId: company.id, ...(await sweepInvoiceReminders(company.id)) }); }
+      try { summary.paymentReminders.push({ companyId: company.id, ...(await sweepInvoiceReminders(company.id, new Date(), { force: true })) }); }
       catch (e) { summary.paymentReminders.push({ companyId: company.id, error: String(e.message || e).slice(0, 200) }); }
       const overdue = await db.execute({ sql: `SELECT id,number,subject FROM helpdesk_tickets
         WHERE company_id=? AND status IN ('open','in_progress','waiting') AND sla_due_at IS NOT NULL AND sla_due_at<CURRENT_TIMESTAMP`, args: [company.id] });

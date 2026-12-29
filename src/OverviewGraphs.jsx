@@ -23,10 +23,15 @@ function useGraphs(req, days) {
       return undefined;
     }
     setState(s => ({ ...s, loading: true, error: '' }));
+    // Phase O: KPI cards paint from the login bootstrap first; graphs fetch
+    // on idle so they never compete with the first interactive paint.
+    const idle = window.requestIdleCallback || (fn => setTimeout(fn, 500));
+    const idleId = idle(() => { if (!alive) return;
     req(`/api/crm/overview/graphs?days=${days}`)
       .then(data => { cache.current[days] = data; if (alive) setState({ loading: false, data, error: '' }); })
       .catch(e => { if (alive) setState({ loading: false, data: null, error: e.message || 'Graphs could not load.' }); });
-    return () => { alive = false; };
+    }, { timeout: 2500 });
+    return () => { alive = false; window.cancelIdleCallback?.(idleId); };
   }, [req, days]);
   return state;
 }

@@ -97,34 +97,64 @@ async function ensureDeadline(inv, settings) {
   return deadline;
 }
 
-export async function sweepInvoiceReminders(companyId, now = new Date()) {
+// Phase O: the sweep used to run on EVERY invoices/inbox list load and did
+// one sequential query per unpaid invoice (prior-reminder lookup), so a
+// company with 100 unpaid invoices paid 100+ sequential Turso round trips
+// before the list could render — the main "data updates feel slow" cause.
+// Now: candidates are filtered to overdue-only in SQL, prior counts come
+// from one aggregate join, deadline backfills are batched, and repeat
+// sweeps for the same company are throttled (cron/manual sweep bypass).
+const sweepThrottle = new Map();
+export async function sweepInvoiceReminders(companyId, now = new Date(), { force = false } = {}) {
+  const last = sweepThrottle.get(companyId) || 0;
+  if (!force && now.getTime() - last < 5 * 60 * 1000) {
+    return { examined: 0, created: 0, whatsappQueued: 0, skipped: 0, throttled: true };
+  }
+  sweepThrottle.set(companyId, now.getTime());
   const { name: companyName, settings, integration } = await companyRow(companyId);
   const result = { examined: 0, created: 0, whatsappQueued: 0, skipped: 0 };
   if (!settings.paymentCountdownEnabled) return result;
   const connected = whatsappConnected(integration);
+  const nowIso = now.toISOString();
   const rows = (await db.execute({
     sql: `SELECT i.*, ${paidDerivedSql('i')} AS paid_derived, ${creditedDerivedSql('i')} AS credited_derived,
-        c.name AS contact_name, c.phone AS contact_phone, c.whatsapp_opt_out
-      FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id AND c.company_id=i.company_id
+        c.name AS contact_name, c.phone AS contact_phone, c.whatsapp_opt_out,
+        COALESCE(rem.n,0) AS prior_count, rem.last_at AS prior_last_at
+      FROM invoices i
+      LEFT JOIN contacts c ON c.id=i.contact_id AND c.company_id=i.company_id
+      LEFT JOIN (SELECT invoice_id, COUNT(*) AS n, MAX(created_at) AS last_at
+                 FROM invoice_payment_reminders WHERE company_id=? GROUP BY invoice_id) rem
+        ON rem.invoice_id=i.id
       WHERE i.company_id=? AND i.status != 'void' AND ${pendingDerivedSql('i')} > 0
+        AND (i.payment_reminder_snoozed_until IS NULL OR i.payment_reminder_snoozed_until <= ?)
+        AND ((i.payment_deadline IS NOT NULL AND i.payment_deadline <= ?)
+          OR (i.payment_deadline IS NULL AND i.due_date IS NOT NULL AND i.due_date < date(?))
+          OR i.payment_deadline IS NULL)
       ORDER BY i.created_at LIMIT 500`,
-    args: [companyId],
+    args: [companyId, companyId, nowIso, nowIso, nowIso],
   })).rows;
+  // Backfill missing deadlines in one batch, keep only actually-overdue.
+  const backfill = [];
+  const overdue = [];
   for (const inv of rows) {
     result.examined++;
-    const deadline = await ensureDeadline(inv, settings);
+    let deadline = inv.payment_deadline;
+    if (!deadline) {
+      const issued = inv.created_at ? new Date(String(inv.created_at).replace(' ', 'T') + (String(inv.created_at).includes('T') ? '' : 'Z')).toISOString() : nowIso;
+      deadline = paymentDeadlineFor(settings, issued, inv.due_date);
+      if (deadline) backfill.push({ sql: 'UPDATE invoices SET payment_deadline=? WHERE id=? AND company_id=? AND payment_deadline IS NULL', args: [deadline, inv.id, companyId] });
+    }
     if (!deadline || new Date(deadline) > now) { result.skipped++; continue; }
-    if (inv.payment_reminder_snoozed_until && new Date(inv.payment_reminder_snoozed_until) > now) { result.skipped++; continue; }
-    const prior = (await db.execute({
-      sql: 'SELECT COUNT(*) AS n, MAX(created_at) AS last_at FROM invoice_payment_reminders WHERE company_id=? AND invoice_id=?',
-      args: [companyId, inv.id],
-    })).rows[0];
-    const count = Number(prior.n || 0);
+    overdue.push({ inv, deadline });
+  }
+  if (backfill.length) await db.batch(backfill, 'write').catch(() => {});
+  for (const { inv, deadline } of overdue) {
+    const count = Number(inv.prior_count || 0);
     if (count > 0) {
       if (!settings.paymentRepeatDays) { result.skipped++; continue; }
       if (settings.paymentRepeatMax > 0 && count >= settings.paymentRepeatMax) { result.skipped++; continue; }
-      const last = prior.last_at ? new Date(String(prior.last_at).replace(' ', 'T') + 'Z') : null;
-      if (last && last.getTime() + settings.paymentRepeatDays * 86400000 > now.getTime()) { result.skipped++; continue; }
+      const lastAt = inv.prior_last_at ? new Date(String(inv.prior_last_at).replace(' ', 'T') + 'Z') : null;
+      if (lastAt && lastAt.getTime() + settings.paymentRepeatDays * 86400000 > now.getTime()) { result.skipped++; continue; }
     }
     const cycle = count + 1;
     const balance = balanceOf(inv);
@@ -261,7 +291,7 @@ export function registerPhaseL(app, H) {
 
   // Lazy sweep + open reminders for the inbox panel / invoice badges.
   app.get('/api/payment-reminders', auth, permit(...SEND_ROLES), wrap(async (req, res) => {
-    await sweepInvoiceReminders(req.identity.companyId).catch(e => console.error('reminder sweep failed', e));
+    await sweepInvoiceReminders(req.identity.companyId, new Date(), { force: true }) // reminders panel always sweeps fresh; list loads are throttled.catch(e => console.error('reminder sweep failed', e));
     const scope = branchClause(req.identity, 'r.');
     const rows = (await db.execute({
       sql: `SELECT r.*, i.number AS invoice_number, i.currency, i.total, ${paidDerivedSql('i')} AS paid, ${creditedDerivedSql('i')} AS credited, i.payment_deadline, i.customer_phone,
@@ -425,7 +455,7 @@ export function registerPhaseL(app, H) {
       await db.execute({ sql: 'UPDATE invoices SET payment_deadline=? WHERE id=? AND company_id=?', args: [deadline, inv.id, req.identity.companyId] });
       updated++;
     }
-    const sweep = await sweepInvoiceReminders(req.identity.companyId).catch(() => null);
+    const sweep = await sweepInvoiceReminders(req.identity.companyId, new Date(), { force: true }).catch(() => null);
     res.json({ ok: true, updated, sweep });
   }));
 }

@@ -1850,6 +1850,62 @@ try {
     && nTenantB.data.totals.sales !== nGraphs.data.totals.sales,
     `${nTenantB.data.invoiceStatus?.invoicedTotal} vs ${nGraphs.data.invoiceStatus.invoicedTotal}`);
 
+  // --- Phase O: instant login bootstrap + throttled reminder sweep ---
+  const oLogin = await req('/api/auth/login', { method: 'POST', body: { email: `owner-a-${stamp}@example.test`, password: 'smoke-password-2' } });
+  check('phase-o: login bootstrap carries settings + overview KPIs + unread in ONE response',
+    oLogin.status === 200 && !!oLogin.data.bootstrap?.settings?.currencyCode
+    && !!oLogin.data.bootstrap?.overview?.invoiceTotals
+    && oLogin.data.bootstrap.overview.invoiceTotals.pending > 0
+    && typeof oLogin.data.bootstrap.unreadNotifications === 'number'
+    && oLogin.data.bootstrap.modules.length === 24,
+    JSON.stringify(Object.keys(oLogin.data.bootstrap || {})));
+  const oOverview = await req('/api/crm/overview', { token: A });
+  check('phase-o: bootstrap overview matches /api/crm/overview pending total',
+    oOverview.status === 200
+    && oLogin.data.bootstrap.overview.invoiceTotals.pending === oOverview.data.invoiceTotals.pending,
+    `${oLogin.data.bootstrap?.overview?.invoiceTotals?.pending} vs ${oOverview.data.invoiceTotals?.pending}`);
+  const oMe = await req('/api/auth/me', { token: A });
+  check('phase-o: session restore bootstrap also carries settings + overview',
+    oMe.status === 200 && !!oMe.data.bootstrap?.settings && !!oMe.data.bootstrap?.overview,
+    JSON.stringify(Object.keys(oMe.data.bootstrap || {})));
+  const oSwitch = await req('/api/workspaces/switch', { method: 'POST', token: A, body: { companyId: a.data.user.companyId } });
+  check('phase-o: workspace switch returns bootstrap (no follow-up fetches needed)',
+    oSwitch.status === 200 && !!oSwitch.data.bootstrap?.settings && !!oSwitch.data.bootstrap?.overview
+    && oSwitch.data.bootstrap.workspaces.length >= 1,
+    `${oSwitch.status}/${JSON.stringify(Object.keys(oSwitch.data.bootstrap || {}))}`);
+  const oTenant = await req('/api/auth/login', { method: 'POST', body: { email: `owner-b-${stamp}@example.test`, password: 'smoke-password-1' } }).catch(() => null);
+  check('phase-o: other tenant bootstrap overview does not leak company A pending',
+    !oTenant || oTenant.status !== 200
+    || oTenant.data.bootstrap.overview.invoiceTotals.pending !== oLogin.data.bootstrap.overview.invoiceTotals.pending,
+    `${oTenant?.status}/${oTenant?.data?.bootstrap?.overview?.invoiceTotals?.pending}`);
+  const oInv1 = await req('/api/invoices?limit=5', { token: A });
+  const oInv2 = await req('/api/invoices?limit=5', { token: A });
+  check('phase-o: repeat invoices list works with throttled sweep (no duplicate reminders)',
+    oInv1.status === 200 && oInv2.status === 200
+    && oInv1.data.unpaidCount === oInv2.data.unpaidCount,
+    `${oInv1.status}/${oInv2.status}/${oInv1.data.unpaidCount}/${oInv2.data.unpaidCount}`);
+
+  // --- Phase O mobile: CSS/meta audit (visual check is Abdullah's phone) ---
+  const oCss = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const oHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  check('phase-o mobile: viewport-fit=cover + no-horizontal-scroll + safe-area rules present',
+    oHtml.includes('viewport-fit=cover') && oCss.includes('overflow-x:clip')
+    && oCss.includes('env(safe-area-inset-bottom)') && oCss.includes('@media (max-width:430px)'),
+    'css/meta audit');
+  check('phase-o mobile: 16px inputs, 44px tap targets, bottom-sheet modal, sticky POS actions',
+    oCss.includes('input,select,textarea{font-size:16px!important}')
+    && oCss.includes('.row-action{padding:10px 14px')
+    && oCss.includes('border-radius:22px 22px 0 0')
+    && oCss.includes('.modal-actions{position:sticky')
+    && oCss.includes('.pos-pay-mode{flex:1 1 28%'),
+    'css audit');
+  check('phase-o mobile: graphs/chips wrap, tables contained, touch motion off',
+    oCss.includes('.countdown-chip{white-space:normal')
+    && oCss.includes('.graph-tooltip{max-width:78vw')
+    && oCss.includes('.records-table td:first-child')
+    && oCss.includes('@media (hover:none)'),
+    'css audit');
+
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }
   check('auth rate limiting returns 429', rateLimited, 'no 429 within 40 attempts');

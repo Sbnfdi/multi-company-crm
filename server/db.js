@@ -15,7 +15,7 @@ export const db = createClient({ url, authToken: process.env.TURSO_AUTH_TOKEN ||
 // take several seconds and intermittently blow the function time limit
 // (Vercel then returns an HTML error page, and the app shows "Failed to
 // fetch" / "returned a web page instead of API JSON").
-const SCHEMA_VERSION = 'schema_init_v5';
+const SCHEMA_VERSION = 'schema_init_v6';
 
 export async function initializeDatabase() {
   try {
@@ -319,6 +319,15 @@ async function runSchemaMigrations() {
   const phaseM1Columns=[['payments','note',"TEXT NOT NULL DEFAULT ''"],['payments','payment_date','TEXT'],['payments','idempotency_key','TEXT']];
   for (const [table,name,type] of phaseM1Columns){const info=new Set((await db.execute(`PRAGMA table_info(${table})`)).rows.map(r=>r.name));if(!info.has(name))await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);}
   await db.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_idempotency ON payments(company_id,invoice_id,idempotency_key) WHERE idempotency_key IS NOT NULL');
+  // Phase O hot-path indexes: collections-by-day (overview/graphs),
+  // contacts recency order, invoice lines by invoice, opportunities stage.
+  await db.batch([
+    `CREATE INDEX IF NOT EXISTS idx_payments_company_date ON payments(company_id,payment_date,created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_contacts_company_updated ON contacts(company_id,updated_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_invoice_lines_invoice ON invoice_lines(invoice_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_opportunities_company_stage ON opportunities(company_id,stage)`,
+    `CREATE INDEX IF NOT EXISTS idx_expenses_company_occurred ON expenses(company_id,occurred_on)`,
+  ], 'write');
   const inviteSql = await db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='workspace_invitations'");
   if (inviteSql.rows[0]?.sql && !inviteSql.rows[0].sql.includes("'hr'")) {
     await db.batch([

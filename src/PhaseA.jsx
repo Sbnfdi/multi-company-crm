@@ -8,11 +8,11 @@ export async function downloadAuthed(token, path, filename) {
   a.href = url; a.download = filename; a.click(); URL.revokeObjectURL(url);
 }
 
-export function NotificationsBell({ req, onNavigate }) {
-  const [items, setItems] = useState([]), [unread, setUnread] = useState(0), [open, setOpen] = useState(false);
+export function NotificationsBell({ req, onNavigate, initialUnread = 0 }) {
+  const [items, setItems] = useState([]), [unread, setUnread] = useState(initialUnread), [open, setOpen] = useState(false);
   const load = useCallback(() => { req('/api/notifications').then(d => { setItems(d.notifications || []); setUnread(d.unread || 0); }).catch(() => {}); }, [req]);
-  useEffect(() => { load(); const t = setInterval(load, 60000); return () => clearInterval(t); }, [load]);
-  async function markAll() { await req('/api/notifications/read-all', { method: 'POST', body: '{}' }).catch(() => {}); load(); }
+  useEffect(() => { const idle = window.requestIdleCallback || (fn => setTimeout(fn, 1500)); const id = idle(load, { timeout: 4000 }); const t = setInterval(load, 60000); return () => { window.cancelIdleCallback?.(id); clearInterval(t); }; }, [load]);
+  async function markAll() { setUnread(0); setItems(xs => xs.map(x => ({ ...x, read_at: x.read_at || new Date().toISOString() }))); await req('/api/notifications/read-all', { method: 'POST', body: '{}' }).catch(() => {}); }
   async function openItem(n) {
     await req(`/api/notifications/${n.id}/read`, { method: 'POST', body: '{}' }).catch(() => {});
     setOpen(false); load(); if (n.link_view) onNavigate(n.link_view);
