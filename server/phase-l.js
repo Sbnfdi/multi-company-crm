@@ -128,10 +128,10 @@ export async function sweepInvoiceReminders(companyId, now = new Date()) {
     }
     const cycle = count + 1;
     const balance = balanceOf(inv);
-    const customer = inv.contact_name || 'Customer';
+    const customer = inv.contact_name || 'Walk-in customer';
     const phone = normalizePhone(inv.customer_phone || inv.contact_phone || '');
     const message = renderReminder(settings.paymentReminderTemplate, {
-      customer, invoice: inv.number, amountCents: balance, paidCents: paymentSummaryFrom(inv).paidSoFar, totalCents: Number(inv.total||0), currency: inv.currency, company: companyName, deadline, now,
+      customer: inv.contact_name || 'customer', invoice: inv.number, amountCents: balance, paidCents: paymentSummaryFrom(inv).paidSoFar, totalCents: Number(inv.total||0), currency: inv.currency, company: companyName, deadline, now,
     });
     const reminderId = randomUUID();
     const inserted = await db.execute({
@@ -208,7 +208,7 @@ export function registerPhaseL(app, H) {
   };
   const publicReminder = (r, connected) => ({
     id: r.id, invoiceId: r.invoice_id, invoiceNumber: r.invoice_number, contactId: r.contact_id,
-    customerName: r.contact_name || 'Customer', currency: r.currency,
+    customerName: r.contact_name || 'Walk-in customer', currency: r.currency,
     total: Number(r.total), paid: Number(r.paid || 0), credited: Number(r.credited || 0),
     pending: Math.max(0, Number(r.total) - Number(r.paid || 0) - Number(r.credited || 0)),
     balance: Math.max(0, Number(r.total) - Number(r.paid || 0) - Number(r.credited || 0)),
@@ -362,7 +362,7 @@ export function registerPhaseL(app, H) {
     if (!validPhone(phone)) return res.status(400).json({ error: 'Add the customer WhatsApp number (with country code) first.', code: 'no_number' });
     const { name: companyName, settings, integration } = await companyRow(req.identity.companyId);
     const message = p.data.message || renderReminder(settings.paymentReminderTemplate, {
-      customer: inv.contact_name || 'Customer', invoice: inv.number, amountCents: balance, paidCents: paymentSummaryFrom(inv).paidSoFar, totalCents: Number(inv.total||0),
+      customer: inv.contact_name || 'customer', invoice: inv.number, amountCents: balance, paidCents: paymentSummaryFrom(inv).paidSoFar, totalCents: Number(inv.total||0),
       currency: inv.currency, company: companyName, deadline: inv.payment_deadline || new Date().toISOString(),
     });
     const connected = whatsappConnected(integration);

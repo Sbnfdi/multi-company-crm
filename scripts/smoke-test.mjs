@@ -1609,10 +1609,13 @@ try {
   const mSale = mUnpaid.data.sale;
   const mStock = await req('/api/inventory/products?limit=200&q=Phase%20M%20Rice', { token: A });
   const mOnHand = Number(mStock.data.products.find(x => x.id === mProductId)?.on_hand);
-  check('phase-m: POS unpaid sale needs customer; creates unpaid invoice w/ countdown+phone, stock deducted once, duplicate safe',
-    mNoCustomer.status === 400 && mUnpaid.status === 201 && mSale.status === 'unpaid' && mSale.paid === 0
+  check('fix: POS unpaid walk-in (no customer) completes; with customer creates unpaid invoice w/ countdown+phone, stock deducted once, duplicate safe',
+    mNoCustomer.status === 201 && mNoCustomer.data.sale.status === 'unpaid'
+    && mNoCustomer.data.sale.contactId === null && mNoCustomer.data.sale.balance === mNoCustomer.data.sale.total
+    && !!mNoCustomer.data.sale.paymentDeadline
+    && mUnpaid.status === 201 && mSale.status === 'unpaid' && mSale.paid === 0
     && mSale.balance === mSale.total && !!mSale.paymentDeadline && mSale.customerPhone === '966511111111'
-    && mUnpaidDup.data.sale.id === mSale.id && mOnHand === 8,
+    && mUnpaidDup.data.sale.id === mSale.id && mOnHand === 7,
     `${mNoCustomer.status}/${mUnpaid.status}/${JSON.stringify(mSale).slice(0, 200)}/onHand=${mOnHand}`);
   const mManual = await req('/api/invoices', { method: 'POST', token: A, body: {
     contactId: lContactId, customerPhone: '+966511111111', lines: [{ description: 'Manual unpaid goods', quantity: 1, unitPrice: 50 }] } });
@@ -1773,6 +1776,47 @@ try {
     && m1Remind.status === 201 && m1Remind.data.paid === 3000 && m1Remind.data.pending === 5000
     && /50\.00/.test(m1Remind.data.message || '') && !/100\.00|70\.00/.test(m1Remind.data.message || ''),
     `${JSON.stringify(m1Credit.data)}/${JSON.stringify(m1FinalDetail.data.invoice.paymentSummary)}/${m1Remind.data.message}`);
+
+  // --- Fix 2026-12-29: partial/unpaid allowed for all, no customer check ---
+  const wPartial = await req('/api/pos/sales', { method: 'POST', token: iCashier, body: {
+    paymentMode: 'partial', paidAmount: 25, method: 'cash',
+    lines: [{ description: 'Phase M Rice', quantity: 1, unitPrice: 100, productId: mProductId }] } });
+  const wList = await req('/api/pos/unpaid-invoices', { token: iCashier });
+  const wPartialListed = wList.data.invoices.find(i => i.id === wPartial.data.sale?.id);
+  const wWalkInListed = wList.data.invoices.find(i => i.id === mNoCustomer.data.sale.id);
+  check('fix: POS partial sale with NO customer -> Paid 25 Pending 75, listed as walk-in with Add-number state',
+    wPartial.status === 201 && wPartial.data.sale.status === 'partial'
+    && wPartial.data.sale.contactId === null && wPartial.data.sale.paid === 2500
+    && wPartial.data.sale.pending === 7500 && !!wPartial.data.sale.paymentDeadline
+    && !!wPartialListed && !wPartialListed.contact_name && wPartialListed.hasNumber === false
+    && wPartialListed.pending === 7500 && !!wWalkInListed && !wWalkInListed.contact_name,
+    `${wPartial.status}/${JSON.stringify(wPartial.data.sale).slice(0, 200)}/${JSON.stringify(wPartialListed).slice(0, 160)}`);
+  const wCollect = await req(`/api/invoices/${mNoCustomer.data.sale.id}/payments`, { method: 'POST', token: iCashier,
+    body: { amount: mNoCustomer.data.sale.total / 100, method: 'cash' } });
+  const wListAfter = await req('/api/pos/unpaid-invoices', { token: iCashier });
+  check('fix: walk-in unpaid invoice collect full without customer -> paid, leaves unpaid list',
+    wCollect.status === 201 && wCollect.data.status === 'paid' && wCollect.data.pending === 0
+    && !wListAfter.data.invoices.some(i => i.id === mNoCustomer.data.sale.id),
+    `${wCollect.status}/${JSON.stringify(wCollect.data)}`);
+  const wManual = await req('/api/invoices', { method: 'POST', token: A, body: {
+    lines: [{ description: 'Walk-in manual unpaid', quantity: 1, unitPrice: 60 }] } });
+  const wManualList = await req('/api/pos/unpaid-invoices', { token: iCashier });
+  const wManualListed = wManualList.data.invoices.find(i => i.id === wManual.data.invoice?.id);
+  check('fix: manual unpaid invoice with NO customer allowed and listed walk-in',
+    wManual.status === 201 && wManual.data.invoice.contactId === null
+    && wManual.data.invoice.status === 'unpaid' && !!wManualListed
+    && !wManualListed.contact_name && wManualListed.pending === 6000
+    && wManualListed.hasNumber === false,
+    `${wManual.status}/${JSON.stringify(wManual.data.invoice).slice(0, 200)}`);
+  await lDb.execute({ sql: 'UPDATE invoices SET payment_deadline=? WHERE id=?',
+    args: [new Date(Date.now() - 3600000).toISOString(), wManual.data.invoice.id] });
+  const wReminders = await req('/api/payment-reminders', { token: A });
+  const wReminder = (wReminders.data.reminders || []).find(r => r.invoiceId === wManual.data.invoice.id);
+  check('fix: overdue walk-in invoice -> inbox reminder labelled Walk-in customer, no auto WhatsApp (no_number)',
+    !!wReminder && wReminder.customerName === 'Walk-in customer'
+    && wReminder.whatsappStatus === 'no_number' && wReminder.hasNumber === false
+    && wReminder.pending === 6000,
+    JSON.stringify(wReminder).slice(0, 240));
 
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }

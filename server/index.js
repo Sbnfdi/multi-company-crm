@@ -330,10 +330,12 @@ app.post('/api/pos/sales',auth,permit('owner','admin','manager','cashier'),async
   const settings=await getCompanySettings(req.identity.companyId);
   const expected=computeDocumentTax({lines:lines.map(l=>({...l,unitPriceCents:cents(l.unitPrice)})),discountCents:0,settings}).total;
   // Phase M: Paid now / Partial / Unpaid (pay later). Unpaid and partial
-  // sales become receivable invoices with the Phase L payment countdown;
-  // a customer must be selected so the balance belongs to someone.
+  // sales become receivable invoices with the Phase L payment countdown.
+  // Customer is optional for every mode (Abdullah, 2026-12-29): a walk-in
+  // partial/unpaid sale completes with no customer linked; the balance is
+  // tracked on the invoice itself and can be collected from the unpaid
+  // list. Customer/WhatsApp number, when entered, snapshot as before.
   const mode=p.data.paymentMode;
-  if(mode!=='paid'&&expected>0&&!p.data.contactId)return res.status(400).json({error:'Select a customer for an unpaid or partial sale, so the balance is recorded against them.'});
   let tenders=p.data.tenders&&p.data.tenders.length?p.data.tenders:null;
   if(!tenders){
    if(mode==='unpaid')tenders=[];
