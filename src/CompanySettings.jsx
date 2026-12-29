@@ -377,10 +377,18 @@ export function DocumentSheet({ kind, doc, settings, t, money, date }) {
         {(Number(doc.tax) > 0 || (kind === 'invoice' && settings.zatcaEnabled !== false)) &&
           <span><small>{settings.zatcaEnabled !== false ? `VAT (${(Number(doc.tax_rate_bps || 0) / 100).toFixed(2).replace(/\.00$/, '')}%) / ضريبة القيمة المضافة` : `${settings.taxLabel || 'Tax'} (${(Number(doc.tax_rate_bps || 0) / 100).toFixed(2)}%)`}</small><b>{money(doc.tax, doc.currency)}</b></span>}
         <span className="doc-total"><small>{t('Total')} ({doc.currency})</small><b>{money(doc.total, doc.currency)}</b></span>
-        {kind === 'invoice' && Number(doc.paid) > 0 && <>
-          <span><small>{t('Paid')}</small><b>{money(doc.paid, doc.currency)}</b></span>
-          <span><small>{t('Balance due')}</small><b>{money(Math.max(0, Number(doc.total) - Number(doc.paid) - Number(doc.credited || 0)), doc.currency)}</b></span>
-        </>}
+        {kind === 'invoice' && (() => {
+          const paid = Number(doc.paymentSummary?.paidSoFar ?? doc.paid ?? 0);
+          const credited = Number(doc.paymentSummary?.credited ?? doc.credited ?? 0);
+          const pending = Number(doc.paymentSummary?.pending ?? Math.max(0, Number(doc.total) - paid - credited));
+          return <>
+            <span><small>Paid so far</small><b>{money(paid, doc.currency)}</b></span>
+            {credited > 0 && <span><small>Credit applied</small><b>−{money(credited, doc.currency)}</b></span>}
+            {pending > 0
+              ? <span className="doc-pending"><small>Pending balance</small><b>{money(pending, doc.currency)}</b></span>
+              : <span className="doc-paid-full"><small>Paid in full</small><b>{money(0, doc.currency)}</b></span>}
+          </>;
+        })()}
       </div>
       {(kind === 'invoice' && doc.payment_deadline && Number(doc.total) - Number(doc.paid || 0) - Number(doc.credited || 0) > 0) && (
         <p className="ops-msg">{new Date(doc.payment_deadline) < new Date()
@@ -410,19 +418,138 @@ export function DocumentSheet({ kind, doc, settings, t, money, date }) {
   );
 }
 
-export function DocumentPreview({ kind, doc, settings, t, money, date, onClose, token }) {
-  if (!doc) return null;
+export function PaymentSummarySection({ doc, money, req, canPay, onChanged }) {
+  const [current, setCurrent] = useState(doc);
+  const [form, setForm] = useState({ amount: '', method: 'cash', paymentDate: new Date().toISOString().slice(0, 10), reference: '', note: '' });
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+  useEffect(() => { setCurrent(doc); }, [doc]);
+  const sum = current.paymentSummary || {
+    total: Number(current.total || 0), paidSoFar: Number(current.paid || 0),
+    credited: Number(current.credited || 0),
+    pending: Math.max(0, Number(current.total || 0) - Number(current.paid || 0) - Number(current.credited || 0)),
+    percentPaid: 0, percentSettled: 0, statusLabel: current.status,
+  };
+  const history = current.paymentHistory || [];
+  async function record(e) {
+    e.preventDefault();
+    if (!req || busy) return;
+    setBusy(true); setMsg('');
+    try {
+      await req(`/api/invoices/${current.id}/payments`, {
+        method: 'POST',
+        body: JSON.stringify({
+          amount: Number(form.amount), method: form.method,
+          paymentDate: form.paymentDate || undefined,
+          reference: form.reference || undefined, note: form.note || undefined,
+          idempotencyKey: 'detail-' + (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2)),
+        }),
+      });
+      const fresh = await req(`/api/invoices/${current.id}`, { fresh: true });
+      setCurrent(fresh.invoice);
+      setForm(f => ({ ...f, amount: '', reference: '', note: '' }));
+      setMsg('Payment recorded — Paid / Pending updated.');
+      onChanged?.();
+    } catch (err) { setMsg(err.message || 'Could not record the payment.'); }
+    finally { setBusy(false); }
+  }
+  return (
+    <section className="payment-summary" aria-label="Payment summary">
+      <div className="payment-summary-head">
+        <div>
+          <div className="section-overline">PAYMENT SUMMARY</div>
+          <h3>{sum.pending > 0 ? (sum.paidSoFar > 0 ? 'Partially paid' : 'Unpaid') : 'Paid in full'}</h3>
+          {sum.pending > 0 && current.payment_deadline &&
+            <p>{new Date(current.payment_deadline) < new Date()
+              ? `⚠ Payment overdue since ${String(current.payment_deadline).slice(0, 10)}`
+              : `⏳ Payment countdown ends ${String(current.payment_deadline).slice(0, 10)}`}</p>}
+        </div>
+        <span className={`countdown-chip ${sum.pending > 0 ? (sum.paidSoFar > 0 ? 'amber' : 'red') : 'green'}`}>
+          {sum.percentSettled}% settled
+        </span>
+      </div>
+      <div className="payment-summary-grid">
+        <span><small>Invoice total</small><b>{money(sum.total, current.currency)}</b></span>
+        <span className="paid"><small>Paid so far</small><b>{money(sum.paidSoFar, current.currency)}</b></span>
+        {sum.credited > 0 && <span><small>Credit applied</small><b>−{money(sum.credited, current.currency)}</b></span>}
+        <span className="pending"><small>Pending balance</small><b>{money(sum.pending, current.currency)}</b></span>
+      </div>
+      <div className="payment-progress" role="progressbar" aria-valuenow={sum.percentSettled} aria-valuemin="0" aria-valuemax="100"
+        aria-label={`${sum.percentSettled}% of invoice settled`}>
+        <i style={{ width: `${sum.percentSettled}%` }} />
+      </div>
+      <p className="payment-progress-label">{sum.percentPaid}% paid{sum.credited > 0 ? ` · ${sum.percentSettled}% settled incl. credit` : ''}</p>
+      <h4>Payment history</h4>
+      {history.length ? (
+        <div className="payment-history">
+          {history.map(h => (
+            <div className="payment-history-row" key={h.type + h.id}>
+              <span>
+                <b>{h.label} · {h.signedAmount < 0 ? '−' : ''}{money(h.amount, current.currency)}</b>
+                <small>{h.date}{h.method ? ` · ${h.method}` : ''}{h.receivedBy ? ` · received by ${h.receivedBy}` : ''}
+                  {h.reference ? ` · ref ${h.reference}` : ''}{h.note ? ` · ${h.note}` : ''}</small>
+              </span>
+              <span className="payment-history-pending"><small>Pending after</small><b>{money(h.pendingAfter, current.currency)}</b></span>
+            </div>
+          ))}
+        </div>
+      ) : <p className="payment-history-empty">No payment received yet — the full amount is pending.</p>}
+      {canPay && req && sum.pending > 0 && (
+        <form className="payment-record-form" onSubmit={record}>
+          <h4>Record payment</h4>
+          <div className="payment-record-grid">
+            <label>Amount received
+              <input required type="number" min="0.01" step="0.01" max={(sum.pending / 100).toFixed(2)}
+                value={form.amount} onChange={e => setForm({ ...form, amount: e.target.value })}
+                placeholder={(sum.pending / 100).toFixed(2)} />
+            </label>
+            <label>Method
+              <select value={form.method} onChange={e => setForm({ ...form, method: e.target.value })}>
+                <option value="cash">Cash</option><option value="card">Card</option>
+                <option value="bank">Bank transfer</option><option value="other">Other</option>
+              </select>
+            </label>
+            <label>Date received
+              <input type="date" value={form.paymentDate} onChange={e => setForm({ ...form, paymentDate: e.target.value })} />
+            </label>
+            <label>Reference
+              <input value={form.reference} onChange={e => setForm({ ...form, reference: e.target.value })} placeholder="Optional" />
+            </label>
+            <label className="payment-note-field">Note
+              <input value={form.note} onChange={e => setForm({ ...form, note: e.target.value })} placeholder="Optional note" />
+            </label>
+          </div>
+          {msg && <p className="ops-msg">{msg}</p>}
+          <button className="primary-action" disabled={busy}>{busy ? 'Recording…' : 'Record payment'}</button>
+        </form>
+      )}
+      {(!canPay || !req) && msg && <p className="ops-msg">{msg}</p>}
+    </section>
+  );
+}
+
+export function DocumentPreview({ kind, doc, settings, t, money, date, onClose, token, req, canPay, onChanged }) {
+  const [current, setCurrent] = useState(doc);
+  useEffect(() => { setCurrent(doc); }, [doc]);
+  if (!current) return null;
   return (
     <div className="modal-scrim doc-scrim" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="doc-modal">
         <div className="doc-modal-actions">
           <button className="primary-action" onClick={() => window.print()}><Printer size={15} />{t('Print')}</button>
-          {token && doc.id && <button className="quiet-action" onClick={() => downloadAuthed(token, `/api/${kind === 'quote' ? 'quotes' : 'invoices'}/${doc.id}/pdf`, `${doc.number}.pdf`)}><Download size={15} />PDF</button>}
+          {token && current.id && <button className="quiet-action" onClick={() => downloadAuthed(token, `/api/${kind === 'quote' ? 'quotes' : 'invoices'}/${current.id}/pdf`, `${current.number}.pdf`)}><Download size={15} />PDF</button>}
           <button className="quiet-action" onClick={onClose}><X size={15} />{t('Close')}</button>
         </div>
         <div className="print-area">
-          <DocumentSheet kind={kind} doc={doc} settings={settings} t={t} money={money} date={date} />
+          <DocumentSheet kind={kind} doc={current} settings={settings} t={t} money={money} date={date} />
         </div>
+        {kind === 'invoice' && (
+          <PaymentSummarySection doc={current} money={money} req={req} canPay={canPay}
+            onChanged={async () => {
+              if (req) { try { const fresh = await req(`/api/invoices/${current.id}`, { fresh: true }); setCurrent(fresh.invoice); } catch {} }
+              onChanged?.();
+            }} />
+        )}
       </div>
     </div>
   );

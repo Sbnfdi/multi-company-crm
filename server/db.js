@@ -15,7 +15,7 @@ export const db = createClient({ url, authToken: process.env.TURSO_AUTH_TOKEN ||
 // take several seconds and intermittently blow the function time limit
 // (Vercel then returns an HTML error page, and the app shows "Failed to
 // fetch" / "returned a web page instead of API JSON").
-const SCHEMA_VERSION = 'schema_init_v4';
+const SCHEMA_VERSION = 'schema_init_v5';
 
 export async function initializeDatabase() {
   try {
@@ -314,6 +314,11 @@ async function runSchemaMigrations() {
     `CREATE INDEX IF NOT EXISTS idx_payment_reminders_company ON invoice_payment_reminders(company_id,status,created_at DESC)`,
     `CREATE INDEX IF NOT EXISTS idx_invoices_payment_deadline ON invoices(company_id,status,payment_deadline)`,
   ], 'write');
+  // Phase M1: payment history details (note + the date money was received,
+  // which may differ from when it was typed in) for the Paid/Pending section.
+  const phaseM1Columns=[['payments','note',"TEXT NOT NULL DEFAULT ''"],['payments','payment_date','TEXT'],['payments','idempotency_key','TEXT']];
+  for (const [table,name,type] of phaseM1Columns){const info=new Set((await db.execute(`PRAGMA table_info(${table})`)).rows.map(r=>r.name));if(!info.has(name))await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);}
+  await db.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_idempotency ON payments(company_id,invoice_id,idempotency_key) WHERE idempotency_key IS NOT NULL');
   const inviteSql = await db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='workspace_invitations'");
   if (inviteSql.rows[0]?.sql && !inviteSql.rows[0].sql.includes("'hr'")) {
     await db.batch([

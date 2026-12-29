@@ -9,6 +9,7 @@ import { PNG } from 'pngjs';
 import zlib from 'node:zlib';
 import { db } from './db.js';
 import { zatcaQrPayload, zatcaQrDataUrl, isoTimestamp } from './zatca.js';
+import { paidDerivedSql, creditedDerivedSql, pendingDerivedSql, withPaymentSummary, paymentSummaryFrom, invoicePaymentHistory } from './payment-summary.js';
 
 const cents = n => Math.round(Number(n) * 100);
 const today = () => new Date().toISOString().slice(0, 10);
@@ -136,8 +137,14 @@ export async function buildDocumentPdf({ settings, doc, lines, contactName }) {
   if (Number(doc.tax) || zatcaQr) { const ratePct = (Number(doc.tax_rate_bps || 0) / 100).toFixed(2).replace(/\.00$/, '');
     text(390, y, 11, zatcaQr ? `VAT (${ratePct}%) - ZATCA` : `${settings.taxLabel || 'Tax'} (${ratePct}%)`); text(480, y, 11, money(doc.tax)); y -= 16; }
   text(390, y, 12, 'Total', true); text(480, y, 12, money(doc.total), true); y -= 16;
-  if (doc.paid !== undefined) { text(390, y, 11, 'Paid'); text(480, y, 11, money(doc.paid)); y -= 16;
-    text(390, y, 11, 'Balance due', true); text(480, y, 11, money(Math.max(0, Number(doc.total) - Number(doc.paid) - Number(doc.credited || 0))), true); }
+  if (isInvoice && (doc.paid !== undefined || doc.paid_derived !== undefined)) {
+    const sum = paymentSummaryFrom(doc);
+    const pending = sum.pending;
+    text(390, y, 11, 'Paid so far'); text(480, y, 11, money(sum.paidSoFar)); y -= 16;
+    if (sum.credited > 0) { text(390, y, 11, 'Credit applied'); text(480, y, 11, '-' + money(sum.credited)); y -= 16; }
+    if (pending > 0) { text(390, y, 11, 'Pending balance', true); text(480, y, 11, money(pending), true); }
+    else { text(390, y, 11, 'Paid in full', true); text(480, y, 11, money(0), true); }
+  }
   if (settings.invoiceFooter) text(40, 90, 10, settings.invoiceFooter);
   // QR as vector modules, bottom-right
   const modules = qr.modules, size = modules.size, cell = 90 / size, qx = 465, qy = 40;
@@ -265,7 +272,8 @@ export function registerPhaseA(app, H) {
       productId: z.string().uuid().optional(), quantity: z.number().positive().optional() }).safeParse(req.body);
     if (!p.success) return res.status(400).json({ error: 'Enter a positive credit amount.' });
     const scope = branchClause(req.identity);
-    const inv = (await db.execute({ sql: `SELECT * FROM invoices WHERE id=? AND company_id=?${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
+    let inv = (await db.execute({ sql: `SELECT i.*, ${paidDerivedSql('i')} AS paid_derived, ${creditedDerivedSql('i')} AS credited_derived FROM invoices i WHERE i.id=? AND i.company_id=?${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
+    if (inv) inv = withPaymentSummary(inv);
     if (!inv) return res.status(404).json({ error: 'Invoice not found.' });
     const amount = cents(p.data.amount), balance = Number(inv.total) - Number(inv.paid) - Number(inv.credited || 0);
     if (amount > Number(inv.total) - Number(inv.credited || 0)) return res.status(400).json({ error: 'Credit cannot exceed the invoice total less earlier credits.' });
@@ -287,29 +295,31 @@ export function registerPhaseA(app, H) {
       sourceType: 'credit_restock', sourceId: id, note: `Credit note ${number} return`, reference: number,
       productId: p.data.productId, quantity: p.data.quantity });
     await audit(req.identity, 'credit_note_issued', 'invoices', inv.id, `${number} amount=${amount}`);
-    res.status(201).json({ creditNote: { id, number, amount, taxAmount, status: p.data.apply ? 'applied' : 'issued', invoiceBalance: Math.max(0, balance - (p.data.apply ? amount : 0)), restocked } });
+    const creditedAfter = Number(inv.credited || 0) + (p.data.apply ? amount : 0);
+    res.status(201).json({ creditNote: { id, number, amount, taxAmount, status: p.data.apply ? 'applied' : 'issued', invoiceBalance: Math.max(0, balance - (p.data.apply ? amount : 0)), paid: Number(inv.paid), pending: Math.max(0, balance - (p.data.apply ? amount : 0)), paymentSummary: paymentSummaryFrom({ total: inv.total, paid: inv.paid, credited: creditedAfter, status: inv.status }), restocked } });
   }));
   app.get('/api/invoices/reminders/list', auth, wrap(async (req, res) => {
     const scope = branchClause(req.identity, 'i.');
-    const r = await db.execute({ sql: `SELECT i.id,i.number,i.total,i.paid,i.credited,i.due_date,i.currency,c.name AS contact_name,c.email AS contact_email,
+    const r = await db.execute({ sql: `SELECT i.id,i.number,i.total,${paidDerivedSql('i')} AS paid,${creditedDerivedSql('i')} AS credited,i.due_date,i.currency,c.name AS contact_name,c.email AS contact_email,
       CASE WHEN i.due_date<date('now') THEN 'overdue' ELSE 'due_soon' END AS reminder_state
-      FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id WHERE i.company_id=? AND i.status IN ('unpaid','partial') AND i.due_date IS NOT NULL AND i.due_date<=date('now','+7 days')${scope.sql} ORDER BY i.due_date`, args: [req.identity.companyId, ...scope.args] });
-    res.json({ reminders: r.rows });
+      FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id AND c.company_id=i.company_id WHERE i.company_id=? AND i.status != 'void' AND ${pendingDerivedSql('i')} > 0 AND i.due_date IS NOT NULL AND i.due_date<=date('now','+7 days')${scope.sql} ORDER BY i.due_date`, args: [req.identity.companyId, ...scope.args] });
+    res.json({ reminders: r.rows.map(x => withPaymentSummary(x)) });
   }));
   app.post('/api/invoices/:id/remind', auth, permit('owner', 'admin', 'manager', 'sales', 'accountant'), wrap(async (req, res) => {
     const p = z.object({ channel: z.enum(['email', 'whatsapp']).default('email') }).safeParse(req.body || {});
     const scope = branchClause(req.identity, 'i.');
-    const inv = (await db.execute({ sql: `SELECT i.*,c.name AS contact_name,c.email AS contact_email,c.phone AS contact_phone FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id WHERE i.id=? AND i.company_id=?${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
+    let inv = (await db.execute({ sql: `SELECT i.*, ${paidDerivedSql('i')} AS paid_derived, ${creditedDerivedSql('i')} AS credited_derived, c.name AS contact_name,c.email AS contact_email,c.phone AS contact_phone FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id AND c.company_id=i.company_id WHERE i.id=? AND i.company_id=?${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
+    if (inv) inv = withPaymentSummary(inv);
     if (!inv) return res.status(404).json({ error: 'Invoice not found.' });
     const settings = await getCompanySettings(req.identity.companyId);
     const balance = Number(inv.total) - Number(inv.paid) - Number(inv.credited || 0);
     const id = randomUUID();
     await db.execute({ sql: 'INSERT INTO delivery_queue(id,company_id,channel,recipient,subject,body,kind,reference_id,created_by) VALUES(?,?,?,?,?,?,?,?,?)',
       args: [id, req.identity.companyId, p.data.channel, p.data.channel === 'email' ? (inv.contact_email || '') : (inv.contact_phone || ''),
-        `Payment reminder: ${inv.number}`, `Hello ${inv.contact_name || 'customer'}, invoice ${inv.number} from ${settings.displayName} has a balance of ${inv.currency} ${(balance / 100).toFixed(2)} due ${inv.due_date || ''}. Thank you.`,
+        `Payment reminder: ${inv.number}`, `Hello ${inv.contact_name || 'customer'}, invoice ${inv.number} from ${settings.displayName}: paid ${inv.currency} ${(Number(inv.paid||0)/100).toFixed(2)}, pending ${inv.currency} ${(balance / 100).toFixed(2)} due ${inv.due_date || ''}. Thank you.`,
         'invoice_reminder', inv.id, req.identity.sub] });
     await audit(req.identity, 'invoice_reminder_queued', 'invoices', inv.id, p.data.channel);
-    res.status(201).json({ reminder: { id, channel: p.data.channel, status: 'pending_provider', balance } });
+    res.status(201).json({ reminder: { id, channel: p.data.channel, status: 'pending_provider', balance, pending: balance, paid: Number(inv.paid||0), paymentSummary: paymentSummaryFrom(inv) } });
   }));
   app.get('/api/delivery-queue', auth, permit('owner', 'admin', 'manager', 'accountant'), wrap(async (req, res) => {
     const r = await db.execute({ sql: 'SELECT id,channel,recipient,subject,kind,status,created_at FROM delivery_queue WHERE company_id=? ORDER BY created_at DESC LIMIT 100', args: [req.identity.companyId] });
@@ -320,7 +330,7 @@ export function registerPhaseA(app, H) {
   for (const [route, table, lineTable, label] of [['invoices', 'invoices', 'invoice_lines', 'Invoice'], ['quotes', 'quotes', 'quote_lines', 'Quote']]) {
     app.get(`/api/${route}/:id/pdf`, auth, wrap(async (req, res) => {
       const scope = branchClause(req.identity, 'd.');
-      const doc = (await db.execute({ sql: `SELECT d.*,c.name AS contact_name FROM ${table} d LEFT JOIN contacts c ON c.id=d.contact_id WHERE d.id=? AND d.company_id=?${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
+      const doc = (await db.execute({ sql: `SELECT d.*, ${route === 'invoices' ? `${paidDerivedSql('d')} AS paid_derived, ${creditedDerivedSql('d')} AS credited_derived,` : ''} c.name AS contact_name FROM ${table} d LEFT JOIN contacts c ON c.id=d.contact_id AND c.company_id=d.company_id WHERE d.id=? AND d.company_id=?${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
       if (!doc) return res.status(404).json({ error: `${label} not found.` });
       const lines = (await db.execute({ sql: `SELECT * FROM ${lineTable} WHERE ${route === 'invoices' ? 'invoice' : 'quote'}_id=?`, args: [doc.id] })).rows;
       const settings = await getCompanySettings(req.identity.companyId);
@@ -364,11 +374,12 @@ export function registerPhaseA(app, H) {
       reason: z.string().trim().max(400).optional(), restock: z.boolean().default(false), productId: z.string().uuid().optional(), quantity: z.number().positive().optional() }).safeParse(req.body);
     if (!p.success) return res.status(400).json({ error: 'Choose a sale and a positive refund amount.' });
     const scope = branchClause(req.identity);
-    const inv = (await db.execute({ sql: `SELECT * FROM invoices WHERE id=? AND company_id=?${scope.sql}`, args: [p.data.invoiceId, req.identity.companyId, ...scope.args] })).rows[0];
+    let inv = (await db.execute({ sql: `SELECT i.*, ${paidDerivedSql('i')} AS paid_derived, ${creditedDerivedSql('i')} AS credited_derived FROM invoices i WHERE i.id=? AND i.company_id=?${scope.sql}`, args: [p.data.invoiceId, req.identity.companyId, ...scope.args] })).rows[0];
+    if (inv) inv = withPaymentSummary(inv);
     if (!inv) return res.status(404).json({ error: 'Sale invoice not found.' });
-    const prior = Number((await db.execute({ sql: 'SELECT COALESCE(SUM(amount),0) AS t FROM pos_refunds WHERE company_id=? AND invoice_id=?', args: [req.identity.companyId, inv.id] })).rows[0].t);
     const amount = cents(p.data.amount);
-    if (amount > Number(inv.paid) - prior) return res.status(400).json({ error: 'Refund cannot exceed the amount paid less earlier refunds.' });
+    // inv.paid is derived net (payments - earlier refunds), so it is the cap.
+    if (amount > Number(inv.paid)) return res.status(400).json({ error: 'Refund cannot exceed the amount paid less earlier refunds.' });
     const drawer = (await db.execute({ sql: "SELECT id FROM pos_drawer_sessions WHERE company_id=? AND opened_by=? AND status='open' LIMIT 1", args: [req.identity.companyId, req.identity.sub] })).rows[0];
     const id = randomUUID();
     await db.execute({ sql: 'INSERT INTO pos_refunds(id,company_id,branch_id,invoice_id,amount,method,reason,restocked,drawer_session_id,created_by) VALUES(?,?,?,?,?,?,?,?,?,?)',
@@ -384,19 +395,21 @@ export function registerPhaseA(app, H) {
       sourceType: 'refund_restock', sourceId: id, note: 'POS refund restock', reference: inv.number,
       productId: p.data.productId, quantity: p.data.quantity });
     await audit(req.identity, 'pos_refund', 'invoices', inv.id, `amount=${amount}`);
-    res.status(201).json({ refund: { id, amount, method: p.data.method, invoiceStatus: status, restocked } });
+    res.status(201).json({ refund: { id, amount, method: p.data.method, invoiceStatus: status, paid, pending: Math.max(0, Number(inv.total) - paid - Number(inv.credited || 0)), paymentSummary: paymentSummaryFrom({ total: inv.total, paid, credited: inv.credited, status }), restocked } });
   }));
   app.get('/api/pos/sales/:id/receipt', auth, wrap(async (req, res) => {
     const scope = branchClause(req.identity, 'i.');
-    const inv = (await db.execute({ sql: `SELECT i.*,c.name AS contact_name FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id WHERE i.id=? AND i.company_id=?${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
+    let inv = (await db.execute({ sql: `SELECT i.*, ${paidDerivedSql('i')} AS paid_derived, ${creditedDerivedSql('i')} AS credited_derived, c.name AS contact_name FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id AND c.company_id=i.company_id WHERE i.id=? AND i.company_id=?${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
+    if (inv) inv = withPaymentSummary(inv);
     if (!inv) return res.status(404).json({ error: 'Sale not found.' });
     const [lines, payments, refunds, settings] = await Promise.all([
       db.execute({ sql: 'SELECT description,quantity,unit_price,line_total,tax_rate_bps,tax_amount FROM invoice_lines WHERE invoice_id=?', args: [inv.id] }),
-      db.execute({ sql: 'SELECT amount,method,created_at FROM payments WHERE invoice_id=? AND company_id=?', args: [inv.id, req.identity.companyId] }),
+      db.execute({ sql: 'SELECT id,amount,method,reference,note,payment_date,created_at FROM payments WHERE invoice_id=? AND company_id=? ORDER BY created_at', args: [inv.id, req.identity.companyId] }),
       db.execute({ sql: 'SELECT amount,method,created_at FROM pos_refunds WHERE invoice_id=? AND company_id=?', args: [inv.id, req.identity.companyId] }),
       getCompanySettings(req.identity.companyId)]);
     const zatcaQrImage = inv.zatca_qr ? await zatcaQrDataUrl(inv.zatca_qr) : null;
-    res.json({ receipt: { invoice: { ...inv, zatca_qr_image: zatcaQrImage }, lines: lines.rows, payments: payments.rows, refunds: refunds.rows, settings } });
+    const full = withPaymentSummary(inv);
+    res.json({ receipt: { invoice: { ...full, zatca_qr_image: zatcaQrImage }, paymentSummary: full.paymentSummary, paymentHistory: await invoicePaymentHistory(req.identity.companyId, full), lines: lines.rows, payments: payments.rows, refunds: refunds.rows, settings } });
   }));
 
   // ---------- inventory: reservations, returns, low stock, cost layers ----------
@@ -548,7 +561,7 @@ export function registerPhaseA(app, H) {
       return sendCsv(res, 'ap-aging.csv', [['Bill', 'Supplier', 'Due date', 'Total', 'Paid', 'Balance'], ...r.rows.map(b => [b.number, b.supplier, b.due_date || '', (b.total / 100).toFixed(2), (b.paid / 100).toFixed(2), (b.balance / 100).toFixed(2)])]);
     }
     if (kind === 'ar-aging') {
-      const r = await db.execute({ sql: `SELECT i.number,c.name AS customer,i.due_date,i.total,i.paid,i.credited,(i.total-i.paid-i.credited) AS balance FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id WHERE i.company_id=? AND i.status IN ('unpaid','partial') ORDER BY i.due_date`, args: [req.identity.companyId] });
+      const r = await db.execute({ sql: `SELECT i.number,c.name AS customer,i.due_date,i.total,${paidDerivedSql('i')} AS paid,${creditedDerivedSql('i')} AS credited,${pendingDerivedSql('i')} AS balance FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id WHERE i.company_id=? AND i.status!='void' AND ${pendingDerivedSql('i')}>0 ORDER BY i.due_date`, args: [req.identity.companyId] });
       return sendCsv(res, 'ar-aging.csv', [['Invoice', 'Customer', 'Due date', 'Total', 'Paid', 'Credited', 'Balance'], ...r.rows.map(b => [b.number, b.customer || '', b.due_date || '', (b.total / 100).toFixed(2), (b.paid / 100).toFixed(2), (Number(b.credited || 0) / 100).toFixed(2), (b.balance / 100).toFixed(2)])]);
     }
     return res.status(404).json({ error: 'Unknown export.' });

@@ -496,7 +496,7 @@ export function PortalPublic({ token }) {
     <Section title="Your invoices" sub="Download a PDF copy of any invoice.">
       {data.invoices.map(i => <div key={i.id}>
         <Row main={`${i.number} · ${label(i.status)}`}
-          sub={`Net ${moneyFmt(Number(i.subtotal) - Number(i.discount), i.currency)} · VAT (${(Number(i.tax_rate_bps || 0) / 100).toFixed(2).replace(/\.00$/, '')}%) / ضريبة القيمة المضافة ${moneyFmt(i.tax, i.currency)} · Balance ${moneyFmt(Math.max(0, i.total - i.paid - (i.credited || 0)), i.currency)}${i.due_date ? ` · due ${i.due_date}` : ''}${i.seller_vat_number ? ` · Seller VAT No. ${i.seller_vat_number}` : ''}`}
+          sub={`Total ${moneyFmt(i.total, i.currency)} · Paid ${moneyFmt(i.paymentSummary?.paidSoFar ?? i.paid, i.currency)} · ${Number(i.paymentSummary?.pending ?? Math.max(0, i.total - i.paid - (i.credited || 0))) > 0 ? `Pending ${moneyFmt(i.paymentSummary?.pending ?? Math.max(0, i.total - i.paid - (i.credited || 0)), i.currency)}` : 'Paid in full'} · VAT (${(Number(i.tax_rate_bps || 0) / 100).toFixed(2).replace(/\.00$/, '')}%) / ضريبة القيمة المضافة ${moneyFmt(i.tax, i.currency)}${i.due_date ? ` · due ${i.due_date}` : ''}${i.seller_vat_number ? ` · Seller VAT No. ${i.seller_vat_number}` : ''}`}
           value={moneyFmt(i.total, i.currency)}
           actions={<a className="row-action" href={`/api/portal/${encodeURIComponent(token)}/invoices/${i.id}/pdf`}>PDF</a>} />
         {i.zatca_qr_image && <div style={{ display: 'flex', gap: 12, alignItems: 'center', padding: '4px 0 10px' }}>

@@ -1668,6 +1668,112 @@ try {
     && mTenantCollect.status === 404,
     `${mViewer.status}/${mTenantCollect.status}`);
 
+
+  // --- Phase M1: Paid / Pending section everywhere ---
+  await req('/api/company-settings', { method: 'PUT', token: A, body: { zatcaEnabled: false, taxRateBps: 0 } });
+  const m1Contact = await req('/api/contacts', { method: 'POST', token: A, body: {
+    name: 'Paid Pending Customer', stage: 'customer', phone: '+966533333333' } });
+  const m1ContactId = m1Contact.data.contact.id;
+  const m1Inv = await req('/api/invoices', { method: 'POST', token: A, body: {
+    contactId: m1ContactId, customerPhone: '+966533333333',
+    lines: [{ description: 'Paid pending goods', quantity: 1, unitPrice: 1000 }] } });
+  const m1Id = m1Inv.data.invoice.id;
+  const m1Pay400 = await req(`/api/invoices/${m1Id}/payments`, { method: 'POST', token: A, body: {
+    amount: 400, method: 'bank', reference: 'TRX-400', note: 'First instalment',
+    paymentDate: new Date().toISOString().slice(0, 10), idempotencyKey: 'phase-m1-pay-400' } });
+  const m1Overpay = await req(`/api/invoices/${m1Id}/payments`, { method: 'POST', token: A, body: {
+    amount: 601, method: 'cash' } });
+  const m1Detail1 = await req(`/api/invoices/${m1Id}`, { token: A });
+  const m1Sum1 = m1Detail1.data.invoice.paymentSummary;
+  const m1Hist1 = m1Detail1.data.invoice.paymentHistory;
+  check('phase-m1: invoice 1000, pay 400 -> Paid 400 Pending 600, history+progress, overpay blocked',
+    m1Inv.data.invoice.total === 100000 && m1Pay400.status === 201
+    && m1Pay400.data.paid === 40000 && m1Pay400.data.pending === 60000
+    && m1Overpay.status === 400
+    && m1Sum1.total === 100000 && m1Sum1.paidSoFar === 40000 && m1Sum1.pending === 60000
+    && m1Sum1.percentPaid === 40 && m1Sum1.status === 'partial'
+    && m1Detail1.data.invoice.status === 'partial'
+    && m1Hist1.length === 1 && m1Hist1[0].amount === 40000 && m1Hist1[0].method === 'bank'
+    && m1Hist1[0].reference === 'TRX-400' && m1Hist1[0].note === 'First instalment'
+    && !!m1Hist1[0].receivedBy && m1Hist1[0].pendingAfter === 60000,
+    `${JSON.stringify(m1Sum1)}/${JSON.stringify(m1Hist1).slice(0, 240)}/${m1Overpay.status}`);
+  const m1List = await req('/api/invoices?status=unpaid&limit=200', { token: A });
+  const m1Listed = m1List.data.invoices.find(i => i.id === m1Id);
+  const m1PosList = await req('/api/pos/unpaid-invoices', { token: iCashier });
+  const m1PosListed = m1PosList.data.invoices.find(i => i.id === m1Id);
+  const m1Overview = await req('/api/crm/overview', { token: A });
+  const m1PortalLink = await req('/api/portal/links', { method: 'POST', token: A, body: { contactId: m1ContactId } });
+  const m1PortalToken = new URL('http://x' + m1PortalLink.data.portalUrl).searchParams.get('portal');
+  const m1Portal = await req(`/api/portal/${m1PortalToken}`);
+  const m1PortalInv = m1Portal.data.invoices.find(i => i.id === m1Id);
+  const m1Pdf = await raw(`/api/invoices/${m1Id}/pdf`, A);
+  check('phase-m1: lists/POS/portal show Paid+Pending; overview pending+collections; PDF generated',
+    !!m1Listed && m1Listed.paid === 40000 && m1Listed.pending === 60000
+    && m1Listed.paymentSummary.percentPaid === 40
+    && !!m1PosListed && m1PosListed.paid === 40000 && m1PosListed.pending === 60000
+    && m1Overview.data.invoiceTotals.pending >= 60000
+    && m1Overview.data.invoiceTotals.collectionsToday >= 40000
+    && !!m1PortalInv && m1PortalInv.paymentSummary.paidSoFar === 40000
+    && m1PortalInv.paymentSummary.pending === 60000
+    && m1Pdf.status === 200 && m1Pdf.buf.subarray(0, 4).toString() === '%PDF'
+    && m1Pdf.buf.toString('latin1').includes('Pending balance'),
+    `${JSON.stringify(m1Listed?.paymentSummary)}/${JSON.stringify(m1Overview.data.invoiceTotals)}/${m1Pdf.status}`);
+  // Drift proof: corrupt denormalized columns; derived summary must not move.
+  await lDb.execute({ sql: 'UPDATE invoices SET paid=999999, credited=888888, status=? WHERE id=?', args: ['paid', m1Id] });
+  const m1Drift = await req(`/api/invoices/${m1Id}`, { token: A });
+  const m1DriftList = await req('/api/invoices?status=unpaid&limit=200', { token: A });
+  check('phase-m1: Paid/Pending derived from payments (denormalized drift cannot hide pending)',
+    m1Drift.data.invoice.paymentSummary.paidSoFar === 40000
+    && m1Drift.data.invoice.paymentSummary.pending === 60000
+    && m1Drift.data.invoice.status === 'partial'
+    && m1DriftList.data.invoices.some(i => i.id === m1Id),
+    JSON.stringify(m1Drift.data.invoice.paymentSummary));
+  const m1Pay600 = await req(`/api/invoices/${m1Id}/payments`, { method: 'POST', token: A, body: {
+    amount: 600, method: 'cash', note: 'Final instalment' } });
+  const m1Detail2 = await req(`/api/invoices/${m1Id}`, { token: A });
+  check('phase-m1: pay remaining 600 -> Paid 1000 Pending 0 Paid in full, running history',
+    m1Pay600.status === 201 && m1Pay600.data.pending === 0 && m1Pay600.data.status === 'paid'
+    && m1Detail2.data.invoice.paymentSummary.paidSoFar === 100000
+    && m1Detail2.data.invoice.paymentSummary.pending === 0
+    && m1Detail2.data.invoice.paymentSummary.percentPaid === 100
+    && m1Detail2.data.invoice.paymentHistory.length === 2
+    && m1Detail2.data.invoice.paymentHistory[0].pendingAfter === 60000
+    && m1Detail2.data.invoice.paymentHistory[1].pendingAfter === 0,
+    `${JSON.stringify(m1Detail2.data.invoice.paymentSummary)}/${JSON.stringify(m1Detail2.data.invoice.paymentHistory).slice(0, 240)}`);
+  // POS partial + receipt payload + refund adjusts Paid/Pending + history.
+  const m1Pos = await req('/api/pos/sales', { method: 'POST', token: iCashier, body: {
+    contactId: m1ContactId, customerPhone: '+966533333333', paymentMode: 'partial',
+    paidAmount: 40, method: 'cash',
+    lines: [{ description: 'Phase M Rice', quantity: 1, unitPrice: 100, productId: mProductId }] } });
+  const m1Receipt = await req(`/api/pos/sales/${m1Pos.data.sale.id}/receipt`, { token: A });
+  const m1Refund = await req('/api/pos/refunds', { method: 'POST', token: iCashier, body: {
+    invoiceId: m1Pos.data.sale.id, amount: 10, method: 'cash', reason: 'Returned part' } });
+  const m1PosDetail = await req(`/api/invoices/${m1Pos.data.sale.id}`, { token: A });
+  check('phase-m1: POS partial Paid 40 Pending 60 on sale+receipt; refund -> Paid 30 Pending 70 in history',
+    m1Pos.status === 201 && m1Pos.data.sale.paid === 4000 && m1Pos.data.sale.pending === 6000
+    && m1Receipt.data.receipt.paymentSummary.paidSoFar === 4000
+    && m1Receipt.data.receipt.paymentSummary.pending === 6000
+    && m1Refund.status === 201 && m1Refund.data.refund.paid === 3000
+    && m1Refund.data.refund.pending === 7000
+    && m1PosDetail.data.invoice.paymentSummary.paidSoFar === 3000
+    && m1PosDetail.data.invoice.paymentSummary.pending === 7000
+    && m1PosDetail.data.invoice.paymentHistory.some(h => h.type === 'refund' && h.pendingAfter === 7000),
+    `${JSON.stringify(m1Pos.data.sale).slice(0, 200)}/${JSON.stringify(m1Refund.data)}/${JSON.stringify(m1PosDetail.data.invoice.paymentSummary)}`);
+  // Credit note reduces pending without cash; reminder amount = pending.
+  const m1Credit = await req(`/api/invoices/${m1Pos.data.sale.id}/credit-notes`, { method: 'POST', token: A, body: {
+    amount: 20, reason: 'Goodwill credit' } });
+  const m1Remind = await req(`/api/invoices/${m1Pos.data.sale.id}/whatsapp-reminder`, { method: 'POST', token: A, body: {} });
+  const m1FinalDetail = await req(`/api/invoices/${m1Pos.data.sale.id}`, { token: A });
+  check('phase-m1: credit note -> Paid 30 Credit 20 Pending 50; WhatsApp reminder asks pending only',
+    m1Credit.status === 201 && m1Credit.data.creditNote.pending === 5000
+    && m1FinalDetail.data.invoice.paymentSummary.paidSoFar === 3000
+    && m1FinalDetail.data.invoice.paymentSummary.credited === 2000
+    && m1FinalDetail.data.invoice.paymentSummary.pending === 5000
+    && m1FinalDetail.data.invoice.paymentHistory.some(h => h.type === 'credit_note' && h.pendingAfter === 5000)
+    && m1Remind.status === 201 && m1Remind.data.paid === 3000 && m1Remind.data.pending === 5000
+    && /50\.00/.test(m1Remind.data.message || '') && !/100\.00|70\.00/.test(m1Remind.data.message || ''),
+    `${JSON.stringify(m1Credit.data)}/${JSON.stringify(m1FinalDetail.data.invoice.paymentSummary)}/${m1Remind.data.message}`);
+
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }
   check('auth rate limiting returns 429', rateLimited, 'no 429 within 40 attempts');

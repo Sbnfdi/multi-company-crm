@@ -138,10 +138,12 @@ export function Operations({ req, data, money, token, user, refresh }) {
         <Row main="Subtotal (net)" value={money(receipt.invoice.subtotal)} />
         <Row main={`VAT (${(Number(receipt.invoice.tax_rate_bps || 0) / 100).toFixed(2).replace(/\.00$/, '')}%) / ضريبة القيمة المضافة`} value={money(receipt.invoice.tax)} />
         <Row main="Total" value={money(receipt.invoice.total)} />
-        {Number(receipt.invoice.total) - Number(receipt.invoice.paid) - Number(receipt.invoice.credited || 0) > 0
-          ? <><Row main="UNPAID — balance due" value={money(Number(receipt.invoice.total) - Number(receipt.invoice.paid) - Number(receipt.invoice.credited || 0))} />
+        <Row main="Paid so far" value={money(receipt.paymentSummary?.paidSoFar ?? receipt.invoice.paid)} />
+        {Number(receipt.invoice.credited || 0) > 0 && <Row main="Credit applied" value={`−${money(receipt.invoice.credited)}`} />}
+        {Number(receipt.paymentSummary?.pending ?? (Number(receipt.invoice.total) - Number(receipt.invoice.paid) - Number(receipt.invoice.credited || 0))) > 0
+          ? <><Row main="Pending balance" value={money(receipt.paymentSummary?.pending ?? (Number(receipt.invoice.total) - Number(receipt.invoice.paid) - Number(receipt.invoice.credited || 0)))} />
               {receipt.invoice.payment_deadline && <Row main="Please pay by" value={String(receipt.invoice.payment_deadline).slice(0, 10)} />}</>
-          : <Row main="Paid in full" value={money(receipt.invoice.paid)} />}
+          : <Row main="Paid in full" value={money(0)} />}
         {receipt.invoice.zatca_qr_image && <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
           <img src={receipt.invoice.zatca_qr_image} alt="ZATCA QR code" width="110" height="110" />
           <small>ZATCA QR code / رمز الاستجابة السريعة — scan to verify. VAT payable to ZATCA: {money(receipt.invoice.tax)} (filed via ZATCA portal).</small>

@@ -569,3 +569,31 @@ button.danger,.row-action.danger{border-color:#efc9bf;background:#fdf3f0}
 .pos-unpaid-total{font-weight:700}
 .pos-unpaid-tools{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:0 20px 14px}
 .pos-unpaid-tools input[type="text"],.pos-unpaid-tools>input:not([type="checkbox"]){flex:1;min-width:200px;padding:10px 12px;border:1px solid var(--border,#ddd6c8);border-radius:12px}
+
+/* Phase M1: Paid / Pending payment summary */
+.doc-pending b{color:#9c3d27}.doc-paid-full b{color:#256b42}
+.payment-summary{margin-top:16px;padding:18px;border:1px solid #e7ebe3;border-radius:10px;background:#fbfcf9;text-align:left}
+.payment-summary-head{display:flex;justify-content:space-between;align-items:start;gap:12px}
+.payment-summary-head h3{margin:4px 0;font-size:18px}.payment-summary-head p{margin:0;font-size:12px;color:#8a5d14}
+.payment-summary-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:14px 0 10px}
+.payment-summary-grid>span{display:grid;gap:4px;padding:12px;border:1px solid #e7ebe3;border-radius:8px;background:#fff}
+.payment-summary-grid small{font-size:11px;color:#81877e;text-transform:uppercase;letter-spacing:.6px;font-weight:700}
+.payment-summary-grid b{font-size:17px;font-variant-numeric:tabular-nums}
+.payment-summary-grid .paid b{color:#256b42}.payment-summary-grid .pending{border-color:#f0dfba;background:#fffaf0}
+.payment-summary-grid .pending b{color:#9c3d27}
+.payment-progress{height:10px;border-radius:99px;background:#efede8;overflow:hidden}
+.payment-progress i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,#4d7a52,#7fae7a);transition:width .35s ease}
+.payment-progress-label{margin:6px 0 0;font-size:12px;color:#77705f}
+.payment-summary h4{margin:18px 0 8px;font-size:14px}
+.payment-history{display:grid}
+.payment-history-row{display:flex;justify-content:space-between;gap:14px;padding:10px 2px;border-top:1px solid #eff1ec}
+.payment-history-row>span{display:grid;gap:3px}.payment-history-row b{font-size:13px;font-variant-numeric:tabular-nums}
+.payment-history-row small{font-size:11px;color:#81877e}
+.payment-history-pending{text-align:right}.payment-history-pending b{color:#9c3d27}
+.payment-history-empty{font-size:13px;color:#81877e}
+.payment-record-form{margin-top:8px;padding-top:4px;border-top:1px solid #eff1ec}
+.payment-record-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:12px}
+.payment-record-grid label{display:grid;gap:5px;font-size:12px;font-weight:700;color:#4c5549}
+.payment-record-grid input,.payment-record-grid select{min-height:38px;border:1px solid #e4e8e0;border-radius:6px;background:#fff;padding:8px 10px;font:inherit}
+.paid-pending-chips{display:inline-flex;gap:6px;flex-wrap:wrap}
+@media print{.payment-summary{display:none}}

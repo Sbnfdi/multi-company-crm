@@ -9,10 +9,11 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { db } from './db.js';
+import { paidDerivedSql, creditedDerivedSql, pendingDerivedSql, withPaymentSummary, paymentSummaryFrom } from './payment-summary.js';
 import { notifyRoles, audit } from './phase-a.js';
 
 export const DEFAULT_REMINDER_TEMPLATE =
-  'Assalamualaikum {customer}, this is a payment reminder from {company}. Invoice {invoice} of {amount} {currency} is still unpaid (due {due_date}, {days_overdue} day(s) overdue). Please clear the payment at your earliest convenience. Thank you.';
+  'Assalamualaikum {customer}, this is a payment reminder from {company}. Invoice {invoice}: paid {paid} {currency}, pending {pending} {currency} is still unpaid (due {due_date}, {days_overdue} day(s) overdue). Please clear the payment at your earliest convenience. Thank you.';
 
 export function normalizePhone(raw) {
   let digits = String(raw || '').replace(/[^0-9]/g, '');
@@ -48,12 +49,15 @@ export function paymentDeadlineFor(settings, issuedAtIso, dueDate) {
 
 const moneyText = cents => (Number(cents || 0) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-export function renderReminder(template, { customer, invoice, amountCents, currency, company, deadline, now = new Date() }) {
+export function renderReminder(template, { customer, invoice, amountCents, paidCents = 0, totalCents = 0, currency, company, deadline, now = new Date() }) {
   const daysOverdue = Math.max(0, Math.ceil((now.getTime() - new Date(deadline).getTime()) / 86400000));
   return String(template || DEFAULT_REMINDER_TEMPLATE)
     .replaceAll('{customer}', customer || 'customer')
     .replaceAll('{invoice}', invoice || '')
     .replaceAll('{amount}', moneyText(amountCents))
+    .replaceAll('{pending}', moneyText(amountCents))
+    .replaceAll('{paid}', moneyText(paidCents))
+    .replaceAll('{total}', moneyText(totalCents))
     .replaceAll('{currency}', currency || '')
     .replaceAll('{company}', company || '')
     .replaceAll('{days_overdue}', String(daysOverdue))
@@ -80,7 +84,7 @@ export function whatsappConnected(integration = {}) {
   return !!(process.env.WHATSAPP_ACCESS_TOKEN && integration.whatsapp_phone_number_id);
 }
 
-const balanceOf = inv => Number(inv.total || 0) - Number(inv.paid || 0) - Number(inv.credited || 0);
+const balanceOf = inv => paymentSummaryFrom(inv).pending; // derived from payments/refunds/credits, never denormalized columns
 
 // Backfill a deadline for invoices issued before Phase L (or while the
 // countdown was off at issue but the invoice has none): computed from the
@@ -99,9 +103,10 @@ export async function sweepInvoiceReminders(companyId, now = new Date()) {
   if (!settings.paymentCountdownEnabled) return result;
   const connected = whatsappConnected(integration);
   const rows = (await db.execute({
-    sql: `SELECT i.*, c.name AS contact_name, c.phone AS contact_phone, c.whatsapp_opt_out
+    sql: `SELECT i.*, ${paidDerivedSql('i')} AS paid_derived, ${creditedDerivedSql('i')} AS credited_derived,
+        c.name AS contact_name, c.phone AS contact_phone, c.whatsapp_opt_out
       FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id AND c.company_id=i.company_id
-      WHERE i.company_id=? AND i.status IN ('unpaid','partial') AND i.total - i.paid - COALESCE(i.credited,0) > 0
+      WHERE i.company_id=? AND i.status != 'void' AND ${pendingDerivedSql('i')} > 0
       ORDER BY i.created_at LIMIT 500`,
     args: [companyId],
   })).rows;
@@ -126,7 +131,7 @@ export async function sweepInvoiceReminders(companyId, now = new Date()) {
     const customer = inv.contact_name || 'Customer';
     const phone = normalizePhone(inv.customer_phone || inv.contact_phone || '');
     const message = renderReminder(settings.paymentReminderTemplate, {
-      customer, invoice: inv.number, amountCents: balance, currency: inv.currency, company: companyName, deadline, now,
+      customer, invoice: inv.number, amountCents: balance, paidCents: paymentSummaryFrom(inv).paidSoFar, totalCents: Number(inv.total||0), currency: inv.currency, company: companyName, deadline, now,
     });
     const reminderId = randomUUID();
     const inserted = await db.execute({
@@ -140,7 +145,7 @@ export async function sweepInvoiceReminders(companyId, now = new Date()) {
 
     // Inbox: a system thread the team can open, plus bell notifications.
     const threadId = randomUUID();
-    const alert = `⚠ ${customer} hasn't cleared payment for invoice ${inv.number} — ${inv.currency} ${moneyText(balance)} overdue since ${String(deadline).slice(0, 10)}.`;
+    const alert = `⚠ ${customer} hasn't cleared payment for invoice ${inv.number} — Paid ${inv.currency} ${moneyText(paymentSummaryFrom(inv).paidSoFar)} of ${inv.currency} ${moneyText(Number(inv.total||0))}, Pending ${inv.currency} ${moneyText(balance)} overdue since ${String(deadline).slice(0, 10)}.`;
     await db.batch([
       { sql: `INSERT INTO inbox_threads(id,company_id,branch_id,contact_id,channel,subject,status) VALUES(?,?,?,?,'manual',?,'open')`,
         args: [threadId, companyId, inv.branch_id || null, inv.contact_id || null, `Payment overdue · ${inv.number}`] },
@@ -192,7 +197,7 @@ export function registerPhaseL(app, H) {
   const reminderRow = async (req, id) => {
     const scope = branchClause(req.identity, 'r.');
     return (await db.execute({
-      sql: `SELECT r.*, i.number AS invoice_number, i.currency, i.total, i.paid, i.credited, i.payment_deadline, i.customer_phone,
+      sql: `SELECT r.*, i.number AS invoice_number, i.currency, i.total, ${paidDerivedSql('i')} AS paid, ${creditedDerivedSql('i')} AS credited, i.payment_deadline, i.customer_phone,
           c.name AS contact_name, c.phone AS contact_phone, c.whatsapp_opt_out
         FROM invoice_payment_reminders r
         JOIN invoices i ON i.id=r.invoice_id AND i.company_id=r.company_id
@@ -204,7 +209,10 @@ export function registerPhaseL(app, H) {
   const publicReminder = (r, connected) => ({
     id: r.id, invoiceId: r.invoice_id, invoiceNumber: r.invoice_number, contactId: r.contact_id,
     customerName: r.contact_name || 'Customer', currency: r.currency,
-    balance: Number(r.total) - Number(r.paid) - Number(r.credited || 0),
+    total: Number(r.total), paid: Number(r.paid || 0), credited: Number(r.credited || 0),
+    pending: Math.max(0, Number(r.total) - Number(r.paid || 0) - Number(r.credited || 0)),
+    balance: Math.max(0, Number(r.total) - Number(r.paid || 0) - Number(r.credited || 0)),
+    paymentSummary: paymentSummaryFrom(r),
     paymentDeadline: r.payment_deadline, cycle: Number(r.cycle), status: r.status,
     whatsappStatus: r.whatsapp_status, phone: r.phone || normalizePhone(r.customer_phone || r.contact_phone || ''),
     hasNumber: validPhone(r.phone || r.customer_phone || r.contact_phone || ''),
@@ -223,22 +231,23 @@ export function registerPhaseL(app, H) {
     const search = q ? ` AND (i.number LIKE ? ESCAPE '\\' OR c.name LIKE ? ESCAPE '\\' OR i.customer_phone LIKE ?)` : '';
     const like = `%${q.replace(/[%_\\]/g, '\\$&')}%`;
     const rows = (await db.execute({
-      sql: `SELECT i.id,i.number,i.source,i.status,i.currency,i.total,i.paid,i.credited,i.due_date,i.created_at,i.contact_id,
+      sql: `SELECT i.id,i.number,i.source,i.status,i.currency,i.total,${paidDerivedSql('i')} AS paid,${creditedDerivedSql('i')} AS credited,i.due_date,i.created_at,i.contact_id,
           i.payment_deadline,i.customer_phone,i.payment_reminder_count,
           (SELECT r.id FROM invoice_payment_reminders r WHERE r.invoice_id=i.id AND r.status IN ('open','snoozed') ORDER BY r.cycle DESC LIMIT 1) AS reminder_id,
           (SELECT r.whatsapp_status FROM invoice_payment_reminders r WHERE r.invoice_id=i.id ORDER BY r.cycle DESC LIMIT 1) AS reminder_whatsapp_status,
           c.name AS contact_name, c.phone AS contact_phone
         FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id AND c.company_id=i.company_id
-        WHERE i.company_id=? AND i.status IN ('unpaid','partial')
-          AND i.total - i.paid - COALESCE(i.credited,0) > 0${scope.sql}${search}
+        WHERE i.company_id=? AND i.status != 'void'
+          AND ${pendingDerivedSql('i')} > 0${scope.sql}${search}
         ORDER BY (i.payment_deadline IS NULL), i.payment_deadline, i.created_at DESC LIMIT 500`,
       args: [req.identity.companyId, ...scope.args, ...(q ? [like, like, like] : [])],
     })).rows;
     const now = Date.now();
     let invoices = rows.map(i => {
-      const balance = Number(i.total) - Number(i.paid) - Number(i.credited || 0);
+      const row = withPaymentSummary(i);
+      const balance = row.pending;
       const phone = normalizePhone(i.customer_phone || i.contact_phone || '');
-      return { ...i, balance, phone, hasNumber: validPhone(phone),
+      return { ...row, balance, phone, hasNumber: validPhone(phone),
         overdue: !!i.payment_deadline && new Date(i.payment_deadline).getTime() < now };
     });
     const totalCount = invoices.length;
@@ -255,13 +264,13 @@ export function registerPhaseL(app, H) {
     await sweepInvoiceReminders(req.identity.companyId).catch(e => console.error('reminder sweep failed', e));
     const scope = branchClause(req.identity, 'r.');
     const rows = (await db.execute({
-      sql: `SELECT r.*, i.number AS invoice_number, i.currency, i.total, i.paid, i.credited, i.payment_deadline, i.customer_phone,
+      sql: `SELECT r.*, i.number AS invoice_number, i.currency, i.total, ${paidDerivedSql('i')} AS paid, ${creditedDerivedSql('i')} AS credited, i.payment_deadline, i.customer_phone,
           c.name AS contact_name, c.phone AS contact_phone, c.whatsapp_opt_out
         FROM invoice_payment_reminders r
         JOIN invoices i ON i.id=r.invoice_id AND i.company_id=r.company_id
         LEFT JOIN contacts c ON c.id=r.contact_id AND c.company_id=r.company_id
         WHERE r.company_id=? AND r.status IN ('open','snoozed')
-          AND i.status IN ('unpaid','partial') AND i.total - i.paid - COALESCE(i.credited,0) > 0${scope.sql}
+          AND i.status != 'void' AND ${pendingDerivedSql('i')} > 0${scope.sql}
         ORDER BY r.created_at DESC LIMIT 200`,
       args: [req.identity.companyId, ...scope.args],
     })).rows;
@@ -339,7 +348,8 @@ export function registerPhaseL(app, H) {
     if (!p.success) return res.status(400).json({ error: 'Check the reminder details.' });
     const scope = branchClause(req.identity, 'i.');
     const inv = (await db.execute({
-      sql: `SELECT i.*, c.name AS contact_name, c.phone AS contact_phone, c.whatsapp_opt_out
+      sql: `SELECT i.*, ${paidDerivedSql('i')} AS paid_derived, ${creditedDerivedSql('i')} AS credited_derived,
+          c.name AS contact_name, c.phone AS contact_phone, c.whatsapp_opt_out
         FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id AND c.company_id=i.company_id
         WHERE i.id=? AND i.company_id=?${scope.sql}`,
       args: [req.params.id, req.identity.companyId, ...scope.args],
@@ -352,7 +362,7 @@ export function registerPhaseL(app, H) {
     if (!validPhone(phone)) return res.status(400).json({ error: 'Add the customer WhatsApp number (with country code) first.', code: 'no_number' });
     const { name: companyName, settings, integration } = await companyRow(req.identity.companyId);
     const message = p.data.message || renderReminder(settings.paymentReminderTemplate, {
-      customer: inv.contact_name || 'Customer', invoice: inv.number, amountCents: balance,
+      customer: inv.contact_name || 'Customer', invoice: inv.number, amountCents: balance, paidCents: paymentSummaryFrom(inv).paidSoFar, totalCents: Number(inv.total||0),
       currency: inv.currency, company: companyName, deadline: inv.payment_deadline || new Date().toISOString(),
     });
     const connected = whatsappConnected(integration);
@@ -378,7 +388,7 @@ export function registerPhaseL(app, H) {
       await db.execute({ sql: 'UPDATE invoice_payment_reminders SET delivery_queue_id=?, sent_at=CURRENT_TIMESTAMP WHERE id=?', args: [queueId, reminderId] });
     }
     await audit(req.identity, 'invoice_payment_reminder_sent', 'invoices', inv.id, `${inv.number} manual whatsapp ${connected ? 'queued' : 'wa.me'} to ${phone}`);
-    res.status(201).json({ ok: true, connected, status: connected ? 'queued' : 'not_connected', phone, message, waMeUrl, deliveryQueueId: queueId, reminderId });
+    res.status(201).json({ ok: true, connected, status: connected ? 'queued' : 'not_connected', phone, message, waMeUrl, deliveryQueueId: queueId, reminderId, paid: paymentSummaryFrom(inv).paidSoFar, pending: balance, paymentSummary: paymentSummaryFrom(inv) });
   }));
 
   // Quick Add-number from invoice list/detail + reminder panel.
@@ -404,8 +414,8 @@ export function registerPhaseL(app, H) {
   app.post('/api/payment-reminders/recalc', auth, permit('owner', 'admin'), wrap(async (req, res) => {
     const { settings } = await companyRow(req.identity.companyId);
     const rows = (await db.execute({
-      sql: `SELECT id,created_at,due_date FROM invoices WHERE company_id=? AND status IN ('unpaid','partial')
-        AND total - paid - COALESCE(credited,0) > 0 LIMIT 1000`,
+      sql: `SELECT i.id,i.created_at,i.due_date FROM invoices i WHERE i.company_id=? AND i.status != 'void'
+        AND ${pendingDerivedSql('i')} > 0 LIMIT 1000`,
       args: [req.identity.companyId],
     })).rows;
     let updated = 0;
