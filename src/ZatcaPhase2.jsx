@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { confirmDialog } from './ConfirmDialog.jsx';
 
 // Phase Q8: ZATCA Phase 2 (Fatoora) Settings panel — per-company EGS
 // onboarding (CSR -> portal OTP -> compliance CSID -> compliance checks ->
@@ -47,7 +48,7 @@ export function ZatcaPhase2Settings({ req, user }) {
       await load();
     } catch (e) {
       if (e?.code === 'ZATCA_CONFIRM_RESET' || /Confirm the reset|invalidates|resets onboarding/.test(e?.message || '')) {
-        if (window.confirm(`${e.message}\n\nContinue and reset onboarding?`)) {
+        if (await confirmDialog({ title: 'Reset ZATCA onboarding?', message: e.message, confirmLabel: 'Continue and reset', danger: true })) {
           try { await req('/api/zatca/settings', { method: 'PUT', body: JSON.stringify({ ...form, confirmReset: true }) }); setMsg(`${label}: done (onboarding reset)`); await load(); }
           catch (e2) { setMsg(`${label}: ${e2?.message || 'failed'}`); }
         } else setMsg(`${label}: cancelled — onboarding kept.`);
@@ -115,8 +116,8 @@ export function ZatcaPhase2Settings({ req, user }) {
         await req('/api/zatca/onboarding/csr', { method: 'POST', body: '{}' });
         return 'Key pair + CSR generated. Now get an OTP from the Fatoora portal and enter it below.';
       })}>1. Generate key pair + CSR</button>
-      <button className="row-action" disabled={busy} onClick={() => {
-        if (window.confirm('Generate a NEW key pair? This replaces the EGS identity and clears existing CSIDs and the hash chain.'))
+      <button className="row-action" disabled={busy} onClick={async () => {
+        if (await confirmDialog({ title: 'Generate a NEW key pair?', message: 'This replaces the EGS identity and clears existing CSIDs and the hash chain.', confirmLabel: 'Generate new key pair', danger: true }))
           act('Regenerate key pair', () => req('/api/zatca/onboarding/csr', { method: 'POST', body: JSON.stringify({ regenerate: true }) }));
       }}>Regenerate key pair</button>
     </div>
@@ -140,8 +141,8 @@ export function ZatcaPhase2Settings({ req, user }) {
         await req('/api/zatca/onboarding/production-csid', { method: 'POST', body: '{}' });
         return 'Production CSID active — Phase 2 is live for this company.';
       })}>4. Request production CSID</button>
-      <button className="row-action" disabled={busy} onClick={() => {
-        if (window.confirm('Reset ZATCA onboarding? Key pair, CSIDs and hash chain are cleared; submitted document history is kept.'))
+      <button className="row-action" disabled={busy} onClick={async () => {
+        if (await confirmDialog({ title: 'Reset ZATCA onboarding?', message: 'Key pair, CSIDs and hash chain are cleared; submitted document history is kept.', confirmLabel: 'Reset onboarding', danger: true }))
           act('Reset onboarding', () => req('/api/zatca/onboarding/reset', { method: 'POST', body: JSON.stringify({ confirm: true }) }));
       }}>Reset onboarding</button>
     </div>

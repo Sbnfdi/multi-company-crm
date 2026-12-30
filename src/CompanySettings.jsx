@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { downloadAuthed } from './PhaseA.jsx';
 import { LANGUAGES } from './i18n.js';
+import { alertDialog, confirmDialog, promptDialog } from './ConfirmDialog.jsx';
 import { Approvals, Integrations, PermissionsMatrix } from './PhaseC.jsx';
 import TeamManagement from './StaffAccounts.jsx';
 import { InstallmentPlanPanel } from './Installments.jsx';
@@ -370,7 +371,7 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
           </div>
           <p className="ops-msg">The countdown starts when the invoice is issued (or on its due date if that is later). Each invoice saves the customer WhatsApp number entered on it, so the automatic reminder goes to that same number. When time runs out unpaid, the team gets an inbox alert; if WhatsApp is connected in Integrations and the invoice has a number, the customer is messaged automatically. Changing these settings affects new invoices — use the button below to re-apply to existing unpaid invoices.</p>
           {canEdit && <button type="button" className="row-action settings-inline-action" onClick={async () => {
-            try { const d = await req('/api/payment-reminders/recalc', { method: 'POST', body: '{}' }); setSaved(true); setError(''); window.alert(`Countdown re-applied to ${d.updated} unpaid invoice(s).`); }
+            try { const d = await req('/api/payment-reminders/recalc', { method: 'POST', body: '{}' }); setSaved(true); setError(''); await alertDialog({ title: 'Countdown re-applied', message: `Countdown re-applied to ${d.updated} unpaid invoice(s).` }); }
             catch (e) { setError(e.message || 'Could not re-apply the countdown.'); }
           }}>Re-apply countdown to existing unpaid invoices</button>}
         </>}
@@ -692,7 +693,7 @@ export function PaymentSummarySection({ doc, money, req, canPay, onChanged, user
           <button type="button" className="quiet-action danger" disabled={busy} onClick={async () => {
             const hasMoney = sum.paidSoFar > 0 || sum.credited > 0;
             if (hasMoney && !['owner', 'admin', 'manager'].includes(userRole)) { setMsg('This invoice already has payments or credits, so only a manager, admin or owner can void it.'); return; }
-            const reason = window.prompt(`Void ${current.number}? Stock returns to inventory and the sale journal is reversed.${hasMoney ? ' Collected money becomes a refund payable.' : ''} Reason (optional):`, '');
+            const reason = await promptDialog({ title: `Void ${current.number}?`, message: `Stock returns to inventory and the sale journal is reversed.${hasMoney ? ' Collected money becomes a refund payable.' : ''} Reason (optional):`, confirmLabel: 'Void invoice', danger: true });
             if (reason === null) return;
             setBusy(true);
             try {
@@ -706,7 +707,7 @@ export function PaymentSummarySection({ doc, money, req, canPay, onChanged, user
           }}>Void invoice</button>
           {['owner', 'admin', 'manager'].includes(userRole) && sum.paidSoFar === 0 && sum.credited === 0 && current.status === 'unpaid' && (
             <button type="button" className="quiet-action danger" disabled={busy} onClick={async () => {
-              if (!window.confirm(`Delete ${current.number} permanently? Stock and journal entries are reversed first.`)) return;
+              if (!(await confirmDialog({ title: `Delete ${current.number} permanently?`, message: 'Stock and journal entries are reversed first.', confirmLabel: 'Delete', danger: true }))) return;
               setBusy(true);
               try {
                 await req(`/api/invoices/${current.id}`, { method: 'DELETE' });

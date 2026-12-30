@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { confirmDialog } from './ConfirmDialog.jsx';
 
 // Phase Q1: recurring invoice schedules inside the Invoices area.
 // Schedules generate normal invoices (VAT/ZATCA, stock, countdown) on the
@@ -208,8 +209,8 @@ export default function RecurringInvoices({ req, contacts, products, money, date
               <button className="row-action" disabled={busy}
                 onClick={() => act('Resume', () => req(`/api/recurring-invoices/${s.id}/resume`, { method: 'POST', body: JSON.stringify({ skipMissed: true }) }))}>Resume, skip missed</button>
             </>}
-            {canEdit && <button className="row-action danger" disabled={busy} onClick={() => {
-              if (window.confirm(`Delete schedule ${s.number}? Generated invoices will stay.`)) {
+            {canEdit && <button className="row-action danger" disabled={busy} onClick={async () => {
+              if (await confirmDialog({ title: `Delete schedule ${s.number}?`, message: 'Generated invoices will stay.', confirmLabel: 'Delete', danger: true })) {
                 act('Delete', () => req(`/api/recurring-invoices/${s.id}`, { method: 'DELETE' }));
               }
             }}>Delete</button>}

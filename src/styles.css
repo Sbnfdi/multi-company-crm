@@ -1279,3 +1279,14 @@ label:has(>input[type=checkbox]),label:has(>input[type=radio]){cursor:pointer}
 .sign-out-actions button:disabled{opacity:.65;cursor:wait}
 @media(max-width:570px){.sign-out-modal{width:calc(100vw - 24px);padding:22px 18px calc(18px + env(safe-area-inset-bottom))}.sign-out-actions button{min-height:50px}}
 @media(prefers-reduced-motion:reduce){.sign-out-modal{animation:none}}
+
+/* Shared confirm/notice popup (2026-12-30): same fantastic popup as
+   sign-out for every verification in the system; danger variant for
+   delete/remove/reset actions. */
+.confirm-dialog-scrim{z-index:70}
+.confirm-dialog-icon.is-danger{background:#fbe9e2;color:#b04a32}
+.sign-out-yes.is-danger{background:#b04a32;box-shadow:0 10px 22px -10px rgba(176,74,50,.75)}
+.sign-out-yes.is-danger:focus-visible{outline-color:#b04a32}
+.confirm-dialog p{white-space:pre-line}
+.confirm-dialog-input{width:100%;min-height:46px;margin-top:16px;border:1px solid #ddd8c8;border-radius:11px;background:#fff;padding:11px 13px;font-size:14px;color:#202920;outline:0}
+.confirm-dialog-input:focus{border-color:var(--brand-primary,#405c3d);box-shadow:0 0 0 3px color-mix(in srgb,var(--brand-accent) 35%,transparent)}

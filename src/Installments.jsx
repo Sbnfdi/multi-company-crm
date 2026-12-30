@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { confirmDialog, promptDialog } from './ConfirmDialog.jsx';
 
 // Phase Q3: installment plans (qiston). The panel lives on the invoice
 // detail (and POS unpaid list); the report is an Invoices tab. Paying a
@@ -253,9 +254,9 @@ export function InstallmentPlanPanel({ req, money, date, invoice, canEdit, canMa
             }}>Reschedule remaining</button>
           )}
           {plan.status === 'active' && canManage && (
-            <button type="button" className="quiet-action" disabled={busy} onClick={() => {
-              if (!window.confirm(`Cancel installment plan ${plan.number}? Paid qists and payments stay; the invoice balance remains pending.`)) return;
-              const reason = window.prompt('Reason (optional):', '') || '';
+            <button type="button" className="quiet-action" disabled={busy} onClick={async () => {
+              if (!(await confirmDialog({ title: `Cancel installment plan ${plan.number}?`, message: 'Paid qists and payments stay; the invoice balance remains pending.', confirmLabel: 'Cancel plan', danger: true }))) return;
+              const reason = (await promptDialog({ title: 'Reason (optional)', message: 'Why is this plan being cancelled?', confirmLabel: 'Cancel plan' })) || '';
               act('Cancel plan', async () => {
                 await req(`/api/installment-plans/${plan.id}/cancel`, { method: 'POST', body: JSON.stringify({ reason }) });
                 return `Plan ${plan.number} cancelled.`;

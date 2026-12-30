@@ -4205,6 +4205,28 @@ try {
     && settingsCss.includes('.credential-slip code{flex:1 1 100%') && settingsCss.includes('.credential-actions{position:sticky'),
     'credential slip responsive');
 
+  // Shared in-app popups (2026-12-30, Abdullah): every verification popup
+  // uses the sign-out-style dialog; zero browser-native popups in src/.
+  const srcFiles = (await import('node:fs')).readdirSync(new URL('../src', import.meta.url)).filter(f => /\.(jsx?|css)$/.test(f));
+  const browserPopups = srcFiles.filter(f =>
+    /window\.(confirm|alert|prompt)\s*\(/.test(readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8')));
+  const dialogSrc = readFileSync(new URL('../src/ConfirmDialog.jsx', import.meta.url), 'utf8');
+  const mainSrc = readFileSync(new URL('../src/main.jsx', import.meta.url), 'utf8');
+  check('popups: zero browser confirm/alert/prompt in src, shared sign-out-style dialog provider mounted',
+    browserPopups.length === 0
+    && dialogSrc.includes('export function confirmDialog') && dialogSrc.includes('export function alertDialog')
+    && dialogSrc.includes('export function promptDialog') && dialogSrc.includes('export function useConfirm')
+    && dialogSrc.includes('sign-out-modal confirm-dialog') && dialogSrc.includes('role="alertdialog"')
+    && dialogSrc.includes("e.key === 'Escape'") && dialogSrc.includes('autoFocus')
+    && mainSrc.includes('<ConfirmDialogProvider><App /></ConfirmDialogProvider>')
+    && settingsCss.includes('.confirm-dialog-icon.is-danger') && settingsCss.includes('.sign-out-yes.is-danger'),
+    browserPopups.join(',') || 'browser popups');
+  check('popups: destructive actions use danger dialog with clear labels',
+    wsSrc.includes("confirmLabel:'Delete',danger:true") && wsSrc.includes("confirmLabel:'Void invoice',danger:true")
+    && settingsUi.includes("confirmLabel: 'Delete', danger: true")
+    && readFileSync(new URL('../src/ZatcaPhase2.jsx', import.meta.url), 'utf8').includes("confirmLabel: 'Reset onboarding', danger: true"),
+    'danger dialogs');
+
   const { auditSrc } = await import('./scope-audit.mjs');
   const scopeIssues = auditSrc(new URL('../src', import.meta.url).pathname);
   check('src scope/TDZ audit: no undefined identifiers, no render-time TDZ',

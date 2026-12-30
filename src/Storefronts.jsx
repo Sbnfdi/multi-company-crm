@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { confirmDialog } from './ConfirmDialog.jsx';
 
 // Phase K: storefronts manager + public storefront website.
 // Every company adds its own storefront with its own separate link
@@ -149,8 +150,8 @@ export function StorefrontManager({ req, data, money, refresh, t = x => x, user 
               <button className="row-action" disabled={busy} onClick={() => act(sf.enabled ? 'Turn off' : 'Turn on',
                 () => put(`/api/storefronts/${sf.id}`, { enabled: !sf.enabled }).then(() => sf.enabled ? 'Storefront turned off — its link now shows “not found”.' : 'Storefront is live.'))}>
                 {sf.enabled ? 'Turn off' : 'Turn on'}</button>
-              <button className="row-action danger" disabled={busy} onClick={() => {
-                if (window.confirm(`Delete the "${sf.name}" storefront? Its link ${url} will stop working. Order requests already received stay in the CRM.`))
+              <button className="row-action danger" disabled={busy} onClick={async () => {
+                if (await confirmDialog({ title: `Delete "${sf.name}" storefront?`, message: `Its link ${url} will stop working. Order requests already received stay in the CRM.`, confirmLabel: 'Delete', danger: true }))
                   act('Delete storefront', () => req(`/api/storefronts/${sf.id}`, { method: 'DELETE' }).then(() => 'Storefront deleted.'));
               }}>Delete</button>
             </>}

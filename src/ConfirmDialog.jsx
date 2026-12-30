@@ -1,0 +1,139 @@
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { AlertTriangle, CircleHelp, Info } from 'lucide-react';
+import { translator } from './i18n.js';
+
+// In-app confirmation / notice popups (2026-12-30, Abdullah): every
+// verification popup in the system uses the same fantastic popup as the
+// sign-out confirm — never a browser-native popup.
+//
+// Usage (promise-based, callable from any handler):
+//   if (!(await confirmDialog({ title, message, confirmLabel, danger }))) return;
+//   await alertDialog({ title, message });
+// or via the hook inside a component: const { confirm, alert } = useConfirm();
+//
+// Escape / backdrop click = No (safe choice). The safe button is
+// auto-focused so Enter never confirms a destructive action by accident.
+// Dialogs queue: a second request waits until the first is answered.
+
+const ConfirmContext = createContext(null);
+
+// Imperative bridge: the provider registers its enqueue function here so
+// confirmDialog()/alertDialog() work from any handler without hook plumbing
+// through the big workspace file. Before the provider mounts (or in SSR)
+// confirm resolves false — the safe answer.
+let enqueueDialog = null;
+
+export function confirmDialog(options = {}) {
+  const opts = typeof options === 'string' ? { message: options } : options;
+  if (!enqueueDialog) return Promise.resolve(false);
+  return enqueueDialog({ kind: 'confirm', ...opts });
+}
+
+export function alertDialog(options = {}) {
+  const opts = typeof options === 'string' ? { message: options } : options;
+  if (!enqueueDialog) return Promise.resolve(true);
+  return enqueueDialog({ kind: 'alert', ...opts });
+}
+
+export function promptDialog(options = {}) {
+  const opts = typeof options === 'string' ? { message: options } : options;
+  if (!enqueueDialog) return Promise.resolve(null);
+  return enqueueDialog({ kind: 'prompt', ...opts });
+}
+
+export function useConfirm() {
+  const ctx = useContext(ConfirmContext);
+  if (ctx) return ctx;
+  return { confirm: confirmDialog, alert: alertDialog, prompt: promptDialog };
+}
+
+export function ConfirmDialogProvider({ children }) {
+  const [queue, setQueue] = useState([]);
+  const idRef = useRef(0);
+  const current = queue[0] || null;
+
+  const enqueue = useCallback(options => new Promise(resolve => {
+    idRef.current += 1;
+    setQueue(q => [...q, { ...options, id: idRef.current, resolve }]);
+  }), []);
+
+  useEffect(() => {
+    enqueueDialog = enqueue;
+    return () => { if (enqueueDialog === enqueue) enqueueDialog = null; };
+  }, [enqueue]);
+
+  const settle = useCallback(value => {
+    setQueue(q => {
+      const [head, ...rest] = q;
+      head?.resolve(value);
+      return rest;
+    });
+  }, []);
+
+  const api = useRef({
+    confirm: options => confirmDialog(options),
+    alert: options => alertDialog(options),
+    prompt: options => promptDialog(options),
+  }).current;
+
+  // Language follows the workspace setting, which CRMWorkspace mirrors onto
+  // <html lang>; read it when the dialog shows so Urdu/Arabic apply.
+  const t = translator(typeof document !== 'undefined' ? document.documentElement.lang : 'en');
+
+  return (
+    <ConfirmContext.Provider value={api}>
+      {children}
+      {current && (
+        <div
+          className="modal-scrim sign-out-scrim confirm-dialog-scrim"
+          onMouseDown={e => { if (e.target === e.currentTarget) settle(current.kind === 'alert' ? true : current.kind === 'prompt' ? null : false); }}
+        >
+          <div
+            className="sign-out-modal confirm-dialog"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="confirm-dialog-title"
+            aria-describedby="confirm-dialog-desc"
+            onKeyDown={e => { if (e.key === 'Escape') settle(current.kind === 'alert' ? true : current.kind === 'prompt' ? null : false); }}
+          >
+            <span className={`sign-out-icon confirm-dialog-icon${current.danger ? ' is-danger' : ''}`}>
+              {current.danger ? <AlertTriangle size={20} /> : current.kind === 'alert' ? <Info size={20} /> : <CircleHelp size={20} />}
+            </span>
+            <h2 id="confirm-dialog-title">
+              {current.title || (current.kind === 'alert' ? t('Notice') : t('Are you sure?'))}
+            </h2>
+            {current.message ? <p id="confirm-dialog-desc">{current.message}</p> : null}
+            {current.kind === 'prompt' && (
+              <input
+                key={current.id}
+                className="confirm-dialog-input"
+                autoFocus
+                defaultValue={current.defaultValue || ''}
+                placeholder={current.placeholder || ''}
+                aria-label={current.title || current.message || 'Input'}
+                onKeyDown={e => { if (e.key === 'Enter') settle(e.currentTarget.value); }}
+              />
+            )}
+            <div className="sign-out-actions">
+              {current.kind !== 'alert' && (
+                <button type="button" autoFocus={current.kind === 'confirm'} className="sign-out-no" onClick={() => settle(current.kind === 'prompt' ? null : false)}>
+                  {current.cancelLabel || t('No, cancel')}
+                </button>
+              )}
+              <button
+                type="button"
+                autoFocus={current.kind === 'alert'}
+                className={`sign-out-yes${current.danger ? ' is-danger' : ''}`}
+                onClick={() => settle(current.kind === 'prompt'
+                  ? (document.querySelector('.confirm-dialog-input')?.value ?? '')
+                  : true)}
+              >
+                {current.confirmLabel || (current.kind === 'alert' ? t('OK') : t('Yes, continue'))}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </ConfirmContext.Provider>
+  );
+}

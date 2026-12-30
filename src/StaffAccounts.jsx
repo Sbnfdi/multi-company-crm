@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Copy, KeyRound, Printer, UserPlus, X } from 'lucide-react';
+import { confirmDialog } from './ConfirmDialog.jsx';
 
 // Phase F: Settings -> Team. Owner/admin creates staff logins with a
 // generated username + one-time temporary password (credential slip),
@@ -165,7 +166,7 @@ export default function TeamManagement({ req, user, t = x => x }) {
               {m.active
                 ? <button className="row-action" onClick={() => act('Deactivate', () => req(`/api/team/${m.id}/deactivate`, { method: 'POST', body: '{}' }).then(() => `${m.name}'s login deactivated.`))}>Deactivate</button>
                 : <button className="row-action" onClick={() => act('Reactivate', () => req(`/api/team/${m.id}/reactivate`, { method: 'POST', body: '{}' }).then(() => `${m.name}'s login reactivated.`))}>Reactivate</button>}
-              <button className="row-action" onClick={() => { if (window.confirm(`Remove ${m.name} from this company?`)) act('Remove', () => req(`/api/team/${m.id}`, { method: 'DELETE' }).then(() => `${m.name} removed from this company.`)); }}>Remove</button>
+              <button className="row-action" onClick={async () => { if (await confirmDialog({ title: `Remove ${m.name}?`, message: `${m.name} will lose access to this company. Their records stay.`, confirmLabel: 'Remove', danger: true })) act('Remove', () => req(`/api/team/${m.id}`, { method: 'DELETE' }).then(() => `${m.name} removed from this company.`)); }}>Remove</button>
               {branches.length > 0 && (
                 <span style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
                   {branches.map(b => {
