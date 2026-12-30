@@ -600,7 +600,7 @@ button.danger,.row-action.danger{border-color:#efc9bf;background:#fdf3f0}
 @media print{.payment-summary{display:none}}
 
 /* ============ Phase N: graphs + elegant 3D depth (colour scheme unchanged) ============ */
-:root{--graph-sales:var(--brand-primary,#405c3d);--graph-collected:#7fae7a;--graph-expenses:#c9937a;--graph-pending:#d9a441;--graph-overdue:#b4552d;--depth-shadow:0 1px 2px rgba(32,41,32,.05),0 10px 28px -12px rgba(32,41,32,.16);--depth-shadow-hover:0 2px 4px rgba(32,41,32,.06),0 22px 44px -16px rgba(32,41,32,.26)}
+:root{--graph-sales:#c98f2e;--graph-collected:#4d7a52;--graph-expenses:#c9937a;--graph-pending:#d9a441;--graph-overdue:#b4552d;--depth-shadow:0 1px 2px rgba(32,41,32,.05),0 10px 28px -12px rgba(32,41,32,.16);--depth-shadow-hover:0 2px 4px rgba(32,41,32,.06),0 22px 44px -16px rgba(32,41,32,.26)}
 .panel,.stat-card,.quick-card{box-shadow:var(--depth-shadow)}
 .panel{transition:box-shadow .35s ease,transform .35s ease}
 .graph-panel:hover{box-shadow:var(--depth-shadow-hover)}
@@ -676,8 +676,8 @@ tbody tr:hover{background:color-mix(in srgb,var(--brand-accent,#c5dda9) 13%,tran
 .dot-paid{background:#4d7a52}.dot-partial{background:var(--graph-pending)}.dot-unpaid{background:#c9c2ae}.dot-overdue{background:var(--graph-overdue)}
 .graph-trend{position:relative}
 .graph-trend svg{width:100%;height:auto;display:block}
-.graph-stop-a{stop-color:color-mix(in srgb,var(--brand-primary,#405c3d) 30%,transparent)}
-.graph-stop-b{stop-color:color-mix(in srgb,var(--brand-primary,#405c3d) 2%,transparent)}
+.graph-stop-a{stop-color:color-mix(in srgb,var(--graph-sales) 30%,transparent)}
+.graph-stop-b{stop-color:color-mix(in srgb,var(--graph-sales) 2%,transparent)}
 .graph-area{animation:graph-fade 1s ease .25s both}
 .graph-line{fill:none;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:1;stroke-dashoffset:1;animation:graph-draw 1.25s cubic-bezier(.4,0,.2,1) forwards}
 .graph-line-sales{stroke:var(--graph-sales)}

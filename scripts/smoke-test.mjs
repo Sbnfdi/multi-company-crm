@@ -4320,6 +4320,13 @@ try {
     readdirSync(new URL('../src', import.meta.url)).filter(f => /\.(jsx|js)$/.test(f))
       .every(f => !/\b(Sparkles|Sparkle|Wand2?|Bot|Brain|Cpu|Stars)\b/.test(readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8'))),
     'ai icons');
+  check('overview trend graph: sales yellow + collected green like other overview graphs, fill/legend/tooltip consistent',
+    settingsCss.includes('--graph-sales:#c98f2e;--graph-collected:#4d7a52')
+    && settingsCss.includes('.graph-stop-a{stop-color:color-mix(in srgb,var(--graph-sales) 30%,transparent)}')
+    && settingsCss.includes('.dot-sales{background:var(--graph-sales)}.dot-collected{background:var(--graph-collected)}')
+    && settingsCss.includes('.graph-line-sales{stroke:var(--graph-sales)}')
+    && settingsCss.includes('.graph-line-collected{stroke:var(--graph-collected)'),
+    'trend graph colours');
   const { auditSrc } = await import('./scope-audit.mjs');
   const scopeIssues = auditSrc(new URL('../src', import.meta.url).pathname);
   check('src scope/TDZ audit: no undefined identifiers, no render-time TDZ',
