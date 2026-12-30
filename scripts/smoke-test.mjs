@@ -4168,7 +4168,7 @@ try {
   check('sidebar: company card, quick rows, no workspace modules card, profile sign-out, real badges only',
     wsSrc.includes('ChevronsUpDown') && wsSrc.includes('nav-quick-item')
     && !wsSrc.includes('side-workspace-card') && !wsSrc.includes('modules on')
-    && wsSrc.includes('MoreHorizontal') && !wsSrc.includes('GB of')
+    && wsSrc.includes('sign-out-button') && !wsSrc.includes('MoreHorizontal') && !wsSrc.includes('GB of')
     && wsSrc.includes("Invoices:data.invoices.filter") && wsSrc.includes('mobile-nav'),
     'sidebar cards/badges');
   check('sidebar accordion toggle: re-click collapses, all-closed remembered, collapsed rail expands',
@@ -4183,6 +4183,18 @@ try {
     && settingsCss.includes('.nav-group-head{height:38px;font-size:13px'),
     'sidebar polish');
 
+  check('sign-out: one entry, clear sidebar button, in-app confirm popup, topbar avatar mobile-only',
+    wsSrc.includes('className="sign-out-button"') && wsSrc.includes('onClick={askSignOut}')
+    && wsSrc.includes("t('Are you sure you want to sign out?')") && wsSrc.includes("t('No, stay')") && wsSrc.includes("t('Yes, sign out')")
+    && wsSrc.includes('role="alertdialog"') && !wsSrc.includes('handleLogout')
+    && (wsSrc.match(/onClick=\{askSignOut\}/g)||[]).length===2
+    && settingsCss.includes('.top-avatar{display:none}') && settingsCss.includes('@media(max-width:800px){\n  .top-avatar{display:grid')
+    && settingsCss.includes('.sign-out-modal{width:min(420px'),
+    'sign-out confirm');
+  check('sidebar never collapses: no collapse button/state/rail, desktop always expanded',
+    !wsSrc.includes('collapsed') && !wsSrc.includes('PanelLeft') && !wsSrc.includes('side-collapse')
+    && !settingsCss.includes('sidebar-collapsed') && wsSrc.includes('mobile-nav'),
+    'no sidebar collapse');
   check('invoice view fast: prefetch on hover/touch, detail cache, instant skeleton, parallel server detail',
     wsSrc.includes('prefetchDocument') && wsSrc.includes('onTouchStart={()=>onPrefetch?.(i)}')
     && wsSrc.includes('doc-modal-skeleton') && wsSrc.includes('docCacheRef')
