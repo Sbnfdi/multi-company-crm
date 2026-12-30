@@ -1161,3 +1161,64 @@ label:has(>input[type=checkbox]),label:has(>input[type=radio]){cursor:pointer}
 @media (prefers-reduced-motion:reduce){
   .settings-card-body,.settings-card-chevron,.switch-input::after{transition:none}
 }
+
+/* ============================================================
+   Sidebar accordion layout (reference 2026-12-30): brand row,
+   company card, accordion groups with guide line, quick rows,
+   workspace card, profile footer. Existing colours unchanged
+   (deep-ink sidebar, cream, brand accents).
+   ============================================================ */
+.side-brand{padding:2px 8px 16px;gap:9px}
+.side-brand-sep{width:1px;height:18px;background:var(--sidebar-line);flex:none}
+.side-tag{display:inline-block;background:none;border:0;padding:0;margin:0;color:#9aa79b;font-size:12px;letter-spacing:.02em;text-transform:none;font-weight:650;white-space:nowrap}
+.side-collapse{margin-inline-start:auto;border:0;background:transparent;color:#9aa79b;display:grid;place-items:center;width:30px;height:30px;border-radius:8px;flex:none}
+.side-collapse:hover{background:rgba(255,255,255,.07);color:#fff}
+.org-switch{border-radius:12px;padding:11px 12px}
+.org-icon{width:36px;height:36px;border-radius:10px;font-size:14px}
+.org-label b{font-size:13.5px}
+.org-label small{font-size:11px}
+.company-pop{top:118px}
+.nav-section{padding:16px 0 0;max-height:none;overflow-y:auto;flex:0 1 auto}
+.nav-group{margin-bottom:2px}
+.nav-group-head{width:100%;height:42px;border:0;background:transparent;border-radius:10px;display:flex;align-items:center;gap:11px;padding:0 12px;color:#cfd8cc;font-size:13.5px;font-weight:700;text-align:start;position:relative;transition:background .2s,color .2s}
+.nav-group-head svg{flex:none;opacity:.9}
+.nav-group-head span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nav-group-head:hover{background:rgba(255,255,255,.06);color:#fff}
+.nav-group.open>.nav-group-head{background:rgba(255,255,255,.09);color:#fff}
+.nav-group.open>.nav-group-head:before{content:'';position:absolute;inset-inline-start:-14px;top:8px;bottom:8px;width:3px;border-radius:3px;background:var(--brand-accent)}
+.nav-group-chevron{transition:transform .28s var(--ease);transform:rotate(-90deg);opacity:.75}
+[dir="rtl"] .nav-group-chevron{transform:rotate(90deg)}
+.nav-group.open .nav-group-chevron{transform:rotate(0)}
+.nav-group-body{display:grid;grid-template-rows:0fr;transition:grid-template-rows .32s var(--ease)}
+.nav-group.open .nav-group-body{grid-template-rows:1fr}
+.nav-items{overflow:hidden;min-height:0;margin-inline-start:20px;padding-inline-start:10px;border-inline-start:1px solid var(--sidebar-line)}
+.nav-items .nav-item{height:37px;font-size:13px;padding:0 10px;margin:1px 0}
+.nav-items .nav-item.active:before{display:none}
+.nav-quick{margin-top:16px;padding-top:14px;border-top:1px solid var(--sidebar-line);display:grid;gap:2px}
+.nav-quick-item{height:40px;border:0;background:transparent;border-radius:10px;display:flex;align-items:center;gap:11px;padding:0 12px;color:#cfd8cc;font-size:13.5px;font-weight:650;text-align:start;transition:background .2s,color .2s}
+.nav-quick-item svg{flex:none;opacity:.9}
+.nav-quick-item:hover{background:rgba(255,255,255,.06);color:#fff}
+.nav-quick-item.active{background:linear-gradient(120deg,color-mix(in srgb,var(--brand-primary) 82%,#000),color-mix(in srgb,var(--brand-primary) 58%,#1a241c));color:#fff;box-shadow:0 8px 20px -10px color-mix(in srgb,var(--brand-primary) 80%,#000)}
+.side-workspace-card{margin:14px 2px 4px;padding:13px 14px;border:1px solid var(--sidebar-line);border-radius:12px;background:rgba(255,255,255,.045)}
+.side-workspace-top{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.side-workspace-top b{font-size:12.5px;color:#f2f4ec}
+.side-workspace-top span{font-size:11px;color:#9aa79b;font-weight:650;white-space:nowrap}
+.side-workspace-bar{height:6px;border-radius:99px;background:rgba(255,255,255,.14);margin:10px 0 8px;overflow:hidden}
+.side-workspace-bar i{display:block;height:100%;border-radius:99px;background:var(--brand-accent);transition:width .4s var(--ease)}
+.side-workspace-card small{font-size:11px;color:#8b978c}
+.sidebar .profile{padding:10px 4px 2px;gap:10px}
+.sidebar .profile-avatar{width:34px;height:34px;font-size:11px}
+.profile-data b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.profile-data small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.more-button{border:0;background:transparent;color:#9aa79b;display:grid;place-items:center;width:30px;height:30px;border-radius:8px;flex:none}
+.more-button:hover{background:rgba(255,255,255,.07);color:#fff}
+/* collapsed icon rail: group + quick icons only */
+.sidebar-collapsed .side-brand-sep,.sidebar-collapsed .side-tag,.sidebar-collapsed .side-collapse,
+.sidebar-collapsed .nav-group-head span,.sidebar-collapsed .nav-group-chevron,.sidebar-collapsed .nav-group-body,
+.sidebar-collapsed .nav-quick-item span,.sidebar-collapsed .side-workspace-card,.sidebar-collapsed .more-button{display:none}
+.sidebar-collapsed .nav-group-head,.sidebar-collapsed .nav-quick-item{justify-content:center;padding:0}
+.sidebar-collapsed .nav-group.open>.nav-group-head:before{inset-inline-start:-10px}
+.sidebar-collapsed .side-brand{justify-content:center;padding-inline:0}
+@media (prefers-reduced-motion:reduce){
+  .nav-group-body,.nav-group-chevron,.side-workspace-bar i{transition:none}
+}

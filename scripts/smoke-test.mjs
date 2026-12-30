@@ -4155,6 +4155,24 @@ try {
     && settingsCss.includes('.settings-card-body{display:grid;grid-template-rows:0fr'),
     'settings controls css');
 
+  // Sidebar accordion layout (2026-12-30, Abdullah reference): accordion
+  // groups one-open + active auto-expand + remembered, company card with
+  // switch chevrons, Settings/Reports/Help quick rows, honest workspace
+  // card (real modules-on bar, no fake storage), profile footer sign-out,
+  // collapsed rail + mobile nav preserved, existing colours unchanged.
+  check('sidebar accordion: groups one-open, active auto-expand, remembered, aria',
+    wsSrc.includes('nav-group-head') && wsSrc.includes('aria-expanded={open}')
+    && wsSrc.includes('fieldnote-nav-group') && wsSrc.includes('navGroupIcons')
+    && settingsCss.includes('.nav-group-body{display:grid;grid-template-rows:0fr')
+    && settingsCss.includes('.nav-items{') && settingsCss.includes('border-inline-start:1px solid var(--sidebar-line)'),
+    'sidebar accordion');
+  check('sidebar: company card, quick rows, workspace card, profile sign-out, real badges only',
+    wsSrc.includes('ChevronsUpDown') && wsSrc.includes('nav-quick-item')
+    && wsSrc.includes('side-workspace-card') && wsSrc.includes('modules on')
+    && wsSrc.includes('MoreHorizontal') && !wsSrc.includes('GB of')
+    && wsSrc.includes("Invoices:data.invoices.filter") && wsSrc.includes('mobile-nav'),
+    'sidebar cards/badges');
+
   const { auditSrc } = await import('./scope-audit.mjs');
   const scopeIssues = auditSrc(new URL('../src', import.meta.url).pathname);
   check('src scope/TDZ audit: no undefined identifiers, no render-time TDZ',
