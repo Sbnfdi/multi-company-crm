@@ -1304,3 +1304,157 @@ label:has(>input[type=checkbox]),label:has(>input[type=radio]){cursor:pointer}
 .confirm-dialog p{white-space:pre-line}
 .confirm-dialog-input{width:100%;min-height:46px;margin-top:16px;border:1px solid #ddd8c8;border-radius:11px;background:#fff;padding:11px 13px;font-size:14px;color:#202920;outline:0}
 .confirm-dialog-input:focus{border-color:var(--brand-primary,#405c3d);box-shadow:0 0 0 3px color-mix(in srgb,var(--brand-accent) 35%,transparent)}
+
+/* ---------- Global form controls + panel alignment (2026-12-30) ----------
+   Abdullah screenshot: Serial & Batch panel inputs/selects were plain
+   browser defaults (only .work-field/.ops-form/.settings-fields
+   descendants were styled), expiry chips truncated, Search was bare
+   text. Fix system-wide: a zero-specificity (:where) base so every
+   input/select/textarea matches the modern system style, while every
+   existing class-scoped rule still wins. Plus aligned ops-form grid,
+   chip overflow fix, readable row text, and the previously undefined
+   ops-empty / sf-pay-choice / doc-zatca / payment-note-field /
+   invoice-danger-actions / contact-detail-modal classes. */
+:where(input:not([type=checkbox]):not([type=radio]):not([type=color]):not([type=file]):not([type=range]):not([type=hidden]),select,textarea){
+  min-height:42px;max-width:100%;box-sizing:border-box;padding:0 13px;
+  border:1px solid var(--line,#e6e1d4);border-radius:11px;background:#fff;
+  color:var(--ink,#202920);font-size:13.5px;line-height:1.45;outline:0;
+  transition:border-color .18s,box-shadow .18s}
+:where(textarea){padding:11px 13px;min-height:84px;resize:vertical}
+:where(input,textarea)::placeholder{color:var(--faint,#98a198)}
+:where(input:not([type=checkbox]):not([type=radio]),select,textarea):focus{
+  border-color:color-mix(in srgb,var(--brand-primary,#405c3d) 60%,var(--line,#e6e1d4));
+  box-shadow:0 0 0 4px color-mix(in srgb,var(--brand-accent,#c5dda9) 32%,transparent)}
+:where(input,select,textarea):disabled{background:var(--paper-2,#efece3);color:var(--muted,#6f7a70);cursor:not-allowed}
+/* Modern select chevron everywhere (native arrow looked unstyled). */
+.app-shell select,.public-shell select,.auth-shell select,.work-modal select,.doc-modal select{
+  appearance:none;-webkit-appearance:none;padding-inline-end:36px;cursor:pointer;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%236f7a70' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 12px center;background-size:14px}
+[dir=rtl] .app-shell select,[dir=rtl] .public-shell select,[dir=rtl] .work-modal select{background-position:left 12px center}
+/* Icon-in-field composites keep their borderless inner input. */
+.input-wrap input,.top-search input,.searchbox input,.scan-panel input{
+  min-height:0;padding:0;border:0;background:transparent;box-shadow:none}
+.settings-search input{padding:0;border:0;background:transparent;box-shadow:none}
+.sf-honeypot{min-height:0!important;padding:0;border:0}
+.sf-qty input{min-height:44px;height:44px}
+.store-card input{min-height:38px}
+
+/* Chips/pills: never truncate (base overflow:hidden + flex shrink
+   clipped "Expired: 0 batch(es)…"); wrap instead. */
+.status-pill,.countdown-chip{overflow:visible;text-overflow:clip;min-width:0;max-width:100%;
+  white-space:normal;line-height:1.35;padding:5px 11px}
+.status-pill:before{margin-inline-end:6px;margin-right:0}
+
+/* Panel headings: consistent gap, readable description measure. */
+.panel-heading{gap:14px;align-items:flex-start}
+.panel-heading p{line-height:1.6;max-width:74ch;margin-top:2px}
+.panel-heading>.status-pill{flex:none;margin-top:4px}
+
+/* ops-form: aligned grid instead of uneven natural-width flex row.
+   Applies to Recurring, Commissions, Saudi HR, Online payments,
+   ZATCA Phase 2 and every Phase A/B/C ops panel. */
+.ops-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));
+  gap:12px;align-items:end;margin:14px 0}
+.ops-form>*{min-width:0}
+.ops-form input,.ops-form select,.ops-form textarea{width:100%}
+.ops-form .work-field{margin:0}
+.ops-form>label:not(.work-field):not(.recurring-check):not(.settings-check){
+  display:grid;gap:6px;font-size:12px;font-weight:750;color:var(--ink-2,#3d4741);letter-spacing:.02em}
+.ops-form .modal-note,.ops-form .ops-msg,.ops-form .countdown-chip{grid-column:1/-1;justify-self:start}
+.ops-form .primary-action,.ops-form .row-action,.ops-form .quiet-action{justify-self:start}
+.recurring-check{min-height:42px;align-self:end}
+
+/* Previously undefined classes (unstyled empty/info text etc.). */
+.ops-empty{margin:10px 0;padding:11px 14px;border:1px solid var(--line-2,#efe9db);
+  border-radius:11px;background:color-mix(in srgb,var(--paper,#f6f4ee) 55%,#fff);
+  color:var(--ink-2,#3d4741);font-size:13px;line-height:1.65;overflow-wrap:anywhere}
+.ops-empty code{background:var(--paper-2,#efece3);border:1px solid var(--line,#e6e1d4);
+  border-radius:6px;padding:1px 6px;font-size:12px;overflow-wrap:anywhere}
+ol.ops-empty{padding-inline-start:34px}
+ol.ops-empty li{margin:3px 0}
+.sf-pay-choice{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0}
+.sf-pay-choice label{display:inline-flex;align-items:center;gap:8px;min-height:44px;
+  padding:9px 14px;border:1px solid var(--line,#e6e1d4);border-radius:12px;background:#fff;
+  font-size:13.5px;font-weight:650;cursor:pointer}
+.doc-zatca{flex-wrap:wrap}
+.payment-note-field{display:grid;gap:6px;font-size:12px;font-weight:750;color:var(--ink-2,#3d4741)}
+.invoice-danger-actions{flex-wrap:wrap;gap:10px}
+.contact-detail-modal{width:min(560px,calc(100vw - 24px))}
+
+/* Serial & batch tracking panel (screenshot fix): sectioned layout,
+   full-text expiry badges, aligned search/mode rows. */
+.tracking-panel .panel-heading{margin-bottom:4px}
+.tracking-badges{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0 4px}
+.tracking-badge{display:grid;gap:2px;padding:11px 14px;border-radius:13px;border:1px solid transparent;min-width:0}
+.tracking-badge b{font-size:13.5px;font-weight:800;line-height:1.35}
+.tracking-badge span{font-size:12.5px;font-weight:650;line-height:1.4;overflow-wrap:anywhere}
+.tracking-badge.is-ok{background:#e5f2e7;color:#256b42;border-color:#cfe6d4}
+.tracking-badge.is-alert{background:#fbe9e3;color:#9c3d27;border-color:#f3d2c6}
+.tracking-badge.is-soon{background:#faf0da;color:#8a5d14;border-color:#f0dfba}
+.tracking-section{margin-top:20px;padding-top:18px;border-top:1px solid var(--line-2,#efe9db)}
+.tracking-section-head{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;justify-content:space-between;margin-bottom:12px}
+.tracking-section-head h3{font-size:17px;font-weight:750;letter-spacing:-.02em;margin:4px 0 0;color:var(--ink,#202920)}
+.tracking-section-head p{color:var(--muted,#6f7a70);font-size:13px;line-height:1.6;margin:4px 0 0;max-width:74ch}
+.tracking-search{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center;
+  flex:1 1 340px;max-width:560px;margin:0}
+.tracking-search input{width:100%;min-width:0}
+.tracking-search .row-action,.tracking-search .primary-action{min-height:42px;white-space:nowrap}
+.tracking-section>.tracking-search{max-width:640px}
+.tracking-mode-row{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) auto;
+  gap:12px;align-items:end}
+.tracking-field{display:grid;gap:6px;min-width:0;font-size:12px;font-weight:750;
+  color:var(--ink-2,#3d4741);letter-spacing:.02em}
+.tracking-field select{width:100%;min-width:0}
+.tracking-mode-row .primary-action{min-height:42px;white-space:nowrap}
+.tracking-panel .ops-empty{margin:0}
+.tracking-panel .note,.tracking-panel>.ops-msg{margin-top:14px}
+.scan-result{font-size:13px;line-height:1.55;padding:12px 14px;margin-top:12px;
+  border:1px solid var(--line-2,#efe9db);border-radius:12px;
+  background:color-mix(in srgb,var(--paper,#f6f4ee) 55%,#fff)}
+.scan-result span{color:var(--ink-2,#3d4741);font-size:13px}
+.scan-result small{color:var(--muted,#6f7a70);font-size:12px}
+.scan-error{font-size:13px;font-weight:650;color:#9c3d27;margin:12px 0 0;
+  padding:11px 14px;border:1px solid #f3d2c6;border-radius:11px;background:#fdf3f0}
+@media(max-width:800px){
+  .tracking-badges{grid-template-columns:minmax(0,1fr)}
+  .tracking-mode-row{grid-template-columns:minmax(0,1fr)}
+  .tracking-mode-row .primary-action{width:100%}
+  .tracking-search{flex-basis:100%;max-width:none}
+}
+@media(max-width:430px){
+  .tracking-search{grid-template-columns:minmax(0,1fr)}
+  .tracking-search .row-action,.tracking-search .primary-action{width:100%}
+}
+
+/* Readable row text (Abdullah: inventory rows too small to see).
+   Primary 14px semibold, secondary 12.5px darker muted, numbers
+   14px semibold tabular — system-wide, headers unchanged. */
+.record-main b{font-size:14px;font-weight:700;line-height:1.4;color:var(--ink,#202920)}
+.record-main small{font-size:12.5px;line-height:1.5;color:#5c665c}
+.record-value{font-size:14px;font-weight:750;font-variant-numeric:tabular-nums}
+.live-person b{font-size:14px;font-weight:700}
+.live-person small{font-size:12.5px;color:#5c665c}
+.inventory-product{gap:11px}
+.inventory-product i{width:34px;height:34px;border-radius:10px;flex:none}
+.inventory-product b{font-size:14px;font-weight:700;line-height:1.4;color:var(--ink,#202920);
+  white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+.inventory-meta{gap:3px}
+.inventory-meta b{font-size:13px;font-weight:700;color:var(--ink-2,#3d4741);
+  white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+.inventory-meta small{font-size:12.5px;color:#5c665c;
+  white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+.inventory-qty{gap:6px}
+.inventory-qty b{font-size:14px;font-weight:750;color:var(--ink,#202920);font-variant-numeric:tabular-nums}
+.inventory-qty small{font-size:12.5px;font-weight:600;color:#5c665c}
+.inventory-price .record-value{font-size:14px}
+.inv-margin{font-size:11.5px}
+.inventory-row{min-height:64px}
+.live-row time,.record-date{font-size:12px;color:#5c665c}
+.inbox-status b{font-size:14px;font-weight:700}
+.inbox-status small{font-size:12.5px;color:#5c665c}
+.invoice-balance>b{font-size:14px;font-weight:750;font-variant-numeric:tabular-nums}
+.invoice-balance small{font-size:12px;font-weight:650;color:#8a5d14}
+.payment-history-row b{font-size:14px;font-weight:700}
+.payment-history-row small{font-size:12.5px;color:#5c665c}
+.installment-row{font-size:13.5px}

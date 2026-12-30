@@ -2003,6 +2003,21 @@ try {
     && bMain.includes('600 - (Date.now()') && bMain.includes('fn-done')
     && !bMain.includes('three') && !bHtml.includes('OrbitalScene'),
     'preloader audit');
+  const gCss = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const gTracking = readFileSync(new URL('../src/Tracking.jsx', import.meta.url), 'utf8');
+  check('global-controls: zero-specificity base styles every input/select/textarea + select chevron, composites reset',
+    gCss.includes(':where(input:not([type=checkbox])') && gCss.includes('min-height:42px')
+    && gCss.includes('.app-shell select') && gCss.includes('appearance:none')
+    && gCss.includes('.input-wrap input,.top-search input') && gCss.includes('.sf-honeypot{min-height:0'),
+    'css audit');
+  check('panel-alignment: tracking badges full-text, chips never truncate, ops-form grid, ops-empty defined, readable row text',
+    gTracking.includes('tracking-badge') && gTracking.includes('tracking-section')
+    && !gTracking.includes('panel-heading lower') && !gTracking.includes('className="small-link" type="submit"')
+    && gCss.includes('.status-pill,.countdown-chip{overflow:visible')
+    && gCss.includes('.ops-form{display:grid') && gCss.includes('.ops-empty{')
+    && gCss.includes('.inventory-product b{font-size:14px') && gCss.includes('.inventory-meta small{font-size:12.5px')
+    && gCss.includes('.record-main b{font-size:14px'),
+    'css audit');
   check('blank-guard: top-level RootErrorBoundary wraps App in main.jsx',
     bMain.includes('RootErrorBoundary') && bMain.includes('<App />'),
     'main audit');

@@ -66,9 +66,9 @@ export default function TrackingPanel({ req, products, canManage, onChanged }) {
 
       {summary && (
         <div className="tracking-badges" role="status" aria-label="Expiry summary">
-          <span className={`status-pill ${summary.expired.batches ? 'negotiation' : 'won'}`}>Expired: {summary.expired.batches} batch(es), {summary.expired.quantity} units</span>
-          <span className={`status-pill ${summary.within7.batches ? 'negotiation' : 'won'}`}>Expires ≤7 days: {summary.within7.batches} batch(es), {summary.within7.quantity} units</span>
-          <span className="status-pill proposal">Expires ≤30 days: {summary.within30.batches} batch(es), {summary.within30.quantity} units</span>
+          <span className={`tracking-badge ${summary.expired.batches ? 'is-alert' : 'is-ok'}`}><b>Expired</b><span>{summary.expired.batches} batch(es) · {summary.expired.quantity} units</span></span>
+          <span className={`tracking-badge ${summary.within7.batches ? 'is-alert' : 'is-ok'}`}><b>Expires ≤7 days</b><span>{summary.within7.batches} batch(es) · {summary.within7.quantity} units</span></span>
+          <span className="tracking-badge is-soon"><b>Expires ≤30 days</b><span>{summary.within30.batches} batch(es) · {summary.within30.quantity} units</span></span>
         </div>
       )}
       {alerts?.alerts?.length > 0 && (
@@ -85,11 +85,12 @@ export default function TrackingPanel({ req, products, canManage, onChanged }) {
         </div>
       )}
 
-      <div className="panel-heading lower">
-        <div><div className="section-overline">STOCK BY BATCH</div><h2>Batches (FEFO order)</h2></div>
+      <div className="tracking-section">
+      <div className="tracking-section-head">
+        <div><div className="section-overline">STOCK BY BATCH</div><h3>Batches (FEFO order)</h3></div>
         <form className="tracking-search" onSubmit={e => { e.preventDefault(); load(); }}>
           <input value={batchQuery} onChange={e => setBatchQuery(e.target.value)} placeholder="Search batch or product" aria-label="Search batches" />
-          <button className="small-link" type="submit">Search</button>
+          <button className="row-action" type="submit">Search</button>
         </form>
       </div>
       {batches.length ? (
@@ -105,10 +106,12 @@ export default function TrackingPanel({ req, products, canManage, onChanged }) {
             </div>
           ))}
         </div>
-      ) : <p className="ops-msg">No batch-tracked stock yet. Set a product’s tracking to “Batch / expiry”, then receive stock with a batch code and expiry date.</p>}
+      ) : <p className="ops-empty">No batch-tracked stock yet. Set a product’s tracking to “Batch / expiry”, then receive stock with a batch code and expiry date.</p>}
+      </div>
 
-      <div className="panel-heading lower">
-        <div><div className="section-overline">SERIAL LOOKUP</div><h2>Find a serial number</h2></div>
+      <div className="tracking-section">
+      <div className="tracking-section-head">
+        <div><div className="section-overline">SERIAL LOOKUP</div><h3>Find a serial number</h3></div>
       </div>
       <form className="tracking-search" onSubmit={lookupSerial}>
         <input value={serialQuery} onChange={e => setSerialQuery(e.target.value)} placeholder="Serial number, e.g. SN-1001" aria-label="Serial number" />
@@ -130,13 +133,16 @@ export default function TrackingPanel({ req, products, canManage, onChanged }) {
         </div>
       )}
 
+      </div>
+
       {canManage && (
-        <>
-          <div className="panel-heading lower">
-            <div><div className="section-overline">TRACKING MODE</div><h2>Change a product’s tracking</h2>
+        <div className="tracking-section">
+          <div className="tracking-section-head">
+            <div><div className="section-overline">TRACKING MODE</div><h3>Change a product’s tracking</h3>
               <p>Only possible while the product has zero stock on hand, so units are never stranded without serials/batches.</p></div>
           </div>
           <div className="tracking-mode-row">
+            <label className="tracking-field"><span>Product</span>
             <select value={modeProduct} aria-label="Product" onChange={e => {
               setModeProduct(e.target.value);
               const prod = (products || []).find(x => x.id === e.target.value);
@@ -146,15 +152,16 @@ export default function TrackingPanel({ req, products, canManage, onChanged }) {
               {(products || []).map(prod => (
                 <option key={prod.id} value={prod.id}>{prod.name} · {prod.tracking_mode || 'none'} · on hand {Number(prod.on_hand || 0)}</option>
               ))}
-            </select>
+            </select></label>
+            <label className="tracking-field"><span>Tracking mode</span>
             <select value={modeValue} aria-label="Tracking mode" onChange={e => setModeValue(e.target.value)}>
               <option value="none">No tracking</option>
               <option value="serial">Serial numbers</option>
               <option value="batch">Batch / expiry</option>
-            </select>
+            </select></label>
             <button className="primary-action" disabled={busy || !modeProduct} onClick={saveMode}>Save tracking mode</button>
           </div>
-        </>
+        </div>
       )}
       {note && <p className="ops-msg">{note}</p>}
     </section>
