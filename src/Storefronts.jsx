@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { confirmDialog } from './ConfirmDialog.jsx';
+import { applyLanguage } from './i18n.js';
 
 // Phase K: storefronts manager + public storefront website.
 // Every company adds its own storefront with its own separate link
@@ -333,6 +334,7 @@ export function StorefrontPublic({ slug }) {
     publicFetch(`/api/store/${encodeURIComponent(slug)}${preview ? '?preview=1' : ''}`)
       .then(d => {
         setStore(d.store); setProducts(d.products || []);
+        applyLanguage(d.store.language || 'en');
         document.title = `${d.store.name} — ${d.store.headline || 'Storefront'}`;
         if (d.store.redirectedFrom && d.store.canonicalSlug)
           window.history.replaceState({}, '', `/store/${d.store.canonicalSlug}${preview ? '?preview=1' : ''}`);

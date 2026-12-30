@@ -5,7 +5,7 @@ import {
   Save, Search, ShieldCheck, Stamp, Timer, Trash2, Users, Warehouse, X,
 } from 'lucide-react';
 import { downloadAuthed } from './PhaseA.jsx';
-import { LANGUAGES } from './i18n.js';
+import { LANGUAGES, applyLanguage } from './i18n.js';
 import { alertDialog, confirmDialog, promptDialog } from './ConfirmDialog.jsx';
 import { Approvals, Integrations, PermissionsMatrix } from './PhaseC.jsx';
 import TeamManagement from './StaffAccounts.jsx';
@@ -215,7 +215,7 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
         </div>
         <div className="form-two">
           <label className="work-field"><span>{t('Language')}</span>
-            <select value={form.language} onChange={e => set('language', e.target.value)}>
+            <select value={form.language} onChange={e => { set('language', e.target.value); applyLanguage(e.target.value); }}>
               {LANGUAGES.map(l => <option key={l.code} value={l.code}>{l.label}</option>)}
             </select>
           </label>

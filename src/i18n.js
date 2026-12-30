@@ -1,7 +1,10 @@
 // Per-company language dictionary. Keys are the English source strings.
-// Coverage: main navigation, shell, Settings screen, quote/invoice document
-// labels, Phase B/C screen headings and common actions. Deeper form labels,
-// table text and reports still render in English.
+// Base dictionary (nav/shell/settings/documents) ships in the main bundle;
+// the full-website dictionary (src/i18n-extra.js, every module's labels,
+// buttons, empty states and messages) is lazy-loaded only when Urdu/Arabic
+// is active, then applied to the whole rendered UI by applyLanguage()'s
+// DOM translator below — so no screen can be left untranslated just
+// because a component forgot to wrap a string in t().
 export const LANGUAGES = [
   { code: 'en', label: 'English', dir: 'ltr' },
   { code: 'ur', label: 'اردو (Urdu)', dir: 'rtl' },
@@ -100,11 +103,231 @@ const ar = {
   'Test connection': 'اختبار الاتصال', 'Remove saved keys': 'إزالة المفاتيح المحفوظة',
 };
 
-const dictionaries = { ur, ar };
+const dictionaries = { ur: { ...ur }, ar: { ...ar } };
+let extraLoaded = false;
+export function registerExtraDictionaries(extra) {
+  if (!extra || extraLoaded) return;
+  extraLoaded = true;
+  for (const code of ['ur', 'ar']) Object.assign(dictionaries[code], extra[code] || {});
+}
+export function dictionarySize(language) {
+  return Object.keys(dictionaries[language] || {}).length;
+}
+
+// Dynamic strings (counts, periods, amounts) that exact-match lookup
+// cannot cover. Each pattern captures the variable part.
+const PATTERNS = {
+  ur: [
+    [/^LAST (\d+) DAYS$/, m => `پچھلے ${m[1]} دن`],
+    [/^(\d+) days$/, m => `${m[1]} دن`],
+    [/^(\d+) day$/, m => `${m[1]} دن`],
+    [/^(\d+) sold$/, m => `${m[1]} فروخت`],
+    [/^Collected \((\d+)d\)$/, m => `وصول شدہ (${m[1]} دن)`],
+    [/^(.+) pending$/, m => `${m[1]} زیرِ التوا`],
+    [/^Search (.+)…$/, m => `${translateText(m[1], 'ur')} تلاش کریں…`],
+    [/^Search (.+)$/, m => `${translateText(m[1], 'ur')} تلاش کریں`],
+    [/^Open (.+)$/, m => `${translateText(m[1], 'ur')} کھولیں`],
+    [/^Add (.+)$/, m => `${translateText(m[1], 'ur')} شامل کریں`],
+    [/^New (.+)$/, m => `نیا ${translateText(m[1], 'ur')}`],
+    [/^Edit (.+)$/, m => `${translateText(m[1], 'ur')} میں ترمیم کریں`],
+    [/^Loading (.+)…$/, m => `${translateText(m[1], 'ur')} لوڈ ہو رہا ہے…`],
+    [/^No (.+) yet$/, m => `ابھی کوئی ${translateText(m[1], 'ur')} نہیں`],
+    [/^(.+) left$/, m => `${m[1]} باقی`],
+    [/^(.+) overdue$/, m => `${m[1]} واجب الادا`],
+    [/^Delete (.+) permanently\?$/, m => `${m[1]} مستقل طور پر حذف کریں؟`],
+    [/^Archive "(.+)"\?$/, m => `"${m[1]}" محفوظ کریں؟`],
+    [/^Delete contact "(.+)"\?$/, m => `رابطہ "${m[1]}" حذف کریں؟`],
+    [/^Cancel installment plan (.+)\?$/, m => `قسطوں کا منصوبہ ${m[1]} منسوخ کریں؟`],
+    [/^Close accounting period (.+)\?$/, m => `اکاؤنٹنگ مدت ${m[1]} بند کریں؟`],
+    [/^Due (.+)$/, m => `آخری تاریخ ${m[1]}`],
+    [/^Closed (.+)$/, m => `بند ${m[1]}`],
+    [/^Expired (.+)$/, m => `میعاد ختم ${m[1]}`],
+    [/^Graphs could not load — (.+)$/, m => `گراف لوڈ نہیں ہو سکے — ${m[1]}`],
+    [/^Link copied: (.+)$/, m => `لنک نقل ہو گیا: ${m[1]}`],
+    [/^Low stock: (.+)$/, m => `کم اسٹاک: ${m[1]}`],
+    [/^Installment schedule (.+)$/, m => `قسطوں کا شیڈول ${m[1]}`],
+    [/^Countdown re-applied to (\d+) unpaid invoice\(s\)\.$/, m => `کاؤنٹ ڈاؤن ${m[1]} غیر ادا شدہ انوائسز پر دوبارہ لاگو ہو گیا۔`],
+    [/^Delete (.+)$/, m => `${translateText(m[1], 'ur')} حذف کریں`],
+  ],
+  ar: [
+    [/^LAST (\d+) DAYS$/, m => `آخر ${m[1]} يوم`],
+    [/^(\d+) days$/, m => `${m[1]} يوم`],
+    [/^(\d+) day$/, m => `${m[1]} يوم`],
+    [/^(\d+) sold$/, m => `بيع ${m[1]}`],
+    [/^Collected \((\d+)d\)$/, m => `المحصّل (${m[1]} يوم)`],
+    [/^(.+) pending$/, m => `${m[1]} قيد الانتظار`],
+    [/^Search (.+)…$/, m => `ابحث في ${translateText(m[1], 'ar')}…`],
+    [/^Search (.+)$/, m => `ابحث في ${translateText(m[1], 'ar')}`],
+    [/^Open (.+)$/, m => `افتح ${translateText(m[1], 'ar')}`],
+    [/^Add (.+)$/, m => `أضف ${translateText(m[1], 'ar')}`],
+    [/^New (.+)$/, m => `${translateText(m[1], 'ar')} جديد`],
+    [/^Edit (.+)$/, m => `تعديل ${translateText(m[1], 'ar')}`],
+    [/^Loading (.+)…$/, m => `جارٍ تحميل ${translateText(m[1], 'ar')}…`],
+    [/^No (.+) yet$/, m => `لا يوجد ${translateText(m[1], 'ar')} بعد`],
+    [/^(.+) left$/, m => `المتبقي ${m[1]}`],
+    [/^(.+) overdue$/, m => `${m[1]} متأخر`],
+    [/^Delete (.+) permanently\?$/, m => `حذف ${m[1]} نهائيًا؟`],
+    [/^Archive "(.+)"\?$/, m => `أرشفة "${m[1]}"؟`],
+    [/^Delete contact "(.+)"\?$/, m => `حذف جهة الاتصال "${m[1]}"؟`],
+    [/^Cancel installment plan (.+)\?$/, m => `إلغاء خطة الأقساط ${m[1]}؟`],
+    [/^Close accounting period (.+)\?$/, m => `إغلاق الفترة المحاسبية ${m[1]}؟`],
+    [/^Due (.+)$/, m => `يستحق ${m[1]}`],
+    [/^Closed (.+)$/, m => `مغلق ${m[1]}`],
+    [/^Expired (.+)$/, m => `منتهي الصلاحية ${m[1]}`],
+    [/^Graphs could not load — (.+)$/, m => `تعذّر تحميل الرسوم — ${m[1]}`],
+    [/^Link copied: (.+)$/, m => `تم نسخ الرابط: ${m[1]}`],
+    [/^Low stock: (.+)$/, m => `مخزون منخفض: ${m[1]}`],
+    [/^Installment schedule (.+)$/, m => `جدول الأقساط ${m[1]}`],
+    [/^Countdown re-applied to (\d+) unpaid invoice\(s\)\.$/, m => `أُعيد تطبيق العدّ التنازلي على ${m[1]} فاتورة غير مدفوعة.`],
+    [/^Delete (.+)$/, m => `حذف ${translateText(m[1], 'ar')}`],
+  ],
+};
+
+export function translateText(text, language) {
+  if (!text || language === 'en' || !dictionaries[language]) return text;
+  const dict = dictionaries[language];
+  if (dict[text]) return dict[text];
+  for (const [re, fn] of PATTERNS[language] || []) {
+    const m = re.exec(text);
+    if (m) { try { return fn(m); } catch { return text; } }
+  }
+  return text;
+}
+
 export function translator(language) {
-  const dict = dictionaries[language] || {};
-  return key => dict[key] || key;
+  return key => translateText(key, language);
 }
 export function languageDir(language) {
   return LANGUAGES.find(l => l.code === language)?.dir || 'ltr';
+}
+
+// ---- Whole-website DOM translator -------------------------------------
+// Translates every rendered text node + placeholder/title/aria-label by
+// exact dictionary match (user data such as names only changes if it is
+// literally a UI phrase). Originals are remembered so switching back to
+// English restores the exact source text. A MutationObserver covers
+// route changes, modals, toasts and async lists. English = observer off,
+// DOM untouched (default rendering identical).
+const ATTRS = ['placeholder', 'title', 'aria-label'];
+let observer = null;
+let currentLanguage = 'en';
+const originals = new WeakMap(); // node/element -> {text} or {attr: value}
+const tracked = new Set();
+let applying = false;
+
+function remember(node, key, value) {
+  let rec = originals.get(node);
+  if (!rec) { rec = {}; originals.set(node, rec); tracked.add(node); }
+  if (!(key in rec)) rec[key] = value;
+}
+
+function translateNode(node, language) {
+  const raw = node.nodeValue;
+  if (!raw || !/[A-Za-z]{2}/.test(raw)) return;
+  const parent = node.parentElement;
+  if (!parent || parent.closest('script,style,textarea,[data-no-translate]')) return;
+  remember(node, 'text', raw);
+  const source = originals.get(node).text;
+  const trimmed = source.trim();
+  const translated = translateText(trimmed, language);
+  const next = translated === trimmed ? source : source.replace(trimmed, translated);
+  if (node.nodeValue !== next) node.nodeValue = next;
+}
+
+function translateElement(el, language) {
+  if (el.closest?.('[data-no-translate]')) return;
+  for (const attr of ATTRS) {
+    const value = el.getAttribute?.(attr);
+    if (!value || !/[A-Za-z]{2}/.test(value)) continue;
+    remember(el, attr, value);
+    const source = originals.get(el)[attr];
+    const translated = translateText(source.trim(), language);
+    if (el.getAttribute(attr) !== translated) el.setAttribute(attr, translated);
+  }
+}
+
+function translateTree(root, language) {
+  if (!root || typeof document === 'undefined') return;
+  applying = true;
+  try {
+    if (root.nodeType === 3) translateNode(root, language);
+    const scope = root.nodeType === 1 ? root : document.body;
+    if (!scope) return;
+    translateElement(scope, language);
+    scope.querySelectorAll?.('[placeholder],[title],[aria-label]').forEach(el => translateElement(el, language));
+    const walker = document.createTreeWalker(scope, window.NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) translateNode(node, language);
+  } finally { applying = false; }
+}
+
+function restoreAll() {
+  applying = true;
+  try {
+    for (const node of tracked) {
+      const rec = originals.get(node);
+      if (!rec) continue;
+      if (node.nodeType === 3 && 'text' in rec) node.nodeValue = rec.text;
+      else if (node.nodeType === 1) for (const attr of ATTRS) if (attr in rec) node.setAttribute(attr, rec[attr]);
+    }
+  } finally { applying = false; }
+}
+
+let extraPromise = null;
+function loadExtra() {
+  if (extraLoaded) return Promise.resolve();
+  if (!extraPromise) {
+    extraPromise = import('./i18n-extra.js')
+      .then(m => registerExtraDictionaries(m.default || m))
+      .catch(() => { extraPromise = null; });
+  }
+  return extraPromise;
+}
+
+export const LANGUAGE_STORAGE_KEY = 'fieldnote-language';
+export function storedLanguage() {
+  try {
+    const v = window.localStorage.getItem(LANGUAGE_STORAGE_KEY);
+    return LANGUAGES.some(l => l.code === v) ? v : 'en';
+  } catch { return 'en'; }
+}
+
+// Apply a language to the whole website: <html lang/dir> (RTL), persist
+// locally (login/public pages + next visit; company setting persists it
+// server-side per company), lazy-load the full dictionary, translate the
+// current DOM and keep translating everything React renders afterwards.
+export function applyLanguage(language) {
+  const lang = LANGUAGES.some(l => l.code === language) ? language : 'en';
+  currentLanguage = lang;
+  if (typeof document === 'undefined') return Promise.resolve(lang);
+  document.documentElement.lang = lang;
+  document.documentElement.dir = languageDir(lang);
+  try { window.localStorage.setItem(LANGUAGE_STORAGE_KEY, lang); } catch { /* private mode */ }
+  if (lang === 'en') {
+    observer?.disconnect(); observer = null;
+    restoreAll();
+    return Promise.resolve(lang);
+  }
+  const run = () => {
+    if (currentLanguage !== lang) return;
+    translateTree(document.body, lang);
+    if (!observer) {
+      let queued = false;
+      observer = new MutationObserver(mutations => {
+        if (applying || queued) return;
+        queued = true;
+        requestAnimationFrame(() => {
+          queued = false;
+          if (currentLanguage === 'en') return;
+          for (const m of mutations) {
+            if (m.type === 'characterData') translateNode(m.target, currentLanguage);
+            m.addedNodes?.forEach(n => translateTree(n, currentLanguage));
+          }
+        });
+      });
+      observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    }
+  };
+  run(); // base dictionary immediately, full dictionary when it lands
+  return loadExtra().then(() => { run(); return lang; });
 }

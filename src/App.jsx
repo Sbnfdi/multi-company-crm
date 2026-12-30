@@ -11,6 +11,7 @@ const PayPublic = lazyWithRetry(() => import('./OnlinePayments.jsx').then(m => (
   return pay ? <m.PayLinkPublic token={pay}/> : <m.PayReturnPublic attemptId={payReturn} result={result}/>;
 } })));
 import { readJsonResponse } from './api.js';
+import { applyLanguage, storedLanguage } from './i18n.js';
 import { shellLoad, shellSave, shellClear, storageGet, storageSet, storageRemove } from './cache.js';
 const prefetchWorkspace = () => { import('./CRMWorkspace.jsx').catch(() => {}); };
 
@@ -18,6 +19,7 @@ export default function App(){
  const inviteParams=new URLSearchParams(window.location.search),invitationToken=inviteParams.get('invite')||'',invitationEmail=inviteParams.get('email')||'';
  const storePath=/^\/store\/([a-z0-9][a-z0-9-]*)/i.exec(window.location.pathname),publicStore=storePath?storePath[1]:inviteParams.get('store'),publicPortal=inviteParams.get('portal'),publicSign=inviteParams.get('sign'),publicPay=inviteParams.get('pay'),publicPayReturn=inviteParams.get('payReturn'),publicPayResult=inviteParams.get('result');
  const [resetMsg,setResetMsg]=useState(''),[resetToken,setResetToken]=useState(''),[newPassword,setNewPassword]=useState('');const [token,setToken]=useState(()=>invitationToken?null:storageGet('fieldnote-token')),[user,setUser]=useState(()=>{const sh=shellLoad();return !invitationToken&&storageGet('fieldnote-token')&&sh?.user?sh.user:null}),[bootstrap,setBootstrap]=useState(()=>shellLoad()?.bootstrap||null),[showScene,setShowScene]=useState(false),[mode,setMode]=useState(()=>invitationToken?'signup':'login'),[email,setEmail]=useState(invitationEmail),[password,setPassword]=useState(''),[name,setName]=useState(''),[company,setCompany]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ useEffect(()=>{applyLanguage(storedLanguage())},[]);
  useEffect(()=>{const idle=window.requestIdleCallback||(fn=>setTimeout(fn,600));
 // Phase O: warm the serverless function + prefetch the workspace chunk while
 // the user types, so login does not pay cold-start + chunk download serially.

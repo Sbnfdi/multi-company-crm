@@ -4327,6 +4327,27 @@ try {
     && settingsCss.includes('.graph-line-sales{stroke:var(--graph-sales)}')
     && settingsCss.includes('.graph-line-collected{stroke:var(--graph-collected)'),
     'trend graph colours');
+  check('overview trend graph background: yellow/green panel + plot tint like other overview graphs',
+    settingsCss.includes('.graph-panel-trend{background:radial-gradient(560px 300px at 8% -10%,color-mix(in srgb,var(--graph-sales) 20%,transparent)')
+    && settingsCss.includes('color-mix(in srgb,var(--graph-collected) 22%,transparent)')
+    && settingsCss.includes('.graph-panel-trend .graph-trend{background:linear-gradient(120deg,color-mix(in srgb,var(--graph-sales) 13%,transparent),color-mix(in srgb,var(--graph-collected) 13%,transparent))')
+    && readFileSync(new URL('../src/OverviewGraphs.jsx', import.meta.url), 'utf8').includes('className="graph-panel-trend"'),
+    'trend graph background');
+  const i18nCov = (await import('./i18n-coverage.mjs')).coverage();
+  const i18nMod = await import('../src/i18n.js');
+  check('language whole website: ur/ar coverage >=95% unique UI strings, dictionary 1200+ entries each',
+    i18nCov.ur.uniquePct >= 95 && i18nCov.ar.uniquePct >= 95
+    && i18nCov.ur.dictionary >= 1200 && i18nCov.ar.dictionary >= 1200,
+    JSON.stringify({ ur: i18nCov.ur.uniquePct, ar: i18nCov.ar.uniquePct, dict: i18nCov.ur.dictionary }));
+  check('language runtime: dynamic patterns, english identical, applyLanguage wired app+workspace+storefront+settings',
+    i18nMod.translateText('LAST 30 DAYS', 'ur') !== 'LAST 30 DAYS'
+    && i18nMod.translateText('Delete INV-1 permanently?', 'ar') !== 'Delete INV-1 permanently?'
+    && i18nMod.translateText('Sales & collections', 'en') === 'Sales & collections'
+    && readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8').includes('applyLanguage(storedLanguage())')
+    && wsSrc.includes('applyLanguage(settings.language')
+    && readFileSync(new URL('../src/Storefronts.jsx', import.meta.url), 'utf8').includes('applyLanguage(d.store.language')
+    && settingsCss.includes('[lang="ur"] *,[lang="ar"] *{letter-spacing:0!important}'),
+    'i18n runtime');
   const { auditSrc } = await import('./scope-audit.mjs');
   const scopeIssues = auditSrc(new URL('../src', import.meta.url).pathname);
   check('src scope/TDZ audit: no undefined identifiers, no render-time TDZ',

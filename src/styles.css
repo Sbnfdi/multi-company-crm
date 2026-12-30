@@ -1556,3 +1556,18 @@ label.work-field:has(>input[type=radio])>input{order:-1}
 .settings-card-content .panel+.panel{margin-top:0!important}
 .settings-card-content .ops-panel,.settings-card-content .panel{margin:0!important}
 .ops-panel .panel-heading{margin-bottom:2px}
+
+/* Sales & collections: yellow/green background like the other Overview
+   graphs (donut paid-green / pending-yellow, compare bars) — soft yellow
+   glow top-start melting into green bottom-end over the cream panel,
+   with the plot area carrying the same tint so the chart itself sits on
+   yellow/green, not plain cream. Lines stay yellow (sales) + green
+   (collected); text contrast unchanged. */
+.graph-panel-trend{background:radial-gradient(560px 300px at 8% -10%,color-mix(in srgb,var(--graph-sales) 20%,transparent),transparent 62%),radial-gradient(620px 340px at 96% 112%,color-mix(in srgb,var(--graph-collected) 22%,transparent),transparent 64%),linear-gradient(135deg,color-mix(in srgb,var(--graph-sales) 9%,#fffdf9),#fffdf9 46%,color-mix(in srgb,var(--graph-collected) 11%,#fffdf9))}
+.graph-panel-trend .graph-trend{background:linear-gradient(120deg,color-mix(in srgb,var(--graph-sales) 13%,transparent),color-mix(in srgb,var(--graph-collected) 13%,transparent));border:1px solid color-mix(in srgb,var(--graph-collected) 16%,transparent);border-radius:16px;padding:10px 8px 2px}
+[dir="rtl"] .graph-panel-trend{background:radial-gradient(560px 300px at 92% -10%,color-mix(in srgb,var(--graph-sales) 20%,transparent),transparent 62%),radial-gradient(620px 340px at 4% 112%,color-mix(in srgb,var(--graph-collected) 22%,transparent),transparent 64%),linear-gradient(-135deg,color-mix(in srgb,var(--graph-sales) 9%,#fffdf9),#fffdf9 46%,color-mix(in srgb,var(--graph-collected) 11%,#fffdf9))}
+
+/* Urdu/Arabic: letter-spacing breaks Arabic-script joining — reset it
+   everywhere (overlines/kickers included) and keep numbers LTR-readable. */
+[lang="ur"] *,[lang="ar"] *{letter-spacing:0!important}
+[lang="ur"] .graph-axis,[lang="ar"] .graph-axis{direction:ltr}

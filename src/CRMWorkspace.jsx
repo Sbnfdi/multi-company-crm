@@ -9,7 +9,7 @@ import { cacheKey, cacheGet, cacheSet, cacheInvalidate, dedupe, optimisticInsert
 const lazyNamed=(loader,name)=>lazyWithRetry(()=>loader().then(m=>({default:m[name]})));
 const CompanySettings=lazyWithRetry(()=>import('./CompanySettings.jsx'));
 const DocumentPreview=lazyNamed(()=>import('./CompanySettings.jsx'),'DocumentPreview');
-import { translator, languageDir } from './i18n.js';
+import { translator, applyLanguage } from './i18n.js';
 import { alertDialog, confirmDialog, promptDialog } from './ConfirmDialog.jsx';
 import { BarcodeLabelModal } from './BarcodeLabels.jsx';
 import { offlineScope, isUnsynced, buildOfflineSale, enqueueSale, listQueue, removeSale, clearScope, saveCatalog, loadCatalog, syncQueue, printReceipt, registerServiceWorker, deviceId } from './offline-pos.js';
@@ -130,7 +130,7 @@ export default function CRMWorkspace({token,user,bootstrap,onSession,logout}){
  // competing with the next user action on a slow connection.
  const revalidateTimer=useRef(null);
  const revalidateSoon=useCallback(()=>{clearTimeout(revalidateTimer.current);revalidateTimer.current=setTimeout(()=>{const idle=window.requestIdleCallback||(fn=>setTimeout(fn,400));idle(()=>loadView(active,{silent:true}),{timeout:3000})},1200)},[loadView,active]);
- useEffect(()=>{activeSettings=settings;document.documentElement.lang=settings.language||'en';document.documentElement.dir=languageDir(settings.language)},[settings]);
+ useEffect(()=>{activeSettings=settings;applyLanguage(settings.language||'en')},[settings]);
  useEffect(()=>{if(bootstrap?.modules){const landing=bootstrap.landingView||landingByRole[user.role]||'Overview';const allowed=label=>label==='Overview'||(['Settings','Companies & branches'].includes(label)?['owner','admin'].includes(user.role):(bootstrap.modules||[]).find(m=>m.key===navModule[label])?.view);setActive(prev=>prev!=='Overview'&&allowed(prev)?prev:(allowed(landing)?landing:(nav.map(([l])=>l).find(allowed)||'Overview')))}if(bootstrap?.modules)return;req('/api/modules').then(x=>{setModules(x.modules||[]);const allowed=label=>label==='Overview'||(['Settings','Companies & branches'].includes(label)?['owner','admin'].includes(user.role):(x.modules||[]).find(m=>m.key===navModule[label])?.view);const landing=x.landingView||landingByRole[user.role]||'Overview';setActive(prev=>{if(prev!=='Overview'&&allowed(prev))return prev;return allowed(landing)?landing:(nav.map(([l])=>l).find(allowed)||'Overview')})}).catch(()=>setModules([]))},[req,user.companyId,user.role]);
  const modPerm=key=>(modules||[]).find(m=>m.key===key)||{};
  const canViewLabel=label=>label==='Overview'?true:['Settings','Companies & branches'].includes(label)?['owner','admin'].includes(user.role):!modules||!!modPerm(navModule[label]).view;

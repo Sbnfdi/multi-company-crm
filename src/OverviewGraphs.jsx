@@ -10,7 +10,8 @@ import { BarChart3, Package, ReceiptText, Trophy, Users } from 'lucide-react';
 
 const fmtDay = day => {
   const d = new Date(`${day}T00:00:00`);
-  return Number.isNaN(d.getTime()) ? day : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+  const lang = typeof document !== 'undefined' ? document.documentElement.lang : undefined;
+  return Number.isNaN(d.getTime()) ? day : d.toLocaleDateString(lang || undefined, { day: 'numeric', month: 'short' });
 };
 
 function useGraphs(req, days) {
@@ -157,9 +158,9 @@ function RankBars({ items, money, pendingKey }) {
   );
 }
 
-function GraphPanel({ overline, title, icon: Icon, children, wide }) {
+function GraphPanel({ overline, title, icon: Icon, children, wide, className }) {
   return (
-    <section className={`panel graph-panel${wide ? ' graph-wide' : ''}`}>
+    <section className={`panel graph-panel${wide ? ' graph-wide' : ''}${className ? ` ${className}` : ''}`}>
       <div className="panel-heading">
         <div>
           <div className="section-overline">{overline}</div>
@@ -212,7 +213,7 @@ export default function OverviewGraphs({ req, money, onOpen }) {
         <div className="graphs-grid"><div className="panel graph-panel graph-wide graph-skeleton" /><div className="panel graph-panel graph-skeleton" /><div className="panel graph-panel graph-skeleton" /></div>
       ) : data && (
         <div className="graphs-grid">
-          <GraphPanel overline={`LAST ${days} DAYS`} title="Sales & collections" icon={BarChart3} wide>
+          <GraphPanel overline={`LAST ${days} DAYS`} title="Sales & collections" icon={BarChart3} wide className="graph-panel-trend">
             {hasTrend ? (
               <>
                 <div className="graph-totals">
