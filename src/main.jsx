@@ -3,7 +3,12 @@ import { createRoot } from 'react-dom/client';
 import App from './App.jsx';
 import { RootErrorBoundary } from './ErrorBoundary.jsx';
 import { ConfirmDialogProvider } from './ConfirmDialog.jsx';
+import { installMicroInteractions } from './micro-interactions.js';
 import './styles.css';
+
+// Micro-interactions (search expand, tab glide, magnetic buttons, …):
+// guarded — polish must never break startup.
+try { installMicroInteractions(); } catch { /* noop */ }
 
 // Phase O: activate the async font stylesheet after first paint. Guarded —
 // font activation must never be able to break app startup.

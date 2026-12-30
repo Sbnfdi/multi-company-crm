@@ -47,6 +47,49 @@ export function useConfirm() {
   return { confirm: confirmDialog, alert: alertDialog, prompt: promptDialog };
 }
 
+// Hold to Confirm (2026-12-30, Abdullah's micro-interactions list):
+// destructive (danger) confirms need a deliberate press-and-hold — the
+// button fills while held and only fires at 100%. Releasing early cancels.
+// Keyboard: hold Enter/Space the same way. A plain click never deletes.
+function HoldConfirmButton({ label, onConfirm }) {
+  const [hold, setHold] = useState(0);
+  const rafRef = useRef(0);
+  const startRef = useRef(0);
+  const HOLD_MS = 900;
+  const stop = () => { cancelAnimationFrame(rafRef.current); rafRef.current = 0; setHold(0); };
+  const start = () => {
+    if (rafRef.current) return;
+    startRef.current = performance.now();
+    const tick = now => {
+      const progress = Math.min(1, (now - startRef.current) / HOLD_MS);
+      setHold(progress);
+      if (progress >= 1) { rafRef.current = 0; onConfirm(); return; }
+      rafRef.current = requestAnimationFrame(tick);
+    };
+    rafRef.current = requestAnimationFrame(tick);
+  };
+  useEffect(() => () => cancelAnimationFrame(rafRef.current), []);
+  return (
+    <button
+      type="button"
+      className="sign-out-yes is-danger hold-confirm"
+      style={{ '--hold': hold }}
+      aria-label={`${label} — press and hold to confirm`}
+      onPointerDown={e => { e.preventDefault(); start(); }}
+      onPointerUp={stop}
+      onPointerLeave={stop}
+      onPointerCancel={stop}
+      onKeyDown={e => { if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) { e.preventDefault(); start(); } }}
+      onKeyUp={e => { if (e.key === 'Enter' || e.key === ' ') stop(); }}
+      onClick={e => e.preventDefault()}
+      onContextMenu={e => e.preventDefault()}
+    >
+      <span className="hold-fill" aria-hidden="true" />
+      <span className="hold-label">{hold > 0 ? 'Keep holding…' : label}</span>
+    </button>
+  );
+}
+
 export function ConfirmDialogProvider({ children }) {
   const [queue, setQueue] = useState([]);
   const idRef = useRef(0);
@@ -120,17 +163,28 @@ export function ConfirmDialogProvider({ children }) {
                   {current.cancelLabel || t('No, cancel')}
                 </button>
               )}
-              <button
-                type="button"
-                autoFocus={current.kind === 'alert'}
-                className={`sign-out-yes${current.danger ? ' is-danger' : ''}`}
-                onClick={() => settle(current.kind === 'prompt'
-                  ? (document.querySelector('.confirm-dialog-input')?.value ?? '')
-                  : true)}
-              >
-                {current.confirmLabel || (current.kind === 'alert' ? t('OK') : t('Yes, continue'))}
-              </button>
+              {current.danger && current.kind === 'confirm' ? (
+                <HoldConfirmButton
+                  key={current.id}
+                  label={current.confirmLabel || t('Yes, continue')}
+                  onConfirm={() => settle(true)}
+                />
+              ) : (
+                <button
+                  type="button"
+                  autoFocus={current.kind === 'alert'}
+                  className="sign-out-yes"
+                  onClick={() => settle(current.kind === 'prompt'
+                    ? (document.querySelector('.confirm-dialog-input')?.value ?? '')
+                    : true)}
+                >
+                  {current.confirmLabel || (current.kind === 'alert' ? t('OK') : t('Yes, continue'))}
+                </button>
+              )}
             </div>
+            {current.danger && current.kind === 'confirm' && (
+              <span className="hold-hint">{t('Press and hold the button to confirm')}</span>
+            )}
           </div>
         </div>
       )}

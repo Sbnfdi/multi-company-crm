@@ -328,7 +328,18 @@ export function StorefrontPublic({ slug }) {
   const [store, setStore] = useState(null), [products, setProducts] = useState([]),
     [cart, setCart] = useState({}), [form, setForm] = useState({}), [msg, setMsg] = useState(''),
     [error, setError] = useState(''), [query, setQuery] = useState(''), [category, setCategory] = useState(''),
-    [busy, setBusy] = useState(false);
+    [busy, setBusy] = useState(false), [favOnly, setFavOnly] = useState(false),
+    // Liquid Heart favourites (2026-12-30): remembered on this device per store.
+    [favorites, setFavorites] = useState(() => {
+      try { return new Set(JSON.parse(localStorage.getItem(`sf-favorites-${slug}`) || '[]')); }
+      catch { return new Set(); }
+    });
+  const toggleFavorite = id => setFavorites(prev => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    try { localStorage.setItem(`sf-favorites-${slug}`, JSON.stringify([...next])); } catch { /* private mode */ }
+    return next;
+  });
   const preview = new URLSearchParams(window.location.search).get('preview') === '1';
   useEffect(() => {
     publicFetch(`/api/store/${encodeURIComponent(slug)}${preview ? '?preview=1' : ''}`)
@@ -349,7 +360,7 @@ export function StorefrontPublic({ slug }) {
   const total = items.reduce((n, [id, q]) => n + (products.find(p => p.id === id)?.sale_price || 0) * q, 0);
   const featured = products.filter(p => p.featured);
   const offers = featured.length ? featured : products.slice(0, 4);
-  const visible = products.filter(p => (!category || p.category === category)
+  const visible = products.filter(p => (!favOnly || favorites.has(p.id)) && (!category || p.category === category)
     && (!query || `${p.name} ${p.category} ${p.packSize} ${p.specification} ${p.sku || ''}`.toLowerCase().includes(query.toLowerCase())));
   const setQty = (id, q) => setCart(c => ({ ...c, [id]: Math.max(0, Math.min(10000, Number(q) || 0)) }));
   const payOnline = store.onlinePayments?.available && form.paymentMethod === 'online';
@@ -367,6 +378,23 @@ export function StorefrontPublic({ slug }) {
     finally { setBusy(false); }
   }
   const productCard = p => <article key={p.id} className="store-card sf-product">
+    <button type="button" className={`liquid-heart${favorites.has(p.id) ? ' is-fav' : ''}`}
+      aria-pressed={favorites.has(p.id)}
+      aria-label={favorites.has(p.id) ? `Remove ${p.name} from favourites` : `Save ${p.name} as favourite`}
+      title={favorites.has(p.id) ? 'Saved as favourite' : 'Save as favourite'}
+      onClick={() => toggleFavorite(p.id)}>
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <defs>
+          <clipPath id={`heart-clip-${p.id}`}>
+            <path d="M12 20.7C6.4 16.9 3 13.6 3 9.9 3 7.2 5 5 7.6 5c1.7 0 3.3.9 4.4 2.4C13.1 5.9 14.7 5 16.4 5 19 5 21 7.2 21 9.9c0 3.7-3.4 7-9 10.8z" />
+          </clipPath>
+        </defs>
+        <g clipPath={`url(#heart-clip-${p.id})`}>
+          <path className="heart-liquid" d="M0 9c2-1.6 4-1.6 6 0s4 1.6 6 0 4-1.6 6 0 4 1.6 6 0v15H0z" />
+        </g>
+        <path className="heart-outline" d="M12 20.7C6.4 16.9 3 13.6 3 9.9 3 7.2 5 5 7.6 5c1.7 0 3.3.9 4.4 2.4C13.1 5.9 14.7 5 16.4 5 19 5 21 7.2 21 9.9c0 3.7-3.4 7-9 10.8z" />
+      </svg>
+    </button>
     {p.featured && <span className="sf-badge">Featured offer</span>}
     <b>{p.name}</b>
     <small>{[p.category, p.packSize, p.unit].filter(Boolean).join(' · ')}</small>
@@ -428,7 +456,8 @@ export function StorefrontPublic({ slug }) {
       <p className="sf-eyebrow">Catalogue</p><h2>Choose a category and compare varieties and pack sizes</h2>
       <div className="sf-filters">
         <input placeholder="Search products…" value={query} onChange={e => setQuery(e.target.value)} />
-        <button className={!category ? 'active' : ''} onClick={() => setCategory('')}>All</button>
+        <button className={!category && !favOnly ? 'active' : ''} onClick={() => { setCategory(''); setFavOnly(false); }}>All</button>
+        {favorites.size > 0 && <button className={favOnly ? 'active' : ''} onClick={() => setFavOnly(v => !v)}>♥ Favourites ({favorites.size})</button>}
         {(store.categories || []).map(c => <button key={c} className={category === c ? 'active' : ''}
           onClick={() => setCategory(category === c ? '' : c)}>{c}</button>)}
       </div>

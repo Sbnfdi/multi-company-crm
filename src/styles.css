@@ -1571,3 +1571,110 @@ label.work-field:has(>input[type=radio])>input{order:-1}
    everywhere (overlines/kickers included) and keep numbers LTR-readable. */
 [lang="ur"] *,[lang="ar"] *{letter-spacing:0!important}
 [lang="ur"] .graph-axis,[lang="ar"] .graph-axis{direction:ltr}
+
+/* Micro-interactions (2026-12-30, Abdullah's list of 10): tasteful,
+   professional, transform/opacity only, reduced-motion + touch safe.
+   JS parts live in src/micro-interactions.js. */
+
+/* 1 Search Expand: search fields grow gently while focused. */
+.top-search{transition:min-width .28s ease,border-color .18s,box-shadow .18s}
+@media(min-width:801px){.top-search:focus-within{min-width:290px}}
+.searchbox{transition:flex-grow .28s ease,border-color .18s,box-shadow .18s}
+.searchbox:focus-within{flex-grow:1.6}
+.settings-search{transition:transform .28s ease,border-color .18s,box-shadow .18s}
+.settings-search:focus-within{transform:scale(1.008)}
+.sf-filters input{transition:flex-grow .28s ease,border-color .18s,box-shadow .18s}
+.sf-filters input:focus{flex-grow:1.5;outline:none;border-color:var(--brand,#405c3d);
+  box-shadow:0 0 0 4px color-mix(in srgb,var(--brand,#405c3d) 18%,transparent)}
+.scan-panel form:focus-within{box-shadow:0 0 0 4px color-mix(in srgb,var(--brand-accent) 30%,transparent);border-radius:12px}
+
+/* 2 Skeleton Handoff: skeletons fade out, real content rises in. */
+@keyframes skeleton-in{from{opacity:0}to{opacity:1}}
+@keyframes content-handoff{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.list-skeleton,.doc-modal-skeleton{animation:skeleton-in .25s ease both}
+.records-table,.inventory-table,.installment-table{animation:content-handoff .35s ease both}
+
+/* 3 Tab Pill Glide: one pill slides behind the selected tab. */
+.pos-tabs,.graphs-period,.pos-pay-modes,.sf-filters{position:relative}
+.tab-glide{position:absolute;left:0;top:0;border-radius:999px;pointer-events:none;
+  background:var(--brand-primary,#405c3d);opacity:0;
+  transition:transform .32s cubic-bezier(.22,1,.36,1),width .32s cubic-bezier(.22,1,.36,1),height .32s ease,opacity .2s}
+.pos-pay-modes .tab-glide{border-radius:12px}
+.sf-filters .tab-glide{background:var(--brand,#405c3d)}
+.has-glide>.tab-glide{opacity:1}
+.has-glide>button{position:relative;z-index:1}
+.has-glide>button.selected,.has-glide>button.active{background:transparent!important;border-color:transparent!important;box-shadow:none!important}
+
+/* 4 Toggle Squash: switch knob stretches while pressed, settles on release. */
+.switch-input::after{transition:transform .22s cubic-bezier(.34,1.56,.64,1),width .16s ease}
+.switch-input:active::after{width:22px}
+.switch-input:checked:active::after{transform:translateX(13px)}
+[dir=rtl] .switch-input:checked:active::after{transform:translateX(-13px)}
+.module-toggle:active .switch-input::after{width:22px}
+.module-toggle:active .switch-input:checked::after{transform:translateX(13px)}
+[dir=rtl] .module-toggle:active .switch-input:checked::after{transform:translateX(-13px)}
+
+/* 5 Origin-Aware Menu: popovers/menus scale from where they were opened. */
+@keyframes menu-pop{from{opacity:0;transform:scale(.94) translateY(-4px)}to{opacity:1;transform:none}}
+.company-pop{transform-origin:top center;animation:menu-pop .18s cubic-bezier(.22,1,.36,1) both}
+.bell-pop{transform-origin:top right;animation:menu-pop .18s cubic-bezier(.22,1,.36,1) both}
+[dir=rtl] .bell-pop{transform-origin:top left}
+.modal-card,.work-modal,.sign-out-modal{transform-origin:center}
+.toast{transform-origin:bottom center}
+
+/* 6 Magnetic Button: primary buttons lean a few px toward the cursor
+   (JS sets --mx/--my on fine-hover devices only). */
+.primary-action,.submit-button,.sf-cta{
+  transform:translate(var(--mx,0px),var(--my,0px));
+  transition:transform .18s ease,background .18s,filter .18s,box-shadow .18s}
+.primary-action:active,.submit-button:active,.sf-cta:active{transform:translate(var(--mx,0px),var(--my,0px)) scale(.98)}
+
+/* 7 Button to Progress: busy buttons show an indeterminate progress bar. */
+button.is-progress{position:relative;overflow:hidden;cursor:wait}
+button.is-progress::after{content:'';position:absolute;left:0;bottom:0;height:3px;width:40%;
+  border-radius:99px;background:rgba(255,255,255,.85);animation:button-progress 1.1s ease-in-out infinite}
+@keyframes button-progress{0%{transform:translateX(-110%)}100%{transform:translateX(280%)}}
+
+/* 8 Velocity Tilt: positional tilt plus a whisper of velocity lean. */
+.tilt-card{transform:perspective(900px) rotateY(var(--tilt-x,0deg)) rotateX(var(--tilt-y,0deg)) rotateZ(var(--vel-tilt,0deg))}
+@media(hover:hover) and (pointer:fine){
+  .store-card{transform:perspective(900px) rotateY(var(--card-tilt-x,0deg)) rotateX(var(--card-tilt-y,0deg)) rotateZ(var(--vel-tilt,0deg));
+    transition:transform .28s ease,box-shadow .3s ease}
+  .store-card:hover{box-shadow:0 18px 34px -18px rgba(22,32,24,.35)}
+}
+
+/* 9 Hold to Confirm: danger confirm fills while held (ConfirmDialog.jsx). */
+.hold-confirm{position:relative;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
+.hold-confirm .hold-fill{position:absolute;inset:0;background:rgba(255,255,255,.32);
+  transform:scaleX(var(--hold,0));transform-origin:left center;pointer-events:none}
+[dir=rtl] .hold-confirm .hold-fill{transform-origin:right center}
+.hold-confirm .hold-label{position:relative;z-index:1}
+.hold-hint{display:block;margin-top:10px;font-size:11.5px;color:#9a9184}
+
+/* 10 Liquid Heart: storefront favourite heart fills like liquid rising. */
+.sf-product{position:relative}
+.liquid-heart{position:absolute;top:10px;inset-inline-end:10px;width:38px;height:38px;border-radius:50%;
+  border:1px solid #e3e6da;background:#fff;display:grid;place-items:center;cursor:pointer;padding:0;
+  transition:transform .18s ease,border-color .18s,box-shadow .18s}
+.liquid-heart:hover{transform:scale(1.08);box-shadow:0 8px 18px -10px rgba(22,32,24,.4)}
+.liquid-heart:active{transform:scale(.94)}
+.liquid-heart svg{width:20px;height:20px;overflow:visible}
+.liquid-heart .heart-outline{fill:none;stroke:#b04a32;stroke-width:1.8}
+.liquid-heart .heart-liquid{fill:#c94f38;transform:translateY(24px);transition:transform .55s cubic-bezier(.22,1,.36,1)}
+.liquid-heart.is-fav{border-color:#e8b7ab}
+.liquid-heart.is-fav .heart-liquid{transform:translateY(0)}
+.liquid-heart.is-fav svg{animation:heart-pop .45s cubic-bezier(.34,1.56,.64,1)}
+@keyframes heart-pop{0%{transform:scale(.8)}55%{transform:scale(1.18)}100%{transform:scale(1)}}
+
+@media(prefers-reduced-motion:reduce){
+  .top-search,.searchbox,.settings-search,.sf-filters input,.tab-glide,
+  .switch-input::after,.primary-action,.submit-button,.sf-cta,.store-card,
+  .liquid-heart,.liquid-heart .heart-liquid{transition:none}
+  .list-skeleton,.doc-modal-skeleton,.records-table,.inventory-table,
+  .installment-table,.company-pop,.bell-pop,.liquid-heart.is-fav svg{animation:none}
+  button.is-progress::after{animation:none;width:100%;opacity:.5}
+  .primary-action,.submit-button,.sf-cta,.tilt-card,.store-card{transform:none}
+}
+@media(hover:none){
+  .primary-action,.submit-button,.sf-cta{transform:none}
+}

@@ -4348,6 +4348,27 @@ try {
     && readFileSync(new URL('../src/Storefronts.jsx', import.meta.url), 'utf8').includes('applyLanguage(d.store.language')
     && settingsCss.includes('[lang="ur"] *,[lang="ar"] *{letter-spacing:0!important}'),
     'i18n runtime');
+  const microSrc = readFileSync(new URL('../src/micro-interactions.js', import.meta.url), 'utf8');
+  const confirmSrc = readFileSync(new URL('../src/ConfirmDialog.jsx', import.meta.url), 'utf8');
+  const storeSrc = readFileSync(new URL('../src/Storefronts.jsx', import.meta.url), 'utf8');
+  check('micro-interactions 1-8: search expand, skeleton handoff, tab glide, toggle squash, origin menus, magnetic, button progress, velocity tilt',
+    settingsCss.includes('.top-search:focus-within{min-width:290px}')
+    && settingsCss.includes('@keyframes content-handoff')
+    && settingsCss.includes('.tab-glide{') && microSrc.includes('TAB_GROUPS') && microSrc.includes('positionPill')
+    && settingsCss.includes('.switch-input:active::after{width:22px}')
+    && settingsCss.includes('.company-pop{transform-origin:top center') && settingsCss.includes('.bell-pop{transform-origin:top right')
+    && microSrc.includes('MAGNETIC') && settingsCss.includes('translate(var(--mx,0px),var(--my,0px))')
+    && microSrc.includes('is-progress') && settingsCss.includes('@keyframes button-progress')
+    && microSrc.includes('--vel-tilt') && settingsCss.includes('rotateZ(var(--vel-tilt,0deg))')
+    && microSrc.includes('prefers-reduced-motion') && settingsCss.includes('@media(prefers-reduced-motion:reduce)'),
+    'micro 1-8');
+  check('micro-interactions 9-10: hold-to-confirm danger dialogs, liquid heart storefront favourites',
+    confirmSrc.includes('HoldConfirmButton') && confirmSrc.includes('HOLD_MS = 900')
+    && confirmSrc.includes('current.danger && current.kind === \'confirm\'')
+    && settingsCss.includes('.hold-confirm .hold-fill')
+    && storeSrc.includes('liquid-heart') && storeSrc.includes('sf-favorites-')
+    && settingsCss.includes('.liquid-heart.is-fav .heart-liquid{transform:translateY(0)}'),
+    'micro 9-10');
   const { auditSrc } = await import('./scope-audit.mjs');
   const scopeIssues = auditSrc(new URL('../src', import.meta.url).pathname);
   check('src scope/TDZ audit: no undefined identifiers, no render-time TDZ',
