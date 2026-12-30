@@ -870,7 +870,7 @@ img,svg,video,canvas{max-width:100%}
 /* Phase Q1: recurring invoice schedules */
 .recurring-panel{margin-top:4px}
 .recurring-check{display:inline-flex;align-items:center;gap:7px;font-size:13px;font-weight:600}
-.recurring-check input{width:18px;height:18px;accent-color:var(--brand-primary,#3d583a)}
+
 .recurring-history{margin:2px 0 10px 12px;border-left:3px solid var(--brand-tint,#eef3e9);padding-left:10px}
 .recurring-panel .record-row{flex-wrap:wrap}
 
@@ -884,7 +884,7 @@ img,svg,video,canvas{max-width:100%}
 .tracking-serial-result{flex-direction:column;align-items:flex-start;gap:4px}
 .serial-picker{display:flex;flex-wrap:wrap;gap:6px 14px;max-height:132px;overflow:auto;padding:8px;border:1px solid var(--line-2,#e7e0cf);border-radius:10px;margin-bottom:8px}
 .serial-picker label{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600}
-.serial-picker input{width:16px;height:16px;accent-color:var(--brand-primary,#3d583a)}
+
 .expiry-banner{border-color:#e3b7a0}
 @media (max-width:640px){.tracking-search input,.tracking-mode-row select{min-width:0;width:100%}}
 
@@ -1001,7 +1001,7 @@ img,svg,video,canvas{max-width:100%}
 /* POS installments (qiston) toggle in the counter-sale modal */
 .pos-installments{border:1px solid var(--border,#ddd6c8);border-radius:12px;padding:4px 14px 10px;margin:12px 0;background:var(--surface,#fffdf9)}
 .pos-installments-toggle{display:flex;gap:10px;align-items:center;cursor:pointer}
-.pos-installments-toggle input{width:20px;height:20px;flex:none;accent-color:var(--green,#14532d)}
+.pos-installments-toggle{gap:9px}
 .pos-installments-preview{margin:2px 0 4px}
 
 /* ---------- Settings categorized accordion (2026-12-30) ----------
@@ -1070,7 +1070,7 @@ img,svg,video,canvas{max-width:100%}
 
 /* Aligned check rows: custom checkbox centred with its label, full-row
    tap target, hover + focus states. Used across Settings forms. */
-.settings-check{display:flex;align-items:center;gap:12px;min-height:48px;padding:10px 14px;
+.settings-check{display:flex;align-items:center;gap:10px;min-height:44px;padding:9px 13px;
   border:1px solid var(--line);border-radius:13px;background:color-mix(in srgb,var(--paper) 45%,#fff);
   cursor:pointer;font-size:13.5px;font-weight:650;color:var(--ink-2);line-height:1.5;
   transition:border-color .18s,background .18s}
@@ -1083,20 +1083,20 @@ img,svg,video,canvas{max-width:100%}
 
 /* Custom checkboxes + radios everywhere (shared, alignment-safe sizes). */
 input[type=checkbox]:not(.switch-input),input[type=radio]{
-  appearance:none;-webkit-appearance:none;width:21px;height:21px;flex:none;margin:0;cursor:pointer;
+  appearance:none;-webkit-appearance:none;width:16px;height:16px;flex:none;margin:0;cursor:pointer;
   border:1.5px solid color-mix(in srgb,var(--brand-primary) 38%,var(--line));background:#fff;
   display:inline-grid;place-content:center;vertical-align:middle;position:relative;
   transition:background .16s,border-color .16s,box-shadow .16s}
-input[type=checkbox]:not(.switch-input){border-radius:6px}
+input[type=checkbox]:not(.switch-input){border-radius:5px}
 input[type=radio]{border-radius:50%}
 input[type=checkbox]:not(.switch-input):hover,input[type=radio]:hover{
   border-color:color-mix(in srgb,var(--brand-primary) 70%,var(--line))}
 input[type=checkbox]:not(.switch-input):checked,input[type=radio]:checked{
   background:linear-gradient(150deg,var(--brand-primary),var(--brand-deep));
   border-color:var(--brand-deep)}
-input[type=checkbox]:not(.switch-input):checked::after{content:'';width:11px;height:6px;
-  border:solid #fff;border-width:0 0 2.5px 2.5px;transform:rotate(-48deg) translate(.5px,-1px)}
-input[type=radio]:checked::after{content:'';width:8px;height:8px;border-radius:50%;background:#fff}
+input[type=checkbox]:not(.switch-input):checked::after{content:'';width:8px;height:4.5px;
+  border:solid #fff;border-width:0 0 2px 2px;transform:rotate(-48deg) translate(.5px,-.5px)}
+input[type=radio]:checked::after{content:'';width:6px;height:6px;border-radius:50%;background:#fff}
 input[type=checkbox]:focus-visible,input[type=radio]:focus-visible{
   outline:none;box-shadow:0 0 0 4px color-mix(in srgb,var(--brand-accent) 42%,transparent)}
 input[type=checkbox]:disabled,input[type=radio]:disabled{opacity:.45;cursor:not-allowed}
@@ -1111,14 +1111,14 @@ label:has(>input[type=checkbox]),label:has(>input[type=radio]){cursor:pointer}
 .module-toggle.is-on{border-color:color-mix(in srgb,var(--brand-primary) 45%,var(--line));
   background:color-mix(in srgb,var(--brand-tint) 66%,#fff)}
 .module-toggle-label{flex:1;min-width:0;font-size:13.5px;font-weight:700;color:var(--ink-2);line-height:1.4}
-.switch-input{appearance:none;-webkit-appearance:none;width:46px;height:27px;flex:none;margin:0;
+.switch-input{appearance:none;-webkit-appearance:none;width:42px;height:24px;flex:none;margin:0;
   border-radius:99px;border:1.5px solid var(--line);background:var(--paper-2);cursor:pointer;
   position:relative;transition:background .2s,border-color .2s}
-.switch-input::after{content:'';position:absolute;top:2px;inset-inline-start:2px;width:20px;height:20px;
+.switch-input::after{content:'';position:absolute;top:2px;inset-inline-start:2px;width:17px;height:17px;
   border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(16,24,18,.28);transition:transform .2s var(--ease)}
 .switch-input:checked{background:linear-gradient(150deg,var(--brand-primary),var(--brand-deep));border-color:var(--brand-deep)}
-.switch-input:checked::after{transform:translateX(19px)}
-[dir=rtl] .switch-input:checked::after{transform:translateX(-19px)}
+.switch-input:checked::after{transform:translateX(18px)}
+[dir=rtl] .switch-input:checked::after{transform:translateX(-18px)}
 .switch-input:focus-visible{outline:none;box-shadow:0 0 0 4px color-mix(in srgb,var(--brand-accent) 42%,transparent)}
 .switch-input:disabled{opacity:.45;cursor:not-allowed}
 

@@ -4154,6 +4154,15 @@ try {
     && settingsCss.includes('.settings-card-content .perm-row{')
     && settingsCss.includes('.settings-card-body{display:grid;grid-template-rows:0fr'),
     'settings controls css');
+  check('checkboxes modern small size everywhere (16px, no oversized overrides)',
+    settingsCss.includes('width:16px;height:16px;flex:none;margin:0;cursor:pointer')
+    && !settingsCss.includes('-webkit-appearance:none;width:21px')
+    && !settingsCss.includes('.pos-installments-toggle input{width:20px')
+    && !settingsCss.includes('.recurring-check input{width:18px'),
+    'checkbox size');
+  check('no duplicate create buttons: POS heading New sale removed, one New counter sale',
+    wsSrc.includes("!['Point of sale','Settings'") && wsSrc.includes('New counter sale'),
+    'pos duplicate button');
 
   // Sidebar accordion layout (2026-12-30, Abdullah reference): accordion
   // groups one-open + active auto-expand + remembered, company card with
