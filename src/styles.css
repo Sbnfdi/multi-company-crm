@@ -1532,3 +1532,27 @@ label.work-field:has(>input[type=checkbox]:not(.switch-input))>input,
 label.work-field:has(>input[type=radio])>input{order:-1}
 .settings-check,.recurring-check,.pos-installments-toggle,.sf-pay-choice label,
 .serial-picker label,.perm-row label{display:inline-flex;align-items:center;gap:8px}
+
+/* Panel/box alignment (Abdullah screenshot: Commissions one box up,
+   one box down). Root cause: panels embedded in grids carried an
+   inline marginTop:18 (settings spacing) that pushed one box below
+   its neighbour, and grid items had no shared top alignment.
+   Rule system-wide: inside any panel grid, boxes have zero margin
+   (the grid gap owns spacing), stretch to the row height and share
+   the same top edge; stacked panels outside grids get one
+   consistent 18px gap. */
+.ops-grid,.core-grid,.bottom-grid,.graphs-grid,.stats-grid,
+.quick-grid,.roadmap-cards,.sf-why,.sf-steps{
+  align-items:stretch}
+.settings-layout{align-items:start}
+.ops-grid>.panel,.ops-grid>.ops-panel,.core-grid>.panel,
+.bottom-grid>.panel,.graphs-grid>.panel,.graphs-grid>.graph-panel,
+.stats-grid>*,.quick-grid>*{
+  margin:0!important;align-self:stretch;min-width:0}
+.ops-grid>.ops-msg{margin:0}
+.panel+.panel{margin-top:18px}
+.ops-grid>.panel+.panel,.core-grid>.panel+.panel,
+.bottom-grid>.panel+.panel,.graphs-grid>.panel+.panel,
+.settings-card-content .panel+.panel{margin-top:0!important}
+.settings-card-content .ops-panel,.settings-card-content .panel{margin:0!important}
+.ops-panel .panel-heading{margin-bottom:2px}

@@ -4310,6 +4310,16 @@ try {
     && wsSrc.includes('inv-margin') && settingsCss.includes('.inventory-price{display:grid')
     && settingsCss.includes('grid-template-areas:"product qty" "meta meta" "cost selling"'),
     'inventory columns');
+  check('panel alignment: grid boxes share top edge, no inline marginTop on ops panels, stacked gap consistent',
+    settingsCss.includes('.ops-grid>.panel,.ops-grid>.ops-panel')
+    && settingsCss.includes('margin:0!important;align-self:stretch')
+    && settingsCss.includes('.panel+.panel{margin-top:18px}')
+    && !readFileSync(new URL('../src/Commissions.jsx', import.meta.url), 'utf8').includes('ops-panel" style'),
+    'panel alignment');
+  check('no AI-looking icons: no Sparkles/Wand/Bot/Brain/Cpu/Stars anywhere in src',
+    readdirSync(new URL('../src', import.meta.url)).filter(f => /\.(jsx|js)$/.test(f))
+      .every(f => !/\b(Sparkles|Sparkle|Wand2?|Bot|Brain|Cpu|Stars)\b/.test(readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8'))),
+    'ai icons');
   const { auditSrc } = await import('./scope-audit.mjs');
   const scopeIssues = auditSrc(new URL('../src', import.meta.url).pathname);
   check('src scope/TDZ audit: no undefined identifiers, no render-time TDZ',

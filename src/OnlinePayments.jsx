@@ -48,7 +48,7 @@ export function PaymentGatewaySettings({ req, user }) {
     try { const r = await fn(); setMsg(typeof r === 'string' ? r : `${label}: done`); await load(); }
     catch (e) { setMsg(`${label}: ${e?.message || 'failed'}`); }
   }
-  return <section className="panel ops-panel" style={{ marginTop: 18 }}>
+  return <section className="panel ops-panel">
     <div className="panel-heading"><div><h2>Online payments (Moyasar / Stripe)</h2>
       <p>Your company&rsquo;s own gateway keys — payments land in your Moyasar/Stripe account, never a shared one.
         Keys are encrypted, shown masked, and editable by owner/admin only. Customers then pay from the

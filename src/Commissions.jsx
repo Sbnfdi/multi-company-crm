@@ -65,7 +65,7 @@ export function CommissionSettings({ req, money, user }) {
   );
 
   return (
-    <section className="panel ops-panel" style={{ marginTop: 18 }}>
+    <section className="panel ops-panel">
       <div className="panel-heading"><div>
         <h2>Commissions &amp; sales targets</h2>
         <p>Per-salesperson commission on paid sales only — flat % or marginal tiers by monthly paid-sales thresholds (each tier rate applies to the slice above its threshold). Rules carry active dates and cannot overlap for one person.</p>

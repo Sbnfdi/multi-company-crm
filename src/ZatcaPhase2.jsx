@@ -60,7 +60,7 @@ export function ZatcaPhase2Settings({ req, user }) {
       <input value={form[key] || ''} onChange={e => set(key, e.target.value)} placeholder={placeholder || ''} />
     </label>
   );
-  return <section className="panel ops-panel" style={{ marginTop: 18 }}>
+  return <section className="panel ops-panel">
     <div className="panel-heading"><div><h2>ZATCA Phase 2 — Fatoora clearance &amp; reporting</h2>
       <p>{z.phaseLabel}</p>
       <p>Standard (B2B) invoices are <b>cleared</b> by ZATCA before they reach the buyer; simplified (B2C)

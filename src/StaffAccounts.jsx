@@ -110,7 +110,7 @@ export default function TeamManagement({ req, user, t = x => x }) {
   if (!canEdit) return null;
   const unlinked = employees.filter(e => !e.user_id && e.status !== 'left');
   return (
-    <section className="panel ops-panel" style={{ marginTop: 18 }}>
+    <section className="panel ops-panel">
       <div className="panel-heading"><div>
         <h2>{t('Team & staff logins')}</h2>
         <p>Create a username + temporary password for each staff member. They sign in with only their role&apos;s access and must set their own password on first sign-in. Email is optional.</p>

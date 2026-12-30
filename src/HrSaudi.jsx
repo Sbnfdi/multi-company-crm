@@ -82,7 +82,7 @@ export function HrSaudiSettings({ req, user }) {
   const num = (label, value, onChange, step = '0.01') => <label className="work-field"><span>{label}</span>
     <input type="number" min="0" step={step} value={value} disabled={!canEdit}
       onChange={e => onChange(e.target.value)} /></label>;
-  return <section className="panel ops-panel" style={{ marginTop: 18 }}>
+  return <section className="panel ops-panel">
     <div className="panel-heading"><div><h2>Saudi HR &amp; payroll (GOSI)</h2>
       <p>Configurable defaults, not legal advice — confirm the current GOSI rates and wage cap for
         your company before running payroll. GOSI applies to basic + housing, capped.</p></div></div>
