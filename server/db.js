@@ -15,7 +15,7 @@ export const db = createClient({ url, authToken: process.env.TURSO_AUTH_TOKEN ||
 // take several seconds and intermittently blow the function time limit
 // (Vercel then returns an HTML error page, and the app shows "Failed to
 // fetch" / "returned a web page instead of API JSON").
-const SCHEMA_VERSION = 'schema_init_v14';
+const SCHEMA_VERSION = 'schema_init_v15';
 
 export async function initializeDatabase() {
   try {
@@ -67,6 +67,7 @@ async function runSchemaMigrations() {
     `CREATE INDEX IF NOT EXISTS idx_followups_due ON follow_ups(company_id,status,due_on)`,
     `CREATE TABLE IF NOT EXISTS products (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, sku TEXT, barcode TEXT, name TEXT NOT NULL, category TEXT NOT NULL DEFAULT '', unit TEXT NOT NULL DEFAULT 'each', cost_price INTEGER NOT NULL DEFAULT 0 CHECK(cost_price>=0), sale_price INTEGER NOT NULL DEFAULT 0 CHECK(sale_price>=0), reorder_point REAL NOT NULL DEFAULT 0 CHECK(reorder_point>=0), is_active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(company_id,sku), UNIQUE(company_id,barcode))`,
     `CREATE INDEX IF NOT EXISTS idx_products_company ON products(company_id,name)`,
+    `CREATE TABLE IF NOT EXISTS barcode_sequences (company_id TEXT PRIMARY KEY REFERENCES companies(id) ON DELETE CASCADE, last_sequence INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
     `CREATE TABLE IF NOT EXISTS warehouses (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, branch_id TEXT REFERENCES branches(id) ON DELETE SET NULL, name TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(company_id,name))`,
     `CREATE TABLE IF NOT EXISTS stock_movements (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, product_id TEXT NOT NULL REFERENCES products(id), warehouse_id TEXT NOT NULL REFERENCES warehouses(id), branch_id TEXT REFERENCES branches(id) ON DELETE SET NULL, quantity REAL NOT NULL CHECK(quantity<>0), kind TEXT NOT NULL CHECK(kind IN ('opening','adjustment','receipt','sale','transfer_in','transfer_out')), note TEXT NOT NULL DEFAULT '', reference TEXT, created_by TEXT REFERENCES users(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)` ,
     `CREATE INDEX IF NOT EXISTS idx_stock_company_product ON stock_movements(company_id,product_id,created_at DESC)`,

@@ -247,6 +247,40 @@ try {
   check('barcode lookup', scan.status === 200 && Number(scan.data.product.on_hand) === 10, JSON.stringify(scan));
   const bScan = await req(`/api/inventory/scan/BC-${stamp}`, { token: B });
   check('tenant isolation: B cannot scan A product', bScan.status === 404, bScan.status);
+  // Barcode generate + labels: internal EAN-13 (200 + sequence + check
+  // digit), unique per company, collision-skipping, scannable.
+  const { internalBarcode, isValidEan13, encodeBarcode, encodeCode128 } = await import('../shared/barcode.js');
+  check('barcode encoder: EAN-13 check digit + 95 modules, CODE128 fallback',
+    internalBarcode(1) === '2000000000015' && isValidEan13('5901234123457')
+    && !isValidEan13('5901234123458') && encodeBarcode('5901234123457').bits.length === 95
+    && encodeBarcode('BC-123').format === 'CODE128' && encodeCode128('ABC').length === 68,
+    internalBarcode(1));
+  const gen1 = await req('/api/inventory/barcode/generate', { method: 'POST', token: A, body: {} });
+  const gen2 = await req('/api/inventory/barcode/generate', { method: 'POST', token: A, body: {} });
+  check('barcode generate: valid internal EAN-13, never repeats',
+    gen1.status === 200 && gen2.status === 200 && gen1.data.barcode !== gen2.data.barcode
+    && /^200\d{10}$/.test(gen1.data.barcode) && isValidEan13(gen1.data.barcode) && isValidEan13(gen2.data.barcode),
+    JSON.stringify([gen1.data, gen2.data]));
+  const autoProduct = await req('/api/inventory/products', { method: 'POST', token: A,
+    body: { name: 'Auto Barcode Rice', sku: `ABR-${stamp}`, generateBarcode: true, costPrice: 5, salePrice: 9, openingQuantity: 4 } });
+  const autoCode = autoProduct.data.product?.barcode;
+  check('product create with blank barcode auto-generates a unique EAN-13',
+    autoProduct.status === 201 && isValidEan13(autoCode) && autoCode !== gen1.data.barcode && autoCode !== gen2.data.barcode,
+    JSON.stringify(autoProduct.data));
+  const autoScan = await req(`/api/inventory/scan/${autoCode}`, { token: A });
+  check('generated barcode scans back to its product',
+    autoScan.status === 200 && autoScan.data.product.id === autoProduct.data.product.id, JSON.stringify(autoScan));
+  // Manual internal code ahead of the sequence: next generate must skip it.
+  const manualNext = internalBarcode(Number(autoCode.slice(3, 12)) + 1);
+  await req('/api/inventory/products', { method: 'POST', token: A,
+    body: { name: 'Manual Internal Code', sku: `MIC-${stamp}`, barcode: manualNext, costPrice: 1, salePrice: 2, openingQuantity: 0 } });
+  const gen3 = await req('/api/inventory/barcode/generate', { method: 'POST', token: A, body: {} });
+  check('barcode generate skips a manually-taken sequence (collision retry)',
+    gen3.status === 200 && gen3.data.barcode !== manualNext && isValidEan13(gen3.data.barcode),
+    JSON.stringify(gen3.data));
+  const genB = await req('/api/inventory/barcode/generate', { method: 'POST', token: B, body: {} });
+  check('barcode sequence is per-company (B starts its own)',
+    genB.status === 200 && isValidEan13(genB.data.barcode), JSON.stringify(genB.data));
   const wh = await req('/api/inventory/warehouses', { token: A });
   const mainWh = wh.data.warehouses[0];
   const wh2 = await req('/api/inventory/warehouses', { method: 'POST', token: A, body: { name: 'Overflow Warehouse' } });
@@ -4257,6 +4291,20 @@ try {
     && readFileSync(new URL('../src/ZatcaPhase2.jsx', import.meta.url), 'utf8').includes("confirmLabel: 'Reset onboarding', danger: true"),
     'danger dialogs');
 
+  const labelSrc = readFileSync(new URL('../src/BarcodeLabels.jsx', import.meta.url), 'utf8');
+  check('barcode labels: generate button, row + bulk print, sizes/copies, exact-mm print sheet',
+    wsSrc.includes('generateBarcode') && wsSrc.includes('/api/inventory/barcode/generate')
+    && wsSrc.includes('Print label') && wsSrc.includes('label-bulk-bar') && wsSrc.includes('toggleSelected')
+    && labelSrc.includes('38 × 25') && labelSrc.includes('50 × 30') && labelSrc.includes('A4 sheet grid')
+    && labelSrc.includes('Copies for all') && labelSrc.includes('label-sheet-print')
+    && labelSrc.includes('encodeBarcode') && settingsCss.includes('body.label-print-open .label-sheet-a4')
+    && settingsCss.includes('page-break-after:always'),
+    'barcode labels ui');
+  check('checkbox/radio never stretched: fixed 16x16 exempt from form heights, labels inline',
+    settingsCss.includes('input[type=checkbox]:not(.switch-input),input[type=radio]{\n  width:16px!important;height:16px!important;min-width:16px!important;min-height:16px!important')
+    && settingsCss.includes('label.work-field:has(>input[type=checkbox]:not(.switch-input))')
+    && settingsCss.includes('.ops-form>label:has(>input[type=checkbox]:not(.switch-input))'),
+    'checkbox stretch fix');
   check('inventory table: cost + selling price columns, margin, aligned numeric columns, mobile both prices',
     wsSrc.includes('COST PRICE') && wsSrc.includes('SELLING PRICE') && wsSrc.includes('money(p.cost_price)')
     && wsSrc.includes('inv-margin') && settingsCss.includes('.inventory-price{display:grid')
