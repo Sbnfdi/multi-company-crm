@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, ImagePlus, LockKeyhole, Printer, Save, Trash2, X } from 'lucide-react';
+import {
+  BadgePercent, Building2, ChevronDown, CreditCard, Download, IdCard, ImagePlus,
+  Landmark, LayoutGrid, LockKeyhole, Percent, PlugZap, Printer, ReceiptText,
+  Save, Search, ShieldCheck, Stamp, Timer, Trash2, Users, Warehouse, X,
+} from 'lucide-react';
 import { downloadAuthed } from './PhaseA.jsx';
 import { LANGUAGES } from './i18n.js';
-import { PermissionsMatrix } from './PhaseC.jsx';
+import { Approvals, Integrations, PermissionsMatrix } from './PhaseC.jsx';
 import TeamManagement from './StaffAccounts.jsx';
 import { InstallmentPlanPanel } from './Installments.jsx';
 import { CommissionSettings } from './Commissions.jsx';
@@ -16,7 +20,7 @@ const CURRENCIES = [
   ['GBP', '£'], ['INR', '₹'], ['QAR', 'ر.ق'], ['KWD', 'د.ك'], ['BDT', '৳'],
 ];
 const DATE_FORMATS = ['DD MMM YYYY', 'DD/MM/YYYY', 'MM/DD/YYYY', 'YYYY-MM-DD'];
-
+const OPEN_KEY = 'fieldnote-settings-open';
 
 function ModuleToggles({ req, canEdit, onModules }) {
   const [modules, setModules] = useState([]);
@@ -32,17 +36,44 @@ function ModuleToggles({ req, canEdit, onModules }) {
       setMsg(`${m.label} ${m.enabled ? 'turned off — hidden from navigation and blocked in the API.' : 'turned on.'}`);
     } catch (e) { setMsg(e.message); setModules(modules); }
   }
-  if (!modules.length) return null;
-  return <section className="panel ops-panel" style={{ marginTop: 18 }}>
-    <div className="panel-heading"><div><h2>Modules</h2>
-    <p>Turn on only what your company uses. Disabled modules disappear from navigation and their API is blocked. Settings always stays available.</p></div></div>
+  if (!modules.length) return <p className="ops-empty">Loading modules…</p>;
+  const onCount = modules.filter(m => m.enabled).length;
+  return <div>
+    <p className="settings-card-note">Turn on only what your company uses ({onCount} of {modules.length} on). Disabled modules disappear from navigation and their API is blocked. Settings always stays available.</p>
     {msg && <p className="ops-msg">{msg}</p>}
-    <div className="ops-form">
-      {modules.map(m => <label key={m.key} style={{ display: 'flex', gap: 8, alignItems: 'center', minWidth: 220 }}>
-        <input type="checkbox" checked={m.enabled} disabled={!canEdit} onChange={() => flip(m)} /> {m.label}
+    <div className="module-toggle-grid">
+      {modules.map(m => <label key={m.key} className={`module-toggle${m.enabled ? ' is-on' : ''}`}>
+        <span className="module-toggle-label">{m.label}</span>
+        <input type="checkbox" className="switch-input" checked={m.enabled} disabled={!canEdit}
+          onChange={() => flip(m)} aria-label={`${m.label} module`} />
       </label>)}
     </div>
-  </section>;
+  </div>;
+}
+
+/* One categorized Settings dropdown card: icon chip, title, description,
+   status pill and chevron in the header; smooth expand/collapse body. */
+function SettingsCard({ id, icon: Icon, title, desc, pill, pillTone, open, onToggle, content }) {
+  return (
+    <section className={`settings-card${open ? ' is-open' : ''}`} data-settings-card={id}>
+      <button type="button" className="settings-card-head" aria-expanded={open}
+        aria-controls={`settings-card-${id}`} onClick={() => onToggle(id)}>
+        <span className="settings-card-icon" aria-hidden="true"><Icon size={19} strokeWidth={1.9} /></span>
+        <span className="settings-card-copy">
+          <b>{title}</b>
+          <small>{desc}</small>
+        </span>
+        {pill && <span className={`settings-card-pill${pillTone ? ` ${pillTone}` : ''}`}>{pill}</span>}
+        <ChevronDown size={18} className="settings-card-chevron" aria-hidden="true" />
+      </button>
+      <div className="settings-card-body" id={`settings-card-${id}`} role="region"
+        aria-label={title} aria-hidden={!open}>
+        <div className="settings-card-body-inner">
+          <div className="settings-card-content">{content}</div>
+        </div>
+      </div>
+    </section>
+  );
 }
 
 export default function CompanySettings({ settings, user, t, money, date, onSave, req, onModules }) {
@@ -51,10 +82,19 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
+  const [query, setQuery] = useState('');
+  const [openId, setOpenId] = useState(() => {
+    try { return localStorage.getItem(OPEN_KEY) || 'branding'; } catch { return 'branding'; }
+  });
   const fileRef = useRef(null);
 
   useEffect(() => { setForm(settings); }, [settings]);
   const set = (key, value) => { setForm(f => ({ ...f, [key]: value })); setSaved(false); };
+  const toggleCard = id => setOpenId(prev => {
+    const next = prev === id ? '' : id;
+    try { localStorage.setItem(OPEN_KEY, next); } catch { /* private mode */ }
+    return next;
+  });
 
   function pickLogo(event) {
     const file = event.target.files?.[0];
@@ -100,234 +140,354 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
     lines: [{ description: 'Sample service', quantity: 1, unit_price: 25000, line_total: previewNet, tax_rate_bps: previewRateBps, tax_amount: previewTax }],
   };
 
-  return (
-    <div className="settings-layout">
-      <form className="panel settings-panel" onSubmit={submit}>
-        <div className="panel-heading">
-          <div>
-            <div className="section-overline">{t('Branding')}</div>
-            <h2>{t('Company settings')}</h2>
-            <p>{t('Make this workspace look and read like your company.')}</p>
+  const saveRow = (
+    <div className="settings-card-actions">
+      {error && <span className="form-error settings-card-error">{error}</span>}
+      {saved && !error && <span className="settings-saved">{t('Settings saved.')}</span>}
+      {canEdit && (
+        <button className="primary-action" disabled={busy}>
+          <Save size={15} />{busy ? t('Saving…') : t('Save settings')}
+        </button>
+      )}
+    </div>
+  );
+  const formCard = fields => (
+    <form onSubmit={submit}>
+      <fieldset disabled={!canEdit || busy} className="settings-fields">{fields}</fieldset>
+      {saveRow}
+    </form>
+  );
+  const checkRow = (checked, onChange, labelText) => (
+    <label className="settings-check">
+      <input type="checkbox" checked={checked} onChange={onChange} />
+      <span>{labelText}</span>
+    </label>
+  );
+
+  const vatRate = Number(form.zatcaRateBps ?? 1500) / 100;
+  const vatMissing = form.zatcaEnabled !== false && (!form.vatNumber || form.vatNumber.length !== 15);
+
+  const cards = [
+    {
+      id: 'branding', icon: Building2, title: t('Company & branding'),
+      desc: t('Name, logo, colours, language and currency for this workspace.'),
+      pill: form.currencyCode || undefined,
+      keywords: 'company name logo colour color language currency date format branding workspace',
+      content: formCard(<>
+        <label className="work-field"><span>{t('Company name')} *</span>
+          <input required={openId === 'branding'} value={form.displayName || ''} onChange={e => set('displayName', e.target.value)} placeholder="Your company name" />
+        </label>
+        <div className="work-field"><span>{t('Company logo')}</span>
+          <div className="logo-row">
+            <span className="logo-preview">
+              {form.logoDataUrl
+                ? <img src={form.logoDataUrl} alt={form.displayName || 'Company logo'} />
+                : <b>{(form.displayName || '?').slice(0, 1).toUpperCase()}</b>}
+            </span>
+            <div className="logo-actions">
+              <button type="button" className="small-link" onClick={() => fileRef.current?.click()}>
+                <ImagePlus size={14} />{t('Upload logo')}
+              </button>
+              {form.logoDataUrl && (
+                <button type="button" className="small-link danger" onClick={() => set('logoDataUrl', null)}>
+                  <Trash2 size={14} />{t('Remove logo')}
+                </button>
+              )}
+              <small>{t('PNG, JPEG or WebP, up to 512 KB.')}</small>
+            </div>
+            <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={pickLogo} />
           </div>
         </div>
-        {!canEdit && <div className="settings-locked"><LockKeyhole size={15} />{t('Only owners and administrators can change these settings.')}</div>}
-        <fieldset disabled={!canEdit || busy} className="settings-fields">
-          <label className="work-field"><span>{t('Company name')} *</span>
-            <input required value={form.displayName || ''} onChange={e => set('displayName', e.target.value)} placeholder="Your company name" />
+        <div className="form-two">
+          <label className="work-field"><span>{t('Primary colour')}</span>
+            <span className="color-row">
+              <input type="color" value={form.primaryColor} onChange={e => set('primaryColor', e.target.value)} />
+              <input value={form.primaryColor} onChange={e => set('primaryColor', e.target.value)} pattern="#[0-9a-fA-F]{6}" aria-label={t('Primary colour')} />
+            </span>
           </label>
-
-          <div className="work-field"><span>{t('Company logo')}</span>
-            <div className="logo-row">
-              <span className="logo-preview">
-                {form.logoDataUrl
-                  ? <img src={form.logoDataUrl} alt={form.displayName || 'Company logo'} />
-                  : <b>{(form.displayName || '?').slice(0, 1).toUpperCase()}</b>}
-              </span>
-              <div className="logo-actions">
-                <button type="button" className="small-link" onClick={() => fileRef.current?.click()}>
-                  <ImagePlus size={14} />{t('Upload logo')}
-                </button>
-                {form.logoDataUrl && (
-                  <button type="button" className="small-link danger" onClick={() => set('logoDataUrl', null)}>
-                    <Trash2 size={14} />{t('Remove logo')}
-                  </button>
-                )}
-                <small>{t('PNG, JPEG or WebP, up to 512 KB.')}</small>
-              </div>
-              <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={pickLogo} />
-            </div>
-          </div>
-
+          <label className="work-field"><span>{t('Accent colour')}</span>
+            <span className="color-row">
+              <input type="color" value={form.accentColor} onChange={e => set('accentColor', e.target.value)} />
+              <input value={form.accentColor} onChange={e => set('accentColor', e.target.value)} pattern="#[0-9a-fA-F]{6}" aria-label={t('Accent colour')} />
+            </span>
+          </label>
+        </div>
+        <div className="form-two">
+          <label className="work-field"><span>{t('Language')}</span>
+            <select value={form.language} onChange={e => set('language', e.target.value)}>
+              {LANGUAGES.map(l => <option key={l.code} value={l.code}>{l.label}</option>)}
+            </select>
+          </label>
+          <label className="work-field"><span>{t('Date format')}</span>
+            <select value={form.dateFormat} onChange={e => set('dateFormat', e.target.value)}>
+              {DATE_FORMATS.map(f => <option key={f} value={f}>{f}</option>)}
+            </select>
+          </label>
+        </div>
+        <div className="form-two">
+          <label className="work-field"><span>{t('Currency')}</span>
+            <select value={CURRENCIES.some(([c]) => c === form.currencyCode) ? form.currencyCode : ''}
+              onChange={e => { const found = CURRENCIES.find(([c]) => c === e.target.value); if (found) { set('currencyCode', found[0]); set('currencySymbol', found[1]); } }}>
+              <option value="">Custom…</option>
+              {CURRENCIES.map(([code, symbol]) => <option key={code} value={code}>{code} ({symbol})</option>)}
+            </select>
+          </label>
           <div className="form-two">
-            <label className="work-field"><span>{t('Primary colour')}</span>
-              <span className="color-row">
-                <input type="color" value={form.primaryColor} onChange={e => set('primaryColor', e.target.value)} />
-                <input value={form.primaryColor} onChange={e => set('primaryColor', e.target.value)} pattern="#[0-9a-fA-F]{6}" aria-label={t('Primary colour')} />
-              </span>
+            <label className="work-field"><span>{t('Currency code')}</span>
+              <input value={form.currencyCode} maxLength={3} onChange={e => set('currencyCode', e.target.value.toUpperCase())} pattern="[A-Za-z]{3}" />
             </label>
-            <label className="work-field"><span>{t('Accent colour')}</span>
-              <span className="color-row">
-                <input type="color" value={form.accentColor} onChange={e => set('accentColor', e.target.value)} />
-                <input value={form.accentColor} onChange={e => set('accentColor', e.target.value)} pattern="#[0-9a-fA-F]{6}" aria-label={t('Accent colour')} />
-              </span>
+            <label className="work-field"><span>{t('Currency symbol')}</span>
+              <input value={form.currencySymbol} maxLength={8} onChange={e => set('currencySymbol', e.target.value)} />
             </label>
           </div>
-
+        </div>
+      </>),
+    },
+    {
+      id: 'team', icon: Users, title: t('Team & staff logins'),
+      desc: t('Add employees, generate usernames and temporary passwords, set roles.'),
+      pill: 'Staff logins',
+      keywords: 'team staff employee login username password role hr cashier member invite',
+      content: <TeamManagement req={req} user={user} t={t} />,
+    },
+    {
+      id: 'invoice', icon: ReceiptText, title: t('Invoice details'),
+      desc: t('Address and contact details printed on every invoice and quote.'),
+      pill: form.email || form.address ? 'Details set' : 'Add details',
+      pillTone: form.email || form.address ? 'ok' : 'warn',
+      keywords: 'invoice address phone email website footer tax label billing details print',
+      content: formCard(<>
+        <label className="work-field"><span>{t('Address')}</span>
+          <input value={form.address || ''} onChange={e => set('address', e.target.value)} placeholder="Street, city, country" />
+        </label>
+        <div className="form-two">
+          <label className="work-field"><span>{t('Phone')}</span>
+            <input value={form.phone || ''} onChange={e => set('phone', e.target.value)} placeholder="+92 300 0000000" />
+          </label>
+          <label className="work-field"><span>{t('Email')}</span>
+            <input type="email" value={form.email || ''} onChange={e => set('email', e.target.value)} placeholder="billing@company.com" />
+          </label>
+        </div>
+        <div className="form-two">
+          <label className="work-field"><span>{t('Website')}</span>
+            <input value={form.website || ''} onChange={e => set('website', e.target.value)} placeholder="company.com" />
+          </label>
+          <label className="work-field"><span>{t('Tax label')}</span>
+            <input value={form.taxLabel || ''} onChange={e => set('taxLabel', e.target.value)} placeholder="GST / VAT / Tax" />
+          </label>
+        </div>
+        <label className="work-field"><span>{t('Invoice footer')}</span>
+          <textarea rows="2" value={form.invoiceFooter || ''} onChange={e => set('invoiceFooter', e.target.value)} placeholder="Thank you for your business. Payment terms: net 14 days." />
+        </label>
+      </>),
+    },
+    {
+      id: 'tax', icon: Percent, title: 'Tax / ZATCA VAT',
+      desc: 'VAT on every invoice with the ZATCA QR code (Saudi Arabia).',
+      pill: form.zatcaEnabled === false ? 'VAT off' : vatMissing ? 'VAT number missing' : `VAT ${vatRate}%`,
+      pillTone: form.zatcaEnabled === false ? '' : vatMissing ? 'warn' : 'ok',
+      keywords: 'tax vat zatca qr saudi registration number seller legal rate',
+      content: formCard(<>
+        {checkRow(form.zatcaEnabled !== false, e => set('zatcaEnabled', e.target.checked),
+          'ZATCA VAT on every invoice (15% default) with ZATCA QR code')}
+        {form.zatcaEnabled !== false && <>
           <div className="form-two">
-            <label className="work-field"><span>{t('Language')}</span>
-              <select value={form.language} onChange={e => set('language', e.target.value)}>
-                {LANGUAGES.map(l => <option key={l.code} value={l.code}>{l.label}</option>)}
+            <label className="work-field"><span>VAT registration number (15 digits) *</span>
+              <input value={form.vatNumber || ''} inputMode="numeric" maxLength={15}
+                onChange={e => set('vatNumber', e.target.value.replace(/[^0-9]/g, ''))}
+                placeholder="300000000000003" />
+            </label>
+            <label className="work-field"><span>Seller legal name (on invoice &amp; QR)</span>
+              <input value={form.sellerLegalName || ''} onChange={e => set('sellerLegalName', e.target.value)}
+                placeholder={form.displayName || 'Registered company name'} />
+            </label>
+          </div>
+          {vatMissing && (
+            <div className="form-error">Add your 15-digit VAT registration number — ZATCA requires it on every tax invoice and inside the QR code. Invoices will still be created, but the QR will be incomplete until it is added.</div>
+          )}
+          <div className="form-two">
+            <label className="work-field"><span>VAT rate %</span>
+              <input type="number" min="0" max="100" step="0.01" value={vatRate}
+                onChange={e => set('zatcaRateBps', Math.round(Number(e.target.value || 0) * 100))} placeholder="15" />
+            </label>
+            {checkRow(!!form.pricesIncludeVat, e => set('pricesIncludeVat', e.target.checked),
+              'Prices already include VAT (extract VAT from totals)')}
+          </div>
+          <p className="ops-msg">Every new invoice (manual, POS, contract, rental, quote conversion) automatically adds VAT and prints the ZATCA QR code. VAT collected is tracked as payable in the ledger (account 2100) and in the VAT summary — it is not sent to ZATCA automatically; your company files and pays it through the ZATCA portal. Until Phase 2 onboarding below is complete this is ZATCA Phase 1 (QR generation) and invoices are not sent to ZATCA; after the production CSID is active, Phase 2 Fatoora clearance (B2B) / reporting (B2C) applies. Turn this off only if the company is not Saudi VAT-registered.</p>
+        </>}
+        <label className="work-field"><span>Default tax rate % (when ZATCA VAT is off)</span>
+          <input type="number" min="0" max="100" step="0.01" value={Number(form.taxRateBps || 0) / 100}
+            onChange={e => set('taxRateBps', Math.round(Number(e.target.value || 0) * 100))} placeholder="e.g. 17" />
+        </label>
+      </>),
+    },
+    {
+      id: 'zatca2', icon: Stamp, title: 'ZATCA Phase 2 (Fatoora)',
+      desc: 'CSID onboarding, clearance and reporting with the ZATCA portal.',
+      pill: 'Fatoora',
+      keywords: 'zatca phase 2 fatoora csid clearance reporting onboarding otp xml',
+      content: <ZatcaPhase2Settings req={req} user={user} />,
+    },
+    {
+      id: 'payments', icon: Timer, title: 'Payments & invoice countdown',
+      desc: 'Payment deadline on unpaid invoices, inbox alerts and WhatsApp reminders.',
+      pill: form.paymentCountdownEnabled === false ? 'Off'
+        : `${form.paymentCountdownValue ?? 7} ${form.paymentCountdownUnit || 'days'}`,
+      pillTone: form.paymentCountdownEnabled === false ? '' : 'ok',
+      keywords: 'payment countdown reminder overdue whatsapp unpaid deadline template repeat',
+      content: formCard(<>
+        {checkRow(form.paymentCountdownEnabled !== false, e => set('paymentCountdownEnabled', e.target.checked),
+          'Show a payment countdown on unpaid invoices and alert the inbox when it expires')}
+        {form.paymentCountdownEnabled !== false && <>
+          <div className="form-two">
+            <label className="work-field"><span>Countdown time</span>
+              <input type="number" min="1" max="3650" value={form.paymentCountdownValue ?? 7}
+                onChange={e => set('paymentCountdownValue', Math.max(1, Number(e.target.value || 1)))} />
+            </label>
+            <label className="work-field"><span>Unit</span>
+              <select value={form.paymentCountdownUnit || 'days'} onChange={e => set('paymentCountdownUnit', e.target.value)}>
+                <option value="days">Days</option>
+                <option value="hours">Hours</option>
               </select>
             </label>
-            <label className="work-field"><span>{t('Date format')}</span>
-              <select value={form.dateFormat} onChange={e => set('dateFormat', e.target.value)}>
-                {DATE_FORMATS.map(f => <option key={f} value={f}>{f}</option>)}
-              </select>
-            </label>
           </div>
-
-          <div className="form-two">
-            <label className="work-field"><span>{t('Currency')}</span>
-              <select value={CURRENCIES.some(([c]) => c === form.currencyCode) ? form.currencyCode : ''}
-                onChange={e => { const found = CURRENCIES.find(([c]) => c === e.target.value); if (found) { set('currencyCode', found[0]); set('currencySymbol', found[1]); } }}>
-                <option value="">Custom…</option>
-                {CURRENCIES.map(([code, symbol]) => <option key={code} value={code}>{code} ({symbol})</option>)}
-              </select>
-            </label>
-            <div className="form-two">
-              <label className="work-field"><span>{t('Currency code')}</span>
-                <input value={form.currencyCode} maxLength={3} onChange={e => set('currencyCode', e.target.value.toUpperCase())} pattern="[A-Za-z]{3}" />
-              </label>
-              <label className="work-field"><span>{t('Currency symbol')}</span>
-                <input value={form.currencySymbol} maxLength={8} onChange={e => set('currencySymbol', e.target.value)} />
-              </label>
-            </div>
-          </div>
-
-          <div className="settings-subhead">{t('Invoice details')}</div>
-          <label className="work-field"><span>{t('Address')}</span>
-            <input value={form.address || ''} onChange={e => set('address', e.target.value)} placeholder="Street, city, country" />
+          {checkRow(form.paymentAutoWhatsapp !== false, e => set('paymentAutoWhatsapp', e.target.checked),
+            'Automatically send a WhatsApp reminder to the customer number saved on the invoice (when WhatsApp is connected)')}
+          <label className="work-field"><span>Reminder message — placeholders {'{customer} {invoice} {amount} {currency} {company} {days_overdue} {due_date}'}</span>
+            <textarea rows="3" value={form.paymentReminderTemplate || ''}
+              onChange={e => set('paymentReminderTemplate', e.target.value)}
+              placeholder="Assalamualaikum {customer}, invoice {invoice} of {amount} {currency} from {company} is still unpaid…" />
           </label>
           <div className="form-two">
-            <label className="work-field"><span>{t('Phone')}</span>
-              <input value={form.phone || ''} onChange={e => set('phone', e.target.value)} placeholder="+92 300 0000000" />
+            <label className="work-field"><span>Repeat reminder every (days, 0 = only once)</span>
+              <input type="number" min="0" max="365" value={form.paymentRepeatDays ?? 0}
+                onChange={e => set('paymentRepeatDays', Math.max(0, Number(e.target.value || 0)))} />
             </label>
-            <label className="work-field"><span>{t('Email')}</span>
-              <input type="email" value={form.email || ''} onChange={e => set('email', e.target.value)} placeholder="billing@company.com" />
-            </label>
-          </div>
-          <div className="form-two">
-            <label className="work-field"><span>{t('Website')}</span>
-              <input value={form.website || ''} onChange={e => set('website', e.target.value)} placeholder="company.com" />
-            </label>
-            <label className="work-field"><span>{t('Tax label')}</span>
-              <input value={form.taxLabel || ''} onChange={e => set('taxLabel', e.target.value)} placeholder="GST / VAT / Tax" />
+            <label className="work-field"><span>Maximum reminders (0 = no limit)</span>
+              <input type="number" min="0" max="100" value={form.paymentRepeatMax ?? 0}
+                onChange={e => set('paymentRepeatMax', Math.max(0, Number(e.target.value || 0)))} />
             </label>
           </div>
-          <div className="form-two">
-            <label className="work-field"><span>Default tax rate %</span>
-              <input type="number" min="0" max="100" step="0.01" value={Number(form.taxRateBps || 0) / 100}
-                onChange={e => set('taxRateBps', Math.round(Number(e.target.value || 0) * 100))} placeholder="e.g. 17" />
-            </label>
-            <label className="work-field"><span>Purchase approval threshold</span>
-              <input type="number" min="0" step="0.01" value={Number(form.poApprovalThresholdCents || 0) / 100}
-                onChange={e => set('poApprovalThresholdCents', Math.round(Number(e.target.value || 0) * 100))} placeholder="0 = no approval needed" />
-            </label>
-          </div>
-          <div className="settings-subhead">Tax / ZATCA VAT (Saudi Arabia)</div>
-          <label className="work-field" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <input type="checkbox" checked={form.zatcaEnabled !== false}
-              onChange={e => set('zatcaEnabled', e.target.checked)} />
-            <span>ZATCA VAT on every invoice (15% default) with ZATCA QR code</span>
+          <p className="ops-msg">The countdown starts when the invoice is issued (or on its due date if that is later). Each invoice saves the customer WhatsApp number entered on it, so the automatic reminder goes to that same number. When time runs out unpaid, the team gets an inbox alert; if WhatsApp is connected in Integrations and the invoice has a number, the customer is messaged automatically. Changing these settings affects new invoices — use the button below to re-apply to existing unpaid invoices.</p>
+          {canEdit && <button type="button" className="row-action settings-inline-action" onClick={async () => {
+            try { const d = await req('/api/payment-reminders/recalc', { method: 'POST', body: '{}' }); setSaved(true); setError(''); window.alert(`Countdown re-applied to ${d.updated} unpaid invoice(s).`); }
+            catch (e) { setError(e.message || 'Could not re-apply the countdown.'); }
+          }}>Re-apply countdown to existing unpaid invoices</button>}
+        </>}
+      </>),
+    },
+    {
+      id: 'online-payments', icon: CreditCard, title: 'Online payments',
+      desc: 'Accept card payments on invoice payment links and the customer portal.',
+      pill: 'Moyasar · Stripe',
+      keywords: 'online payment gateway moyasar stripe card payment link checkout keys webhook',
+      content: <PaymentGatewaySettings req={req} user={user} />,
+    },
+    {
+      id: 'integrations', icon: PlugZap, title: t('Integrations'),
+      desc: 'Your own WhatsApp number, email address and SMS sender.',
+      pill: 'WhatsApp · Email · SMS',
+      keywords: 'integrations whatsapp email sms provider keys token webhook sender meta',
+      content: <Integrations req={req} refresh={() => {}} t={t} />,
+    },
+    {
+      id: 'inventory', icon: Warehouse, title: 'Inventory & tracking',
+      desc: 'Serial numbers, batch expiry dates and expired-stock blocking.',
+      pill: form.expiredStockBlocked === false ? 'Expiry block off' : 'Expiry block on',
+      pillTone: form.expiredStockBlocked === false ? 'warn' : 'ok',
+      keywords: 'inventory serial batch expiry tracking warehouse stock fefo expired',
+      content: formCard(<>
+        {checkRow(form.expiredStockBlocked !== false, e => set('expiredStockBlocked', e.target.checked),
+          'Block expired batch stock from sale (recommended)')}
+        <p className="ops-msg">Products can be tracked by serial number (one unique serial per unit, chosen at sale) or by batch/lot with an expiry date (sold FEFO — earliest expiry first). Expiry alerts appear on the dashboard and in Inventory at 30 days, 7 days and when expired. With blocking on, expired batches cannot be sold on invoices or POS; turn it off only if you deliberately sell short-dated/expired goods. Expired stock can still be adjusted out (write-off) either way.</p>
+      </>),
+    },
+    {
+      id: 'commissions', icon: BadgePercent, title: 'Commissions & sales targets',
+      desc: 'Salesperson commission rules, tiers and monthly targets.',
+      pill: 'Targets',
+      keywords: 'commission salesperson target tier payout sales percent',
+      content: <CommissionSettings req={req} money={money} user={user} />,
+    },
+    {
+      id: 'hr-saudi', icon: IdCard, title: 'Saudi HR & payroll (GOSI)',
+      desc: 'Iqama expiry, GOSI rates, overtime and biometric attendance keys.',
+      pill: 'GOSI',
+      keywords: 'hr saudi gosi iqama passport payroll overtime biometric attendance',
+      content: <HrSaudiSettings req={req} user={user} />,
+    },
+    {
+      id: 'approvals', icon: Landmark, title: 'Approvals & policies',
+      desc: 'Approval thresholds and rules, expense policy limits.',
+      pill: 'Rules',
+      keywords: 'approvals rules threshold expense policy limit purchase discount approver',
+      content: <>
+        {formCard(<>
+          <label className="work-field"><span>Purchase approval threshold</span>
+            <input type="number" min="0" step="0.01" value={Number(form.poApprovalThresholdCents || 0) / 100}
+              onChange={e => set('poApprovalThresholdCents', Math.round(Number(e.target.value || 0) * 100))} placeholder="0 = no approval needed" />
           </label>
-          {form.zatcaEnabled !== false && <>
-            <div className="form-two">
-              <label className="work-field"><span>VAT registration number (15 digits) *</span>
-                <input value={form.vatNumber || ''} inputMode="numeric" maxLength={15}
-                  onChange={e => set('vatNumber', e.target.value.replace(/[^0-9]/g, ''))}
-                  placeholder="300000000000003" />
-              </label>
-              <label className="work-field"><span>Seller legal name (on invoice &amp; QR)</span>
-                <input value={form.sellerLegalName || ''} onChange={e => set('sellerLegalName', e.target.value)}
-                  placeholder={form.displayName || 'Registered company name'} />
-              </label>
-            </div>
-            {(!form.vatNumber || form.vatNumber.length !== 15) && (
-              <div className="form-error">Add your 15-digit VAT registration number — ZATCA requires it on every tax invoice and inside the QR code. Invoices will still be created, but the QR will be incomplete until it is added.</div>
-            )}
-            <div className="form-two">
-              <label className="work-field"><span>VAT rate %</span>
-                <input type="number" min="0" max="100" step="0.01" value={Number(form.zatcaRateBps ?? 1500) / 100}
-                  onChange={e => set('zatcaRateBps', Math.round(Number(e.target.value || 0) * 100))} placeholder="15" />
-              </label>
-              <label className="work-field" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                <input type="checkbox" checked={!!form.pricesIncludeVat}
-                  onChange={e => set('pricesIncludeVat', e.target.checked)} />
-                <span>Prices already include VAT (extract VAT from totals)</span>
-              </label>
-            </div>
-            <p className="ops-msg">Every new invoice (manual, POS, contract, rental, quote conversion) automatically adds VAT and prints the ZATCA QR code. VAT collected is tracked as payable in the ledger (account 2100) and in the VAT summary — it is not sent to ZATCA automatically; your company files and pays it through the ZATCA portal. Until Phase 2 onboarding below is complete this is ZATCA Phase 1 (QR generation) and invoices are not sent to ZATCA; after the production CSID is active, Phase 2 Fatoora clearance (B2B) / reporting (B2C) applies. Turn this off only if the company is not Saudi VAT-registered.</p>
-          </>}
-          <div className="settings-subhead">Inventory / Serial &amp; batch tracking</div>
-          <label className="work-field" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <input type="checkbox" checked={form.expiredStockBlocked !== false}
-              onChange={e => set('expiredStockBlocked', e.target.checked)} />
-            <span>Block expired batch stock from sale (recommended)</span>
-          </label>
-          <p className="ops-msg">Products can be tracked by serial number (one unique serial per unit, chosen at sale) or by batch/lot with an expiry date (sold FEFO — earliest expiry first). Expiry alerts appear on the dashboard and in Inventory at 30 days, 7 days and when expired. With blocking on, expired batches cannot be sold on invoices or POS; turn it off only if you deliberately sell short-dated/expired goods. Expired stock can still be adjusted out (write-off) either way.</p>
-          <div className="settings-subhead">Payments / Invoice countdown</div>
-          <label className="work-field" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <input type="checkbox" checked={form.paymentCountdownEnabled !== false}
-              onChange={e => set('paymentCountdownEnabled', e.target.checked)} />
-            <span>Show a payment countdown on unpaid invoices and alert the inbox when it expires</span>
-          </label>
-          {form.paymentCountdownEnabled !== false && <>
-            <div className="form-two">
-              <label className="work-field"><span>Countdown time</span>
-                <input type="number" min="1" max="3650" value={form.paymentCountdownValue ?? 7}
-                  onChange={e => set('paymentCountdownValue', Math.max(1, Number(e.target.value || 1)))} />
-              </label>
-              <label className="work-field"><span>Unit</span>
-                <select value={form.paymentCountdownUnit || 'days'} onChange={e => set('paymentCountdownUnit', e.target.value)}>
-                  <option value="days">Days</option>
-                  <option value="hours">Hours</option>
-                </select>
-              </label>
-            </div>
-            <label className="work-field" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-              <input type="checkbox" checked={form.paymentAutoWhatsapp !== false}
-                onChange={e => set('paymentAutoWhatsapp', e.target.checked)} />
-              <span>Automatically send a WhatsApp reminder to the customer number saved on the invoice (when WhatsApp is connected)</span>
-            </label>
-            <label className="work-field"><span>Reminder message — placeholders {'{customer} {invoice} {amount} {currency} {company} {days_overdue} {due_date}'}</span>
-              <textarea rows="3" value={form.paymentReminderTemplate || ''}
-                onChange={e => set('paymentReminderTemplate', e.target.value)}
-                placeholder="Assalamualaikum {customer}, invoice {invoice} of {amount} {currency} from {company} is still unpaid…" />
-            </label>
-            <div className="form-two">
-              <label className="work-field"><span>Repeat reminder every (days, 0 = only once)</span>
-                <input type="number" min="0" max="365" value={form.paymentRepeatDays ?? 0}
-                  onChange={e => set('paymentRepeatDays', Math.max(0, Number(e.target.value || 0)))} />
-              </label>
-              <label className="work-field"><span>Maximum reminders (0 = no limit)</span>
-                <input type="number" min="0" max="100" value={form.paymentRepeatMax ?? 0}
-                  onChange={e => set('paymentRepeatMax', Math.max(0, Number(e.target.value || 0)))} />
-              </label>
-            </div>
-            <p className="ops-msg">The countdown starts when the invoice is issued (or on its due date if that is later). Each invoice saves the customer WhatsApp number entered on it, so the automatic reminder goes to that same number. When time runs out unpaid, the team gets an inbox alert; if WhatsApp is connected in Integrations and the invoice has a number, the customer is messaged automatically. Changing these settings affects new invoices — use the button below to re-apply to existing unpaid invoices.</p>
-            {canEdit && <button type="button" className="row-action" onClick={async () => {
-              try { const d = await req('/api/payment-reminders/recalc', { method: 'POST', body: '{}' }); setSaved(true); setError(''); window.alert(`Countdown re-applied to ${d.updated} unpaid invoice(s).`); }
-              catch (e) { setError(e.message || 'Could not re-apply the countdown.'); }
-            }}>Re-apply countdown to existing unpaid invoices</button>}
-          </>}
           <label className="work-field"><span>Expense policy limits (JSON, category: amount in cents)</span>
             <textarea rows="2" value={typeof form.expensePolicy === 'string' ? form.expensePolicy : JSON.stringify(form.expensePolicy || {})}
               onChange={e => { try { set('expensePolicy', JSON.parse(e.target.value || '{}')); } catch { set('expensePolicy', e.target.value); } }}
               placeholder='{"Travel": 5000000}' />
           </label>
-          <label className="work-field"><span>{t('Invoice footer')}</span>
-            <textarea rows="2" value={form.invoiceFooter || ''} onChange={e => set('invoiceFooter', e.target.value)} placeholder="Thank you for your business. Payment terms: net 14 days." />
-          </label>
-        </fieldset>
+        </>)}
+        <Approvals req={req} money={money} user={user} refresh={() => {}} t={t} hidePermissions />
+      </>,
+    },
+    {
+      id: 'modules', icon: LayoutGrid, title: t('Modules'),
+      desc: 'Turn features on or off for this company.',
+      pill: 'On / off',
+      keywords: 'modules features enable disable toggle navigation',
+      content: <ModuleToggles req={req} canEdit={canEdit} onModules={onModules} />,
+    },
+    {
+      id: 'permissions', icon: ShieldCheck, title: t('Permissions'),
+      desc: 'What each role can view and edit, module by module.',
+      pill: 'By role',
+      keywords: 'permissions roles access view edit matrix staff hr cashier accountant',
+      content: <PermissionsMatrix req={req} canEdit={canEdit} t={t} />,
+    },
+  ];
 
-        {error && <div className="form-error">{error}</div>}
-        {canEdit && (
-          <div className="settings-actions">
-            {saved && <span className="settings-saved">{t('Settings saved.')}</span>}
-            <button className="primary-action" disabled={busy}>
-              <Save size={15} />{busy ? t('Saving…') : t('Save settings')}
-            </button>
+  const q = query.trim().toLowerCase();
+  const visible = q
+    ? cards.filter(c => `${c.title} ${c.desc} ${c.keywords}`.toLowerCase().includes(q))
+    : cards;
+
+  return (
+    <div className="settings-layout">
+      <div className="settings-accordion">
+        <div className="settings-accordion-head">
+          <div>
+            <div className="section-overline">{t('Settings')}</div>
+            <h2>{t('Company settings')}</h2>
+            <p>{t('Every category in its own dropdown — open one, change it, save it.')}</p>
+          </div>
+        </div>
+        {!canEdit && <div className="settings-locked"><LockKeyhole size={15} />{t('Only owners and administrators can change these settings.')}</div>}
+        <label className="settings-search">
+          <Search size={16} aria-hidden="true" />
+          <input value={query} onChange={e => setQuery(e.target.value)}
+            placeholder={t('Search settings — try “VAT”, “team”, “WhatsApp”…')}
+            aria-label={t('Search settings')} />
+          {query && (
+            <button type="button" className="settings-search-clear" aria-label={t('Clear search')}
+              onClick={() => setQuery('')}><X size={15} /></button>
+          )}
+        </label>
+        {visible.map(card => (
+          <SettingsCard key={card.id} {...card} open={openId === card.id} onToggle={toggleCard} />
+        ))}
+        {!visible.length && (
+          <div className="settings-empty">
+            <b>{t('No settings match')} “{query}”</b>
+            <p>{t('Try a shorter word, like “tax”, “team” or “payment”.')}</p>
           </div>
         )}
-      </form>
-
-      <TeamManagement req={req} user={user} t={t} />
-      <CommissionSettings req={req} money={money} user={user} />
-      <HrSaudiSettings req={req} user={user} />
-      <PaymentGatewaySettings req={req} user={user} />
-      <ZatcaPhase2Settings req={req} user={user} />
-      <ModuleToggles req={req} canEdit={canEdit} onModules={onModules} />
-      <PermissionsMatrix req={req} canEdit={canEdit} t={t} />
+      </div>
       <aside className="settings-preview">
         <div className="section-overline">{t('Live preview')}</div>
         <DocumentSheet kind="invoice" doc={previewDoc} settings={form} t={t} money={money} date={date} />

@@ -4129,6 +4129,32 @@ try {
   check('workspace render: Invoices/Quotes/Opportunities/Inbox use own loading prop',
     !wsSrc.slice(wsSrc.indexOf('function WorkspaceModal')).includes('loading={viewLoading}'),
     'viewLoading leaked into child component');
+  // Settings categorized accordion (2026-12-30): every category its own
+  // dropdown card, none of the old sections lost, search + status pills,
+  // aligned custom checkboxes/switches, permission matrix columns.
+  const settingsUi = readFileSync(new URL('../src/CompanySettings.jsx', import.meta.url), 'utf8');
+  const settingsCss = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const settingsCards = ['branding','team','invoice','tax','zatca2','payments','online-payments',
+    'integrations','inventory','commissions','hr-saudi','approvals','modules','permissions'];
+  check('settings accordion: all 14 category cards present, one-open + search + aria',
+    settingsCards.every(id => settingsUi.includes(`id: '${id}'`))
+    && settingsUi.includes('settings-search') && settingsUi.includes('aria-expanded')
+    && settingsUi.includes('fieldnote-settings-open') && settingsUi.includes('SettingsCard'),
+    'settings cards');
+  check('settings accordion: no section lost (team/integrations/approvals/modules/permissions embedded)',
+    ['TeamManagement','Integrations','Approvals','ModuleToggles','PermissionsMatrix',
+     'CommissionSettings','HrSaudiSettings','PaymentGatewaySettings','ZatcaPhase2Settings',
+     'expensePolicy','poApprovalThresholdCents','paymentReminderTemplate','expiredStockBlocked',
+     'vatNumber','sellerLegalName','invoiceFooter','Live preview'].every(k => settingsUi.includes(k)),
+    'settings sections');
+  check('settings controls: aligned custom checkboxes, switches, permission columns, reduced motion',
+    settingsUi.includes('settings-check') && settingsUi.includes('switch-input')
+    && settingsCss.includes('.settings-check{') && settingsCss.includes('.module-toggle-grid{')
+    && settingsCss.includes('input[type=checkbox]:not(.switch-input):checked::after')
+    && settingsCss.includes('.settings-card-content .perm-row{')
+    && settingsCss.includes('.settings-card-body{display:grid;grid-template-rows:0fr'),
+    'settings controls css');
+
   const { auditSrc } = await import('./scope-audit.mjs');
   const scopeIssues = auditSrc(new URL('../src', import.meta.url).pathname);
   check('src scope/TDZ audit: no undefined identifiers, no render-time TDZ',

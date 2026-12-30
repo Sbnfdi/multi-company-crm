@@ -1013,3 +1013,151 @@ img,svg,video,canvas{max-width:100%}
 .pos-installments-toggle{display:flex;gap:10px;align-items:center;cursor:pointer}
 .pos-installments-toggle input{width:20px;height:20px;flex:none;accent-color:var(--green,#14532d)}
 .pos-installments-preview{margin:2px 0 4px}
+
+/* ---------- Settings categorized accordion (2026-12-30) ----------
+   Every Settings category is its own dropdown card: icon chip, title,
+   description, status pill, chevron; one open at a time; search filter.
+   Controls (checkboxes, switches, radios) are custom-styled and aligned
+   with their labels across Settings and shared surfaces. */
+.settings-accordion{display:grid;gap:12px;align-content:start;min-width:0}
+.settings-accordion-head h2{font-size:24px;margin:5px 0 4px}
+.settings-accordion-head p{color:var(--muted);font-size:13px;margin:0}
+.settings-search{display:flex;align-items:center;gap:10px;min-height:46px;padding:0 8px 0 15px;
+  background:var(--card);border:1px solid var(--line);border-radius:14px;color:var(--muted);
+  box-shadow:var(--shadow-sm);transition:border-color .18s,box-shadow .18s}
+.settings-search:focus-within{border-color:color-mix(in srgb,var(--brand-primary) 60%,var(--line));
+  box-shadow:0 0 0 4px color-mix(in srgb,var(--brand-accent) 32%,transparent)}
+.settings-search input{flex:1;min-width:0;border:0;outline:0;background:transparent;
+  font-size:13.5px;color:var(--ink);min-height:44px}
+.settings-search-clear{width:34px;height:34px;flex:none;display:grid;place-items:center;border:0;
+  border-radius:10px;background:transparent;color:var(--muted);cursor:pointer}
+.settings-search-clear:hover{background:var(--paper-2);color:var(--ink)}
+.settings-card{background:var(--card);border:1px solid var(--line);border-radius:var(--r-lg);
+  box-shadow:var(--shadow-sm);overflow:hidden;transition:border-color .2s,box-shadow .2s}
+.settings-card:hover{border-color:color-mix(in srgb,var(--brand-primary) 32%,var(--line))}
+.settings-card.is-open{border-color:color-mix(in srgb,var(--brand-primary) 45%,var(--line));box-shadow:var(--shadow-md)}
+.settings-card-head{display:flex;align-items:center;gap:14px;width:100%;min-height:72px;
+  padding:14px 18px;border:0;background:transparent;cursor:pointer;text-align:start;color:var(--ink)}
+.settings-card-head:focus-visible{outline:none;box-shadow:inset 0 0 0 3px color-mix(in srgb,var(--brand-accent) 55%,transparent)}
+.settings-card-icon{width:42px;height:42px;flex:none;display:grid;place-items:center;border-radius:13px;
+  background:var(--brand-tint);color:var(--brand-deep);transition:background .2s,color .2s}
+.settings-card.is-open .settings-card-icon{background:linear-gradient(150deg,var(--brand-primary),var(--brand-deep));color:#fff}
+.settings-card-copy{display:grid;gap:2px;flex:1;min-width:0}
+.settings-card-copy b{font-size:15.5px;font-weight:800;letter-spacing:-.01em;color:var(--ink)}
+.settings-card-copy small{font-size:12.5px;line-height:1.45;color:var(--muted)}
+.settings-card-pill{flex:none;border-radius:99px;padding:4px 11px;font-size:11px;font-weight:800;
+  letter-spacing:.02em;background:var(--paper-2);color:var(--ink-2);border:1px solid var(--line);white-space:nowrap}
+.settings-card-pill.ok{background:#e5f2e7;color:#256b42;border-color:#cfe6d4}
+.settings-card-pill.warn{background:#faf0da;color:#8a5d14;border-color:#f0dfba}
+.settings-card-chevron{flex:none;color:var(--muted);transition:transform .32s var(--ease)}
+.settings-card.is-open .settings-card-chevron{transform:rotate(180deg);color:var(--brand-deep)}
+.settings-card-body{display:grid;grid-template-rows:0fr;visibility:hidden;
+  transition:grid-template-rows .36s var(--ease),visibility 0s linear .36s}
+.settings-card.is-open .settings-card-body{grid-template-rows:1fr;visibility:visible;
+  transition:grid-template-rows .36s var(--ease)}
+.settings-card-body-inner{overflow:hidden;min-height:0}
+.settings-card-content{padding:4px 18px 20px;border-top:1px solid var(--line-2)}
+.settings-card-content>.settings-card-note,.settings-card-note{color:var(--muted);font-size:13px;line-height:1.6;margin:14px 0 4px}
+.settings-card-content .settings-fields{padding-top:14px;gap:16px}
+.settings-card-content .work-field{margin:0}
+.settings-card-content .form-two{align-items:start}
+.settings-card-actions{display:flex;justify-content:flex-end;align-items:center;gap:14px;
+  margin-top:18px;padding-top:16px;border-top:1px solid var(--line-2)}
+.settings-card-error{margin-inline-end:auto}
+.settings-inline-action{justify-self:start;min-height:40px}
+/* Embedded section components keep their own save buttons/forms; their outer
+   panel chrome and duplicate heading are flattened inside the card. */
+.settings-card-content .ops-panel,.settings-card-content .panel{
+  border:0;box-shadow:none;background:transparent;padding:14px 0 0;margin:0!important;border-radius:0}
+.settings-card-content .ops-grid{grid-template-columns:1fr;gap:8px}
+.settings-card-content .panel-heading{margin-bottom:6px}
+.settings-card-content .panel-heading h2{display:none}
+.settings-card-content .panel-heading p{font-size:13px;line-height:1.6}
+.settings-empty{border:1.5px dashed var(--line);border-radius:var(--r-lg);padding:26px 20px;
+  text-align:center;color:var(--muted);background:color-mix(in srgb,var(--paper) 55%,#fff)}
+.settings-empty b{color:var(--ink);font-family:var(--font-display);font-size:17px;font-weight:560}
+.settings-empty p{margin:6px 0 0;font-size:13px}
+
+/* Aligned check rows: custom checkbox centred with its label, full-row
+   tap target, hover + focus states. Used across Settings forms. */
+.settings-check{display:flex;align-items:center;gap:12px;min-height:48px;padding:10px 14px;
+  border:1px solid var(--line);border-radius:13px;background:color-mix(in srgb,var(--paper) 45%,#fff);
+  cursor:pointer;font-size:13.5px;font-weight:650;color:var(--ink-2);line-height:1.5;
+  transition:border-color .18s,background .18s}
+.settings-check:hover{border-color:color-mix(in srgb,var(--brand-primary) 40%,var(--line));background:var(--brand-tint)}
+.settings-check:has(input:checked){border-color:color-mix(in srgb,var(--brand-primary) 55%,var(--line));
+  background:color-mix(in srgb,var(--brand-tint) 72%,#fff)}
+.settings-check:has(input:focus-visible){box-shadow:0 0 0 4px color-mix(in srgb,var(--brand-accent) 36%,transparent)}
+.settings-check span{flex:1;min-width:0}
+.form-two>.settings-check{align-self:stretch}
+
+/* Custom checkboxes + radios everywhere (shared, alignment-safe sizes). */
+input[type=checkbox]:not(.switch-input),input[type=radio]{
+  appearance:none;-webkit-appearance:none;width:21px;height:21px;flex:none;margin:0;cursor:pointer;
+  border:1.5px solid color-mix(in srgb,var(--brand-primary) 38%,var(--line));background:#fff;
+  display:inline-grid;place-content:center;vertical-align:middle;position:relative;
+  transition:background .16s,border-color .16s,box-shadow .16s}
+input[type=checkbox]:not(.switch-input){border-radius:6px}
+input[type=radio]{border-radius:50%}
+input[type=checkbox]:not(.switch-input):hover,input[type=radio]:hover{
+  border-color:color-mix(in srgb,var(--brand-primary) 70%,var(--line))}
+input[type=checkbox]:not(.switch-input):checked,input[type=radio]:checked{
+  background:linear-gradient(150deg,var(--brand-primary),var(--brand-deep));
+  border-color:var(--brand-deep)}
+input[type=checkbox]:not(.switch-input):checked::after{content:'';width:11px;height:6px;
+  border:solid #fff;border-width:0 0 2.5px 2.5px;transform:rotate(-48deg) translate(.5px,-1px)}
+input[type=radio]:checked::after{content:'';width:8px;height:8px;border-radius:50%;background:#fff}
+input[type=checkbox]:focus-visible,input[type=radio]:focus-visible{
+  outline:none;box-shadow:0 0 0 4px color-mix(in srgb,var(--brand-accent) 42%,transparent)}
+input[type=checkbox]:disabled,input[type=radio]:disabled{opacity:.45;cursor:not-allowed}
+label:has(>input[type=checkbox]),label:has(>input[type=radio]){cursor:pointer}
+
+/* Switch toggles (module on/off): label left, switch right, aligned rows. */
+.module-toggle-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:10px;margin-top:14px}
+.module-toggle{display:flex;align-items:center;gap:12px;min-height:52px;padding:10px 14px;
+  border:1px solid var(--line);border-radius:13px;background:color-mix(in srgb,var(--paper) 45%,#fff);
+  cursor:pointer;transition:border-color .18s,background .18s}
+.module-toggle:hover{border-color:color-mix(in srgb,var(--brand-primary) 40%,var(--line))}
+.module-toggle.is-on{border-color:color-mix(in srgb,var(--brand-primary) 45%,var(--line));
+  background:color-mix(in srgb,var(--brand-tint) 66%,#fff)}
+.module-toggle-label{flex:1;min-width:0;font-size:13.5px;font-weight:700;color:var(--ink-2);line-height:1.4}
+.switch-input{appearance:none;-webkit-appearance:none;width:46px;height:27px;flex:none;margin:0;
+  border-radius:99px;border:1.5px solid var(--line);background:var(--paper-2);cursor:pointer;
+  position:relative;transition:background .2s,border-color .2s}
+.switch-input::after{content:'';position:absolute;top:2px;inset-inline-start:2px;width:20px;height:20px;
+  border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(16,24,18,.28);transition:transform .2s var(--ease)}
+.switch-input:checked{background:linear-gradient(150deg,var(--brand-primary),var(--brand-deep));border-color:var(--brand-deep)}
+.switch-input:checked::after{transform:translateX(19px)}
+[dir=rtl] .switch-input:checked::after{transform:translateX(-19px)}
+.switch-input:focus-visible{outline:none;box-shadow:0 0 0 4px color-mix(in srgb,var(--brand-accent) 42%,transparent)}
+.switch-input:disabled{opacity:.45;cursor:not-allowed}
+
+/* Permission matrix: module name left, View/Edit checkboxes centred in
+   fixed columns so every row lines up. */
+.settings-card-content .perm-table{overflow-x:auto;margin-top:10px}
+.settings-card-content .perm-row{display:grid;grid-template-columns:minmax(150px,1fr) 96px 96px;
+  gap:8px;align-items:center;padding:0;border-top:1px solid var(--line-2);font-size:13.5px}
+.settings-card-content .perm-row>span:first-child{padding:11px 4px;font-weight:650;color:var(--ink-2)}
+.settings-card-content .perm-cell{display:flex;justify-content:center;align-items:center;
+  border-top:0;padding:6px 0}
+.settings-card-content .perm-cell label{display:inline-flex;align-items:center;justify-content:center;
+  gap:8px;min-width:78px;min-height:40px;padding:6px 10px;border-radius:10px;font-weight:650;
+  color:var(--ink-2);transition:background .16s}
+.settings-card-content .perm-cell label:hover{background:var(--brand-tint)}
+.settings-card-content .perm-cell label:has(input:checked){background:color-mix(in srgb,var(--brand-tint) 72%,#fff)}
+
+@media (max-width:800px){
+  .settings-card-head{gap:11px;padding:13px 14px;min-height:64px}
+  .settings-card-icon{width:38px;height:38px;border-radius:11px}
+  .settings-card-copy b{font-size:14.5px}
+  .settings-card-copy small{font-size:12px}
+  .settings-card-pill{display:none}
+  .settings-card-content{padding:2px 14px 18px}
+  .module-toggle-grid{grid-template-columns:1fr}
+  .settings-card-actions{flex-wrap:wrap}
+  .settings-card-actions .primary-action{flex:1;justify-content:center}
+  .settings-card-content .perm-row{grid-template-columns:minmax(110px,1fr) 82px 82px}
+}
+@media (prefers-reduced-motion:reduce){
+  .settings-card-body,.settings-card-chevron,.switch-input::after{transition:none}
+}

@@ -359,7 +359,7 @@ const RULE_ENTITIES = [
   ['quote_discount', 'Quote discount % above'], ['purchase_order', 'Purchase order amount above'],
   ['expense', 'Expense amount above'], ['payroll', 'Payroll run total above'],
 ];
-export function Approvals({ req, money, user, refresh, t = x => x }) {
+export function Approvals({ req, money, user, refresh, t = x => x, hidePermissions = false }) {
   const { msg, form, set, post, put, act } = useOps(req, refresh);
   const [rules, setRules] = useState([]), [inbox, setInbox] = useState([]);
   const load = useCallback(async () => {
@@ -395,7 +395,7 @@ export function Approvals({ req, money, user, refresh, t = x => x }) {
         </span>} />)}
       {!inbox.length && <p className="ops-empty">No approval requests yet.</p>}
     </Section>
-    <PermissionsMatrix req={req} canEdit={canEditRules} t={t} />
+    {!hidePermissions && <PermissionsMatrix req={req} canEdit={canEditRules} t={t} />}
   </div>;
 }
 export function PermissionsMatrix({ req, canEdit, t = x => x }) {
@@ -484,7 +484,7 @@ export function Integrations({ req, refresh, t = x => x }) {
       <p className="modal-note">You need your own Meta WhatsApp Business account: create an app at developers.facebook.com,
         add your business number, then paste its Phone number ID and a permanent access token here. Choose any verify
         token and enter the same one in Meta when registering the webhook
-        {' '}<code>{`${window.location.origin}/api/webhooks/whatsapp`}</code>. The app secret (optional) lets us verify
+        {' '}<code>{`${typeof window !== 'undefined' ? window.location.origin : ''}/api/webhooks/whatsapp`}</code>. The app secret (optional) lets us verify
         incoming messages really came from Meta. Customers replying to your number land in your Inbox.</p>
       <div className="ops-form">
         <input placeholder="WhatsApp number (+92…)" value={form.whatsappNumber || ''} onChange={e => set('whatsappNumber', e.target.value)} />
