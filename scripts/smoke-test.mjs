@@ -171,8 +171,8 @@ try {
   const badLogin = await req('/api/auth/login', { method: 'POST', body: { email: `owner-a-${stamp}@example.test`, password: 'wrong-password' } });
   check('wrong password rejected', badLogin.status === 401, badLogin.status);
 
-  const contact = await req('/api/contacts', { method: 'POST', token: A, body: { name: 'Customer One', email: 'c1@example.test', stage: 'lead' } });
-  check('create contact (A)', contact.status === 201, JSON.stringify(contact));
+  const contact = await req('/api/contacts', { method: 'POST', token: A, body: { name: 'Customer One', email: 'c1@example.test', stage: 'lead', city: 'Riyadh', address: 'King Fahd Road 12', shopName: 'One Trading Shop' } });
+  check('create contact (A) with city/address/shop name', contact.status === 201 && contact.data.contact.city === 'Riyadh' && contact.data.contact.address === 'King Fahd Road 12' && contact.data.contact.shopName === 'One Trading Shop', JSON.stringify(contact));
   const contactId = contact.data.contact.id;
   const bContacts = await req('/api/contacts', { token: B });
   check('tenant isolation: B sees no A contacts', bContacts.data.contacts.length === 0, JSON.stringify(bContacts.data));
@@ -180,6 +180,10 @@ try {
   check('tenant isolation: B cannot modify A contact', bPatch.status === 404, bPatch.status);
   const stagePatch = await req(`/api/contacts/${contactId}`, { method: 'PATCH', token: A, body: { stage: 'qualified' } });
   check('contact lead stage update', stagePatch.status === 200, JSON.stringify(stagePatch));
+  const placePatch = await req(`/api/contacts/${contactId}`, { method: 'PATCH', token: A, body: { city: 'Jeddah', address: 'Tahlia Street 4', shopName: 'One Jeddah Shop' } });
+  const contactDetail = await req(`/api/contacts/${contactId}`, { token: A });
+  const citySearch = await req('/api/contacts?q=Jeddah', { token: A });
+  check('contact city/address/shop name patch + detail + search', placePatch.status === 200 && contactDetail.data.contact.city === 'Jeddah' && contactDetail.data.contact.address === 'Tahlia Street 4' && contactDetail.data.contact.shopName === 'One Jeddah Shop' && citySearch.data.contacts.some(c => c.id === contactId), JSON.stringify([placePatch, contactDetail.data.contact, citySearch.data]));
 
   const opp = await req('/api/opportunities', { method: 'POST', token: A, body: { title: 'Big order', contactId, amount: 5000, stage: 'lead' } });
   check('create opportunity', opp.status === 201, JSON.stringify(opp));
@@ -3698,7 +3702,7 @@ try {
     && dfWs.includes('Loading reports…') && dfWs.includes('loadedViews')
     && dfPhaseC.includes('Loading employees') && dfStoreUi2.includes('Loading storefronts')
     && dfStoreUi2.includes('loaded && !canManage')
-    && dfWs.includes('Search name, email, phone or company') && dfWs.includes('contact-clickable')
+    && dfWs.includes('Search name, email, phone, company, shop or city') && dfWs.includes('contact-clickable')
     && dfWs.includes('Edit contact') && dfWs.includes('Delete contact')
     && dfWs.includes('inventory-actions') && dfWs.includes('Archive') && dfCss.includes('grid-template-areas:"product qty"')
     && dfWs.includes('(incl. {vatLabel})') && dfWs.includes('Subtotal (ex-{vatLabel})')
@@ -4216,7 +4220,7 @@ try {
     && !settingsCss.includes('.recurring-check input{width:18px'),
     'checkbox size');
   check('no duplicate create buttons: POS heading New sale removed, one New counter sale',
-    wsSrc.includes("!['Point of sale','Settings'") && wsSrc.includes('New counter sale'),
+    wsSrc.includes("!['Point of sale','Accounting','Follow-ups','Settings'") && wsSrc.includes('New counter sale'),
     'pos duplicate button');
 
   // Sidebar accordion layout (2026-12-30, Abdullah reference): accordion
@@ -4369,6 +4373,16 @@ try {
     && storeSrc.includes('liquid-heart') && storeSrc.includes('sf-favorites-')
     && settingsCss.includes('.liquid-heart.is-fav .heart-liquid{transform:translateY(0)}'),
     'micro 9-10');
+  const dupWs = readFileSync(new URL('../src/CRMWorkspace.jsx', import.meta.url), 'utf8');
+  const i18nExtra = readFileSync(new URL('../src/i18n-extra.js', import.meta.url), 'utf8');
+  check('no duplicate create buttons: Accounting/Follow-ups heading excluded, one in-page button each; contact city/address/shop fields + ur/ar labels',
+    dupWs.includes("!['Point of sale','Accounting','Follow-ups','Settings'")
+    && (dupWs.match(/>Journal entry<\/button>/g) || []).length === 1
+    && (dupWs.match(/>Schedule follow-up<\/button>/g) || []).length === 1
+    && dupWs.includes('label="Shop name"') && dupWs.includes('label="City"') && dupWs.includes('label="Address"')
+    && i18nExtra.includes('"Shop name": "دکان کا نام"') && i18nExtra.includes('"Shop name": "اسم المتجر"')
+    && i18nExtra.includes('"Address": "پتہ"') && i18nExtra.includes('"Address": "العنوان"'),
+    'dup/contact-fields');
   const { auditSrc } = await import('./scope-audit.mjs');
   const scopeIssues = auditSrc(new URL('../src', import.meta.url).pathname);
   check('src scope/TDZ audit: no undefined identifiers, no render-time TDZ',

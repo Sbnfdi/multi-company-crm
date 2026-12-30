@@ -15,7 +15,7 @@ export const db = createClient({ url, authToken: process.env.TURSO_AUTH_TOKEN ||
 // take several seconds and intermittently blow the function time limit
 // (Vercel then returns an HTML error page, and the app shows "Failed to
 // fetch" / "returned a web page instead of API JSON").
-const SCHEMA_VERSION = 'schema_init_v15';
+const SCHEMA_VERSION = 'schema_init_v16';
 
 export async function initializeDatabase() {
   try {
@@ -573,4 +573,11 @@ async function runSchemaMigrations() {
     `CREATE INDEX IF NOT EXISTS idx_zatca_doc_company ON zatca_documents(company_id,status,created_at DESC)`,
     `CREATE INDEX IF NOT EXISTS idx_zatca_doc_queue ON zatca_documents(company_id,status,next_retry_at)`,
   ], 'write');
+
+  // Contact relationship fields: city, address and shop name on leads/
+  // customers. Idempotent ADD COLUMN-if-missing, safe on production.
+  const contactFieldColumns=[['contacts','city',"TEXT NOT NULL DEFAULT ''"],
+    ['contacts','address',"TEXT NOT NULL DEFAULT ''"],
+    ['contacts','shop_name',"TEXT NOT NULL DEFAULT ''"]];
+  for (const [table,name,type] of contactFieldColumns){const info=new Set((await db.execute(`PRAGMA table_info(${table})`)).rows.map(r=>r.name));if(!info.has(name))await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);}
 }
