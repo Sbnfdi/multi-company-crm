@@ -1222,3 +1222,25 @@ label:has(>input[type=checkbox]),label:has(>input[type=radio]){cursor:pointer}
 @media (prefers-reduced-motion:reduce){
   .nav-group-body,.nav-group-chevron,.side-workspace-bar i{transition:none}
 }
+
+/* Invoice view instant shell + responsive credential slip (2026-12-30) */
+.doc-modal-skeleton{min-height:320px}
+.doc-skeleton-head{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+.doc-skeleton-head b{font-size:20px}.doc-skeleton-head span{color:var(--muted)}
+.credential-modal{width:min(560px,calc(100vw - 24px));box-sizing:border-box}
+.credential-slip{box-sizing:border-box;max-width:100%}
+.credential-slip dd{min-width:0}
+.credential-slip code{flex:1 1 180px;min-width:0;overflow-wrap:anywhere}
+.credential-slip .small-link{min-height:44px;padding:10px 12px;flex:none}
+.credential-actions button{min-height:44px}
+@media (max-width:800px){
+ .credential-scrim{padding:0;place-items:end stretch}
+ .credential-modal{width:100%;max-height:94dvh;overflow:auto;border-radius:20px 20px 0 0;padding:14px 12px calc(12px + env(safe-area-inset-bottom))}
+ .credential-slip{padding:18px 14px}
+ .credential-slip dl{grid-template-columns:minmax(0,1fr);gap:6px}
+ .credential-slip dd{flex-wrap:wrap}
+ .credential-slip code{flex:1 1 100%;font-size:17px;padding:12px}
+ .credential-slip .small-link{flex:1 1 100%;justify-content:center;border:1px solid var(--line,#e3ded2);border-radius:10px}
+ .credential-actions{position:sticky;bottom:0;background:#f7f8f4;padding:10px 0 calc(4px + env(safe-area-inset-bottom));z-index:2}
+ .credential-actions button{flex:1 1 40%}
+}

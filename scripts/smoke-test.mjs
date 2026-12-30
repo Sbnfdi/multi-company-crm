@@ -4173,6 +4173,16 @@ try {
     && wsSrc.includes("Invoices:data.invoices.filter") && wsSrc.includes('mobile-nav'),
     'sidebar cards/badges');
 
+  check('invoice view fast: prefetch on hover/touch, detail cache, instant skeleton, parallel server detail',
+    wsSrc.includes('prefetchDocument') && wsSrc.includes('onTouchStart={()=>onPrefetch?.(i)}')
+    && wsSrc.includes('doc-modal-skeleton') && wsSrc.includes('docCacheRef')
+    && readFileSync(new URL('../server/index.js', import.meta.url), 'utf8').includes('Parallel: lines/tracking/QR/payment-history'),
+    'invoice view speed');
+  check('credential slip responsive: mobile sheet, stacked code/copy, sticky 44px actions',
+    settingsCss.includes('.credential-modal{width:min(560px') && settingsCss.includes('.credential-scrim{padding:0;place-items:end stretch}')
+    && settingsCss.includes('.credential-slip code{flex:1 1 100%') && settingsCss.includes('.credential-actions{position:sticky'),
+    'credential slip responsive');
+
   const { auditSrc } = await import('./scope-audit.mjs');
   const scopeIssues = auditSrc(new URL('../src', import.meta.url).pathname);
   check('src scope/TDZ audit: no undefined identifiers, no render-time TDZ',

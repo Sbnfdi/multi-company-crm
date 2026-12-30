@@ -411,10 +411,14 @@ async function documentDetail(kind,req,res){
   const r=await db.execute({sql:`SELECT d.*,${isQuote?'0':paidDerivedSql('d')} AS paid_derived,${isQuote?'0':creditedDerivedSql('d')} AS credited_derived,c.name AS contact_name,c.email AS contact_email,c.phone AS contact_phone,c.organization AS contact_organization,c.vat_number AS contact_vat_number,su.name AS salesperson_name FROM ${table} d LEFT JOIN contacts c ON c.id=d.contact_id AND c.company_id=d.company_id LEFT JOIN users su ON su.id=COALESCE(d.salesperson_id,d.created_by) WHERE d.id=? AND d.company_id=?${scope.sql}`,args:[req.params.id,req.identity.companyId,...scope.args]});
   const doc=r.rows[0];
   if(!doc)return res.status(404).json({error:`${isQuote?'Quote':'Invoice'} not found in this workspace.`});
-  const lines=await db.execute({sql:`SELECT description,quantity,unit_price,line_total,tax_rate_bps,tax_amount,product_id FROM ${lineTable} WHERE ${isQuote?'quote':'invoice'}_id=?`,args:[doc.id]});
-  const tracking=isQuote?[]:(await db.execute({sql:`SELECT a.product_id,p.name AS product_name,a.kind,a.quantity,a.returned_quantity,s.serial_number,b.batch_code,b.expiry_date FROM stock_allocations a JOIN products p ON p.id=a.product_id LEFT JOIN stock_serials s ON s.id=a.serial_id LEFT JOIN stock_batches b ON b.id=a.batch_id WHERE a.company_id=? AND a.invoice_id=? ORDER BY a.created_at,a.rowid`,args:[req.identity.companyId,doc.id]})).rows;
-  const zatca_qr_image=doc.zatca_qr?await zatcaQrDataUrl(doc.zatca_qr):null;
-  const full=isQuote?doc:await invoiceSummaryAndHistory(req.identity.companyId,doc);
+  // Parallel: lines/tracking/QR/payment-history were sequential round
+  // trips to Turso and made View invoice feel slow (Abdullah 2026-12-30).
+  const [lines,tracking,zatca_qr_image,full]=await Promise.all([
+   db.execute({sql:`SELECT description,quantity,unit_price,line_total,tax_rate_bps,tax_amount,product_id FROM ${lineTable} WHERE ${isQuote?'quote':'invoice'}_id=?`,args:[doc.id]}),
+   isQuote?Promise.resolve([]):db.execute({sql:`SELECT a.product_id,p.name AS product_name,a.kind,a.quantity,a.returned_quantity,s.serial_number,b.batch_code,b.expiry_date FROM stock_allocations a JOIN products p ON p.id=a.product_id LEFT JOIN stock_serials s ON s.id=a.serial_id LEFT JOIN stock_batches b ON b.id=a.batch_id WHERE a.company_id=? AND a.invoice_id=? ORDER BY a.created_at,a.rowid`,args:[req.identity.companyId,doc.id]}).then(r=>r.rows),
+   doc.zatca_qr?zatcaQrDataUrl(doc.zatca_qr):Promise.resolve(null),
+   isQuote?Promise.resolve(doc):invoiceSummaryAndHistory(req.identity.companyId,doc),
+  ]);
   res.json({[kind]:{...full,lines:lines.rows,tracking,zatca_qr_image}});
  }catch(e){console.error('document detail failed',e);res.status(500).json({error:'Could not load this document.'})}
 }

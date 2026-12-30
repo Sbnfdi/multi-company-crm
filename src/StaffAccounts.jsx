@@ -24,9 +24,9 @@ export function CredentialSlip({ slip, onClose }) {
     try { await navigator.clipboard.writeText(value); setCopied(label); } catch { setCopied(''); }
   };
   return (
-    <div className="modal-scrim" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="doc-modal" role="dialog" aria-label="Staff login credentials">
-        <div className="doc-modal-actions">
+    <div className="modal-scrim credential-scrim" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="doc-modal credential-modal" role="dialog" aria-modal="true" aria-label="Staff login credentials">
+        <div className="doc-modal-actions credential-actions">
           <button className="primary-action" onClick={() => window.print()}><Printer size={15} />Print slip</button>
           <button className="quiet-action" onClick={onClose}><X size={15} />Close</button>
         </div>
