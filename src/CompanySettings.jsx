@@ -29,13 +29,13 @@ function ModuleToggles({ req, canEdit, onModules }) {
   useEffect(() => { if (req) req('/api/modules').then(d => setModules(d.modules || [])).catch(() => {}); }, [req]);
   async function flip(m) {
     if (!canEdit) return;
-    const next = modules.map(x => x.key === m.key ? { ...x, enabled: !x.enabled } : x);
-    setModules(next);
+    const next = modules.map(x => x.key === m.key ? { ...x, enabled: !x.enabled, view: !x.enabled && x.view !== false ? x.view : (!x.enabled ? true : false), edit: !x.enabled ? x.edit : false } : x);
+    setModules(next); onModules?.(next); // navigation updates immediately
     try {
       const d = await req('/api/modules', { method: 'PUT', body: JSON.stringify({ modules: next.map(x => ({ key: x.key, enabled: x.enabled })) }) });
       setModules(d.modules || next); onModules?.(d.modules || next);
       setMsg(`${m.label} ${m.enabled ? 'turned off — hidden from navigation and blocked in the API.' : 'turned on.'}`);
-    } catch (e) { setMsg(e.message); setModules(modules); }
+    } catch (e) { setMsg(e.message); setModules(modules); onModules?.(modules); }
   }
   if (!modules.length) return <p className="ops-empty">Loading modules…</p>;
   const onCount = modules.filter(m => m.enabled).length;
@@ -137,6 +137,8 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
     subtotal: previewNet, discount: 0, tax: previewTax, tax_rate_bps: previewRateBps,
     total: previewNet + previewTax, paid: 0,
     seller_name: form.sellerLegalName || form.displayName, seller_vat_number: form.vatNumber || '',
+    seller_cr_number: form.crNumber || '', seller_address: form.address || '', seller_iban: form.iban || '',
+    delivery_charges: 0, terms: '',
     prices_include_vat: form.pricesIncludeVat ? 1 : 0,
     lines: [{ description: 'Sample service', quantity: 1, unit_price: 25000, line_total: previewNet, tax_rate_bps: previewRateBps, tax_amount: previewTax }],
   };
@@ -303,6 +305,21 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
                 placeholder={form.displayName || 'Registered company name'} />
             </label>
           </div>
+          <div className="form-two">
+            <label className="work-field"><span>CR number (commercial registration)</span>
+              <input value={form.crNumber || ''} maxLength={20}
+                onChange={e => set('crNumber', e.target.value.replace(/[^0-9A-Za-z-]/g, ''))}
+                placeholder="1010123456" />
+            </label>
+            <label className="work-field"><span>IBAN (for invoice payments)</span>
+              <input value={form.iban || ''} maxLength={34}
+                onChange={e => set('iban', e.target.value.toUpperCase().replace(/[^0-9A-Z ]/g, ''))}
+                placeholder="SA03 8000 0000 6080 1016 7519" />
+            </label>
+          </div>
+          {(!form.crNumber || !form.address || !form.iban) && (
+            <div className="form-error">Seller details missing: {[!form.crNumber && 'CR number', !form.address && 'address', !form.iban && 'IBAN'].filter(Boolean).join(', ')}. Invoices and quotes print seller VAT, CR, address and IBAN — add them here (address is under Invoice details) so customers can pay and verify you.</div>
+          )}
           {vatMissing && (
             <div className="form-error">Add your 15-digit VAT registration number — ZATCA requires it on every tax invoice and inside the QR code. Invoices will still be created, but the QR will be incomplete until it is added.</div>
           )}
@@ -499,6 +516,10 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
 
 export function DocumentSheet({ kind, doc, settings, t, money, date }) {
   const fmtDate = date || (s => (s ? String(s).slice(0, 10) : '—'));
+  const riyadh = doc.created_at ? new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Riyadh', dateStyle: 'medium', timeStyle: 'short' })
+    .format(new Date(String(doc.created_at).replace(' ', 'T') + (String(doc.created_at).endsWith('Z') || String(doc.created_at).includes('+') ? '' : 'Z'))) : '';
+  const subtotal = doc.subtotal !== undefined && doc.subtotal !== null ? Number(doc.subtotal)
+    : Math.max(0, Number(doc.total || 0) - Number(doc.tax || 0) + Number(doc.discount || 0) - Number(doc.delivery_charges || 0));
   const contact = doc.contact_name || t('Walk-in customer');
   return (
     <article className="doc-sheet" style={{ '--brand-primary': settings.primaryColor, '--brand-accent': settings.accentColor }}>
@@ -509,16 +530,21 @@ export function DocumentSheet({ kind, doc, settings, t, money, date }) {
             : <span className="doc-logo-fallback">{(settings.displayName || '?').slice(0, 1).toUpperCase()}</span>}
           <div>
             <b>{doc.seller_name || settings.sellerLegalName || settings.displayName}</b>
-            {settings.address && <small>{settings.address}</small>}
+            {(doc.seller_address || settings.address) && <small>{doc.seller_address || settings.address}</small>}
             <small>{[settings.phone, settings.email, settings.website].filter(Boolean).join(' · ')}</small>
-            {(doc.seller_vat_number || settings.vatNumber) && kind === 'invoice' &&
+            {(doc.seller_vat_number || settings.vatNumber) &&
               <small>VAT No. / الرقم الضريبي: {doc.seller_vat_number || settings.vatNumber}</small>}
+            {(doc.seller_cr_number || settings.crNumber) &&
+              <small>CR No. / السجل التجاري: {doc.seller_cr_number || settings.crNumber}</small>}
+            {(doc.seller_iban || settings.iban) &&
+              <small>IBAN: {doc.seller_iban || settings.iban}</small>}
           </div>
         </div>
         <div className="doc-title">
           <span>{kind === 'quote' ? t('Quote') : t('Invoice')}</span>
           <b>{doc.number}</b>
           {kind === 'quote' && <small>{t('Status')}: {doc.status}</small>}
+          {doc.status === 'void' && <small><b>VOID — nothing to collect</b></small>}
         </div>
       </header>
       <div className="doc-meta">
@@ -528,22 +554,24 @@ export function DocumentSheet({ kind, doc, settings, t, money, date }) {
             <small>Buyer VAT No. / الرقم الضريبي للمشتري: {doc.buyer_vat_number || doc.contact_vat_number}</small>}
           {(doc.customer_phone || doc.contact_phone) &&
             <small>WhatsApp +{String(doc.customer_phone || doc.contact_phone).replace(/[^0-9]/g, '')}</small>}</span>
-        <span><small>{t('Date')}</small><b>{fmtDate(doc.created_at?.slice(0, 10))}</b>
-          {doc.created_at && <small>{String(doc.created_at).replace('T', ' ').slice(11, 19)}</small>}</span>
+        <span><small>{t('Date')}</small><b>{riyadh || fmtDate(doc.created_at?.slice(0, 10))}</b>
+          {doc.created_at && <small>Asia/Riyadh time</small>}</span>
         {kind === 'quote'
           ? doc.valid_until && <span><small>{t('Valid until')}</small><b>{fmtDate(doc.valid_until)}</b></span>
           : doc.due_date && <span><small>{t('Due date')}</small><b>{fmtDate(doc.due_date)}</b></span>}
       </div>
       <table className="doc-lines">
         <thead><tr>
-          <th>{t('Description')}</th><th>{t('Quantity')}</th><th>{t('Unit price')}</th><th>VAT / الضريبة</th><th>{t('Amount')} (net)</th>
+          <th>{t('Description')}</th><th>{t('Quantity')}</th><th>{t('Unit price')}</th><th>{t('Discount')}</th><th>VAT / الضريبة</th><th>{t('Amount')} (net)</th>
         </tr></thead>
         <tbody>
+          {doc._loading && !(doc.lines || []).length && <tr><td colSpan="6">Loading line items…</td></tr>}
           {(doc.lines || []).map((line, i) => (
             <tr key={i}>
               <td>{line.description}</td>
               <td>{Number(line.quantity)}</td>
               <td>{money(line.unit_price, doc.currency)}</td>
+              <td>{Number(line.discount) > 0 ? `−${money(line.discount, doc.currency)}` : '—'}</td>
               <td>{money(line.tax_amount || 0, doc.currency)}</td>
               <td>{money(line.line_total, doc.currency)}</td>
             </tr>
@@ -551,8 +579,12 @@ export function DocumentSheet({ kind, doc, settings, t, money, date }) {
         </tbody>
       </table>
       <div className="doc-totals">
-        <span><small>{t('Subtotal')}</small><b>{money(doc.subtotal, doc.currency)}</b></span>
-        {Number(doc.discount) > 0 && <span><small>{t('Discount')}</small><b>−{money(doc.discount, doc.currency)}</b></span>}
+        <span><small>{t('Subtotal')}</small><b>{money(subtotal, doc.currency)}</b></span>
+        {(() => { const lineDisc = (doc.lines || []).reduce((n, l) => n + Number(l.discount || 0), 0); const docDisc = Math.max(0, Number(doc.discount || 0) - lineDisc); return <>
+          {lineDisc > 0 && <span><small>{t('Line discounts')}</small><b>−{money(lineDisc, doc.currency)}</b></span>}
+          {docDisc > 0 && <span><small>{t('Total discount')}</small><b>−{money(docDisc, doc.currency)}</b></span>}
+        </>; })()}
+        {Number(doc.delivery_charges) > 0 && <span><small>{t('Delivery charges')}</small><b>{money(doc.delivery_charges, doc.currency)}</b></span>}
         {(Number(doc.tax) > 0 || (kind === 'invoice' && settings.zatcaEnabled !== false)) &&
           <span><small>{settings.zatcaEnabled !== false ? `VAT (${(Number(doc.tax_rate_bps || 0) / 100).toFixed(2).replace(/\.00$/, '')}%) / ضريبة القيمة المضافة` : `${settings.taxLabel || 'Tax'} (${(Number(doc.tax_rate_bps || 0) / 100).toFixed(2)}%)`}</small><b>{money(doc.tax, doc.currency)}</b></span>}
         <span className="doc-total"><small>{t('Total')} ({doc.currency})</small><b>{money(doc.total, doc.currency)}</b></span>
@@ -570,11 +602,18 @@ export function DocumentSheet({ kind, doc, settings, t, money, date }) {
           </span>
         </div>
       )}
-      {(settings.taxLabel || settings.invoiceFooter) && (
+      {(() => { const missing = [
+          ...(settings.zatcaEnabled !== false && !/^\d{15}$/.test(doc.seller_vat_number || settings.vatNumber || '') ? ['VAT number'] : []),
+          ...(!(doc.seller_cr_number || settings.crNumber) ? ['CR number'] : []),
+          ...(!(doc.seller_address || settings.address) ? ['address'] : []),
+          ...(!(doc.seller_iban || settings.iban) ? ['IBAN'] : []),
+        ]; return (doc.terms || settings.invoiceFooter || missing.length || (doc.seller_iban || settings.iban)) ? (
         <footer className="doc-foot">
+          {doc.terms && <p>{t('Terms')}: {doc.terms}</p>}
+          {(doc.seller_iban || settings.iban) && <p>Pay to IBAN: {doc.seller_iban || settings.iban}</p>}
           {settings.invoiceFooter && <p>{settings.invoiceFooter}</p>}
-        </footer>
-      )}
+          {missing.length > 0 && <p className="seller-warning">Warning: seller {missing.join(', ')} not set in Settings — add before issuing.</p>}
+        </footer>) : null; })()}
     </article>
   );
 }
@@ -591,7 +630,7 @@ export function PaymentSummarySection({ doc, money, req, canPay, onChanged, user
   const sum = current.paymentSummary || {
     total: Number(current.total || 0), paidSoFar: Number(current.paid || 0),
     credited: Number(current.credited || 0),
-    pending: Math.max(0, Number(current.total || 0) - Number(current.paid || 0) - Number(current.credited || 0)),
+    pending: current.status === 'void' ? 0 : Math.max(0, Number(current.total || 0) - Number(current.paid || 0) - Number(current.credited || 0)),
     percentPaid: 0, percentSettled: 0, statusLabel: current.status,
   };
   const history = current.paymentHistory || [];
@@ -622,7 +661,7 @@ export function PaymentSummarySection({ doc, money, req, canPay, onChanged, user
       <div className="payment-summary-head">
         <div>
           <div className="section-overline">PAYMENT SUMMARY</div>
-          <h3>{sum.pending > 0 ? (sum.paidSoFar > 0 ? 'Partially paid' : 'Unpaid') : 'Paid in full'}</h3>
+          <h3>{current.status === 'void' ? 'Void — nothing to collect' : sum.pending > 0 ? (sum.paidSoFar > 0 ? 'Partially paid' : 'Unpaid') : 'Paid in full'}</h3>
           {sum.pending > 0 && current.payment_deadline &&
             <p>{new Date(current.payment_deadline) < new Date()
               ? `⚠ Payment overdue since ${String(current.payment_deadline).slice(0, 10)}`
@@ -658,7 +697,7 @@ export function PaymentSummarySection({ doc, money, req, canPay, onChanged, user
           ))}
         </div>
       ) : <p className="payment-history-empty">No payment received yet — the full amount is pending.</p>}
-      {canPay && req && sum.pending > 0 && (
+      {canPay && req && current.status !== 'void' && sum.pending > 0 && (
         <form className="payment-record-form" onSubmit={record}>
           <h4>Record payment</h4>
           <div className="payment-record-grid">

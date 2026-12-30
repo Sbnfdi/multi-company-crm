@@ -104,12 +104,19 @@ export function Operations({ req, data, money, token, user, refresh }) {
     </Section>
     <Section title="Credit notes & reminders" sub="Issue a credit note against an invoice, or queue a payment reminder (delivery pending provider).">
       <div className="ops-form">
-        <select value={form.cnInvoice || ''} onChange={e => set('cnInvoice', e.target.value)}><option value="">Choose invoice…</option>
-          {invoices.map(i => <option key={i.id} value={i.id}>{i.number} · {money(i.total)}</option>)}</select>
+        <select value={form.cnInvoice || ''} onChange={e => { const inv = invoices.find(i => i.id === e.target.value);
+          const pending = inv ? Math.max(0, Number(inv.total) - Number(inv.paid || 0) - Number(inv.credited || 0)) : 0;
+          setForm(f => ({ ...f, cnInvoice: e.target.value, cnAmount: pending ? (pending / 100).toFixed(2) : f.cnAmount })); }}><option value="">Choose invoice…</option>
+          {invoices.filter(i => i.status !== 'void').map(i => <option key={i.id} value={i.id}>{i.number} · total {money(i.total)} · pending {money(Math.max(0, Number(i.total) - Number(i.paid || 0) - Number(i.credited || 0)))}</option>)}</select>
         <input type="number" min="0" step="0.01" placeholder="Credit amount" value={form.cnAmount || ''} onChange={e => set('cnAmount', e.target.value)} />
         <input placeholder="Reason" value={form.cnReason || ''} onChange={e => set('cnReason', e.target.value)} />
         <input placeholder="Returned serials (serial products, optional)" value={form.cnSerials || ''} onChange={e => set('cnSerials', e.target.value)} />
-        <button className="primary-action" onClick={() => act('Credit note', () => post(`/api/invoices/${form.cnInvoice}/credit-notes`, { amount: Number(form.cnAmount), reason: form.cnReason, apply: true, restock: true, ...(form.cnSerials?.trim() ? { serialNumbers: form.cnSerials } : {}) }))}>Issue & apply (restock)</button>
+        <button className="primary-action" disabled={!form.cnInvoice || !(Number(form.cnAmount) > 0)} onClick={async () => {
+          if (!form.cnInvoice) { setMsg('Choose an invoice first.'); return; }
+          if (!(Number(form.cnAmount) > 0)) { setMsg('Enter a credit amount above zero.'); return; }
+          const r = await act('Credit note', () => post(`/api/invoices/${form.cnInvoice}/credit-notes`, { amount: Number(form.cnAmount), reason: form.cnReason || '', apply: true, restock: true, ...(form.cnSerials?.trim() ? { serialNumbers: form.cnSerials } : {}) }));
+          if (r) { setForm(f => ({ ...f, cnAmount: '', cnReason: '', cnSerials: '' })); setMsg(`Credit note issued and applied: ${money(Math.round(Number(form.cnAmount) * 100))}.`); }
+        }}>Issue & apply (restock)</button>
       </div>
       {(state.creditNotes?.creditNotes || []).slice(0, 5).map(c => <Row key={c.id} main={`${c.number} · ${c.invoice_number}`} sub={`${c.status} · ${c.reason || ''}`} value={money(c.amount)} />)}
       {(state.reminders?.reminders || []).map(i => <Row key={i.id} main={`${i.number} · ${i.contact_name || 'Customer'}`}
@@ -134,16 +141,19 @@ export function Operations({ req, data, money, token, user, refresh }) {
       {receipt && <div className="print-area" style={{ marginTop: 12 }}>
         <b>{receipt.settings.sellerLegalName || receipt.settings.displayName}</b>
         {receipt.invoice.seller_vat_number && <div><small>VAT No. / الرقم الضريبي: {receipt.invoice.seller_vat_number}</small></div>}
-        <div><small>{receipt.invoice.number} · {String(receipt.invoice.created_at || '').replace('T', ' ').slice(0, 19)}</small></div>
+        <div><small>{receipt.invoice.number} · {receipt.invoice.created_at ? new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Riyadh', dateStyle: 'medium', timeStyle: 'short' }).format(new Date(String(receipt.invoice.created_at).replace(' ', 'T') + (String(receipt.invoice.created_at).endsWith('Z') ? '' : 'Z'))) + ' (Riyadh)' : ''}</small></div>
+        {receipt.invoice.status === 'void' && <Row main="VOID — nothing to collect" />}
         {receipt.lines.map((l, i) => <Row key={i} main={`${l.description} × ${Number(l.quantity)}`}
           sub={`net ${money(l.line_total)} · VAT ${money(l.tax_amount || 0)}`} value={money(Number(l.line_total) + Number(l.tax_amount || 0))} />)}
         {(receipt.tracking || []).filter(t => t.kind === 'sale').map((t, i) => <Row key={`trk-${i}`}
           main={t.serial_number ? `Serial ${t.serial_number}` : `Batch ${t.batch_code} · expires ${t.expiry_date}`}
           sub={t.product_name} value={t.serial_number ? undefined : `× ${Number(t.quantity)}`} />)}
         <Row main="Subtotal (net)" value={money(receipt.invoice.subtotal)} />
+        {Number(receipt.invoice.discount) > 0 && <Row main="Discount" value={`−${money(receipt.invoice.discount)}`} />}
+        {Number(receipt.invoice.delivery_charges) > 0 && <Row main="Delivery charges" value={money(receipt.invoice.delivery_charges)} />}
         <Row main={`VAT (${(Number(receipt.invoice.tax_rate_bps || 0) / 100).toFixed(2).replace(/\.00$/, '')}%) / ضريبة القيمة المضافة`} value={money(receipt.invoice.tax)} />
         <Row main="Total" value={money(receipt.invoice.total)} />
-        {Number(receipt.paymentSummary?.pending ?? (Number(receipt.invoice.total) - Number(receipt.invoice.paid) - Number(receipt.invoice.credited || 0))) > 0 && <>
+        {receipt.invoice.status !== 'void' && Number(receipt.paymentSummary?.pending ?? (Number(receipt.invoice.total) - Number(receipt.invoice.paid) - Number(receipt.invoice.credited || 0))) > 0 && <>
           <Row main="UNPAID" />
           {receipt.invoice.payment_deadline && <Row main="Please pay by" value={String(receipt.invoice.payment_deadline).slice(0, 10)} />}
         </>}
@@ -154,12 +164,14 @@ export function Operations({ req, data, money, token, user, refresh }) {
         <button className="row-action" onClick={() => window.print()}><Printer size={13} /> Print receipt</button>
       </div>}
     </Section>
-    <Section title="ZATCA VAT summary" sub="Output VAT collected on invoices less credit-note VAT = amount payable to ZATCA. File and pay through the ZATCA portal; nothing is sent automatically.">
+    <Section title="ZATCA VAT summary" sub="Output VAT collected on invoices less credit-note VAT and input VAT on supplier bills = net VAT payable to ZATCA. File and pay through the ZATCA portal; nothing is sent automatically.">
       {state.vatSummary?.vatSummary ? <>
         <Row main="Net sales (excl. VAT)" value={money(state.vatSummary.vatSummary.netSales)} />
         <Row main={`Output VAT collected (${state.vatSummary.vatSummary.invoiceCount} invoices)`} value={money(state.vatSummary.vatSummary.outputVat)} />
         <Row main={`Less credit-note VAT (${state.vatSummary.vatSummary.creditNoteCount})`} value={`−${money(state.vatSummary.vatSummary.creditVat)}`} />
-        <Row main="VAT payable to ZATCA" sub={state.vatSummary.vatSummary.vatNumber ? `VAT No. ${state.vatSummary.vatSummary.vatNumber}` : 'Add your VAT registration number in Settings'} value={money(state.vatSummary.vatSummary.vatPayable)} />
+        <Row main="Net purchases (excl. VAT)" value={money(state.vatSummary.vatSummary.netPurchases || 0)} />
+        <Row main={`Less input VAT on supplier bills (${state.vatSummary.vatSummary.billCount || 0})`} value={`−${money(state.vatSummary.vatSummary.inputVat || 0)}`} />
+        <Row main="Net VAT payable to ZATCA" sub={state.vatSummary.vatSummary.vatNumber ? `VAT No. ${state.vatSummary.vatSummary.vatNumber}` : 'Add your VAT registration number in Settings'} value={money(state.vatSummary.vatSummary.netVatPayable ?? state.vatSummary.vatSummary.vatPayable)} />
         {(state.vatSummary.vatSummary.byBranch || []).map(b => <Row key={b.branchId || 'main'} main={b.branchName} sub={`${b.invoiceCount} invoices`} value={money(b.outputVat)} />)}
       </> : <p className="bell-empty">VAT summary unavailable for your role.</p>}
     </Section>
@@ -194,8 +206,22 @@ export function Operations({ req, data, money, token, user, refresh }) {
       <div className="ops-form">
         <select value={form.expId || ''} onChange={e => set('expId', e.target.value)}><option value="">Choose expense…</option>
           {expenses.map(e => <option key={e.id} value={e.id}>{e.category} · {money(e.amount)} · {e.status}{e.policy_flag ? ' · policy flag' : ''}</option>)}</select>
-        <input type="file" accept="image/png,image/jpeg,image/webp" onChange={e => { const f = e.target.files[0]; if (!f) return;
-          const reader = new FileReader(); reader.onload = () => act('Receipt upload', () => post(`/api/expenses/${form.expId}/receipt`, { receiptDataUrl: reader.result })); reader.readAsDataURL(f); }} />
+        <input type="file" accept="image/png,image/jpeg,image/webp" onChange={async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+          if (!form.expId) { setMsg('Choose an expense first, then attach its receipt.'); return; }
+          if (!['image/png', 'image/jpeg', 'image/webp'].includes(f.type)) { setMsg('Receipt must be a PNG, JPEG or WebP image.'); return; }
+          try {
+            const bmp = await window.createImageBitmap(f);
+            const scale = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.round(bmp.width * scale); canvas.height = Math.round(bmp.height * scale);
+            canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
+            let dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+            if (dataUrl.length > 512 * 1024 * 1.37) dataUrl = canvas.toDataURL('image/jpeg', 0.6);
+            if (dataUrl.length > 512 * 1024 * 1.37) { setMsg('That receipt photo is still too large after compression. Please take a closer photo and try again.'); return; }
+            const r = await act('Receipt upload', () => post(`/api/expenses/${form.expId}/receipt`, { receiptDataUrl: dataUrl }));
+            if (r) setMsg('Receipt attached to the expense.');
+          } catch { setMsg('Could not read that image. Please choose another receipt photo.'); }
+        }} />
       </div>
     </Section>
     <Section title="Reports, audit & period close" sub="CSV exports, the immutable audit log, and the month-end checklist.">
@@ -203,6 +229,9 @@ export function Operations({ req, data, money, token, user, refresh }) {
         {['trial-balance', 'profit-loss', 'balance-sheet', 'ap-aging', 'ar-aging'].map(k =>
           <button key={k} className="row-action" onClick={() => act('CSV export', () => downloadAuthed(token, `/api/reports/export/${k}.csv`, `${k}.csv`))}><Download size={13} /> {k}</button>)}
         <button className="row-action" onClick={() => act('Checklist', async () => setChecklist(await req(`/api/accounting/periods/${month}/checklist`)))}>Close checklist ({month})</button>
+        <span>Backup CSV:</span>
+        {[['backup-contacts','Contacts'],['backup-products','Products & stock'],['backup-invoices','Invoices'],['backup-expenses','Expenses'],['backup-suppliers','Suppliers'],['backup-employees','Employees']].map(([k, label]) =>
+          <button key={k} className="row-action" onClick={() => act('Backup CSV', () => downloadAuthed(token, `/api/reports/export/${k}.csv`, `${k}.csv`))}><Download size={13} /> {label}</button>)}
       </div>
       {checklist && checklist.items.map(i => <Row key={i.key} main={`${i.done ? '✓' : '○'} ${i.label}`} sub={`count ${i.count}`} />)}
       {(state.audit?.auditLog || []).slice(0, 8).map(a => <Row key={a.id} main={`${a.action} · ${a.entity_type}`} sub={`${a.user_name || 'System'} · ${a.details || ''} · ${a.created_at}`} />)}

@@ -62,68 +62,115 @@ export function isoTimestamp(value) {
 
 // --- VAT / tax computation for quotes and invoices ---
 // Money is integer cents (halalas) throughout. Rounding is per line to the
-// nearest halala (Math.round); the invoice VAT is the sum of line VATs.
+// nearest halala (Math.round); the invoice VAT is the sum of line VATs
+// plus the delivery-charge VAT.
+//
+// Phase 2 documents: every line may carry its own discount
+// (line.discountCents) and the document may carry a total discount
+// (discountCents) plus delivery charges (deliveryCents). All three are
+// entered in the same basis as the unit prices: gross when prices include
+// VAT, net when they exclude it. Stored/returned discount and delivery
+// figures are NET (ex-VAT) equivalents, so the identity
+//   subtotal - discount + deliveryCharges + tax = total
+// always holds on the document, where `discount` is ALL discounts
+// (per-line + document-level; the split is returned as lineDiscountTotal
+// and documentDiscount). Delivery is a taxable supply at the document
+// default rate. Discounts reduce the taxable amount before VAT (ZATCA
+// mode); the document discount is allocated across lines pro-rata to
+// their after-line-discount amounts, remainder on the last line.
 //
 // Modes:
-//  - ZATCA on, prices exclusive (default): line amount is net, VAT added
-//    on top. Discount reduces the taxable amount (allocated across lines
-//    pro-rata, remainder on the last line) before VAT is calculated.
-//  - ZATCA on, prices include VAT: line amount is gross; VAT is extracted
-//    (net = gross / (1 + rate)). The entered discount is a gross discount;
-//    the stored/displayed discount is its net equivalent so that
-//    subtotal - discount + VAT = total always holds on the document.
+//  - ZATCA on, prices exclusive (default): line amount is net, VAT added.
+//  - ZATCA on, prices include VAT: line amount is gross; VAT extracted
+//    (net = gross / (1 + rate)) after discounts; delivery likewise.
 //  - ZATCA off: legacy behaviour (company default tax rate, tax on the
-//    pre-discount subtotal) so non-Saudi companies are unchanged.
+//    pre-discount subtotal; delivery taxed at the same rate) so
+//    non-Saudi companies are unchanged for single-line documents.
 //
 // A line may carry an explicit taxRateBps (e.g. 0 for a zero-rated line);
 // otherwise the company default applies (ZATCA rate when enabled).
-export function computeDocumentTax({ lines, discountCents = 0, settings = {} }) {
+export function computeDocumentTax({ lines, discountCents = 0, deliveryCents = 0, settings = {} }) {
   const zatca = settings.zatcaEnabled !== false && settings.zatcaEnabled !== 0;
   const inclusive = zatca && !!settings.pricesIncludeVat;
   const defaultRateBps = zatca
     ? Number(settings.zatcaRateBps ?? DEFAULT_VAT_RATE_BPS)
     : Number(settings.taxRateBps || 0);
-  const entered = lines.map(l => ({
-    ...l,
-    enteredTotal: Math.round(Number(l.unitPriceCents) * Number(l.quantity)),
-    taxRateBps: l.taxRateBps !== undefined && l.taxRateBps !== null ? Number(l.taxRateBps) : defaultRateBps,
-  }));
-  const enteredSubtotal = entered.reduce((s, l) => s + l.enteredTotal, 0);
-  const discount = Math.max(0, Math.min(Math.round(discountCents || 0), enteredSubtotal));
+  const entered = lines.map(l => {
+    const enteredTotal = Math.round(Number(l.unitPriceCents) * Number(l.quantity));
+    return {
+      ...l,
+      enteredTotal,
+      // Per-line discount, capped at the line amount (entered basis).
+      enteredLineDiscount: Math.max(0, Math.min(Math.round(Number(l.discountCents || 0)), enteredTotal)),
+      taxRateBps: l.taxRateBps !== undefined && l.taxRateBps !== null ? Number(l.taxRateBps) : defaultRateBps,
+    };
+  });
+  const afterLineDiscount = entered.map(l => l.enteredTotal - l.enteredLineDiscount);
+  const afterLineSubtotal = afterLineDiscount.reduce((s, v) => s + v, 0);
+  const docDiscount = Math.max(0, Math.min(Math.round(discountCents || 0), afterLineSubtotal));
+  const deliveryEntered = Math.max(0, Math.round(deliveryCents || 0));
 
-  // Allocate the discount across lines pro-rata; last line takes remainder.
+  // Allocate the document discount across lines pro-rata to their
+  // after-line-discount amounts; last line takes the remainder.
   let allocated = 0;
   const shares = entered.map((l, i) => {
-    if (!discount || !enteredSubtotal) return 0;
-    if (i === entered.length - 1) return discount - allocated;
-    const share = Math.round(discount * l.enteredTotal / enteredSubtotal);
+    if (!docDiscount || !afterLineSubtotal) return 0;
+    if (i === entered.length - 1) return docDiscount - allocated;
+    const share = Math.round(docDiscount * afterLineDiscount[i] / afterLineSubtotal);
     allocated += share;
     return share;
   });
 
-  let subtotal = 0, tax = 0, netDiscount = discount;
+  let subtotal = 0, tax = 0, lineDiscountTotal = 0, documentDiscount = 0;
   const computed = entered.map((l, i) => {
     const share = zatca ? shares[i] : 0;
-    let lineTotal, taxAmount;
+    let lineTotal, taxAmount, lineDiscountNet, docShareNet;
     if (inclusive) {
-      const grossAfter = l.enteredTotal - share;
-      const netAfter = l.taxRateBps > 0
-        ? Math.round(grossAfter * 10000 / (10000 + l.taxRateBps))
-        : grossAfter;
-      taxAmount = grossAfter - netAfter;
-      lineTotal = l.taxRateBps > 0
-        ? Math.round(l.enteredTotal * 10000 / (10000 + l.taxRateBps))
-        : l.enteredTotal;
-      netDiscount -= (share - (lineTotal - netAfter)); // gross share -> net share
+      const netOf = gross => l.taxRateBps > 0
+        ? Math.round(gross * 10000 / (10000 + l.taxRateBps)) : gross;
+      lineTotal = netOf(l.enteredTotal);
+      const netAfterLine = netOf(l.enteredTotal - l.enteredLineDiscount);
+      const netAfter = netOf(l.enteredTotal - l.enteredLineDiscount - share);
+      taxAmount = (l.enteredTotal - l.enteredLineDiscount - share) - netAfter;
+      lineDiscountNet = lineTotal - netAfterLine;
+      docShareNet = netAfterLine - netAfter;
     } else {
       lineTotal = l.enteredTotal;
-      taxAmount = Math.round((lineTotal - share) * l.taxRateBps / 10000);
+      taxAmount = zatca
+        ? Math.round((lineTotal - l.enteredLineDiscount - share) * l.taxRateBps / 10000)
+        : Math.round(lineTotal * l.taxRateBps / 10000); // legacy: pre-discount
+      lineDiscountNet = l.enteredLineDiscount;
+      docShareNet = share;
     }
     subtotal += lineTotal;
     tax += taxAmount;
-    return { ...l, lineTotal, taxAmount, discountShare: share };
+    lineDiscountTotal += lineDiscountNet;
+    documentDiscount += docShareNet;
+    return {
+      ...l, lineTotal, taxAmount,
+      discount: lineDiscountNet, // stored per-line discount (net)
+      discountShare: share, // document-discount share (entered basis)
+    };
   });
-  if (!zatca) netDiscount = discount;
-  const total = Math.max(0, subtotal - netDiscount + tax);
-  return { lines: computed, subtotal, discount: netDiscount, tax, total, defaultRateBps, zatca, inclusive };
+  if (!zatca) documentDiscount = docDiscount;
+
+  // Delivery charges: taxable at the default rate, entered in the price
+  // basis; stored net so the totals identity above holds.
+  let deliveryCharges = deliveryEntered, deliveryVat = 0;
+  if (deliveryEntered > 0) {
+    if (inclusive && defaultRateBps > 0) {
+      deliveryCharges = Math.round(deliveryEntered * 10000 / (10000 + defaultRateBps));
+      deliveryVat = deliveryEntered - deliveryCharges;
+    } else {
+      deliveryVat = Math.round(deliveryEntered * defaultRateBps / 10000);
+    }
+    tax += deliveryVat;
+  }
+
+  const discount = lineDiscountTotal + documentDiscount;
+  const total = Math.max(0, subtotal - discount + deliveryCharges + tax);
+  return {
+    lines: computed, subtotal, discount, lineDiscountTotal, documentDiscount,
+    deliveryCharges, deliveryVat, tax, total, defaultRateBps, zatca, inclusive,
+  };
 }

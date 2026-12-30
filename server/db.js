@@ -15,7 +15,7 @@ export const db = createClient({ url, authToken: process.env.TURSO_AUTH_TOKEN ||
 // take several seconds and intermittently blow the function time limit
 // (Vercel then returns an HTML error page, and the app shows "Failed to
 // fetch" / "returned a web page instead of API JSON").
-const SCHEMA_VERSION = 'schema_init_v16';
+const SCHEMA_VERSION = 'schema_init_v17';
 
 export async function initializeDatabase() {
   try {
@@ -53,7 +53,7 @@ async function runSchemaMigrations() {
     // idempotent against the existing production Turso database: first run
     // after deploy adds the empty table, later runs are no-ops, and companies
     // without a row simply get defaults from the API.
-    `CREATE TABLE IF NOT EXISTS company_settings (company_id TEXT PRIMARY KEY REFERENCES companies(id) ON DELETE CASCADE, display_name TEXT, logo_data_url TEXT, primary_color TEXT NOT NULL DEFAULT '#405c3d', accent_color TEXT NOT NULL DEFAULT '#c5dda9', language TEXT NOT NULL DEFAULT 'en' CHECK(language IN ('en','ur','ar')), currency_code TEXT NOT NULL DEFAULT 'USD', currency_symbol TEXT NOT NULL DEFAULT '$', date_format TEXT NOT NULL DEFAULT 'DD MMM YYYY', invoice_footer TEXT NOT NULL DEFAULT '', tax_label TEXT NOT NULL DEFAULT 'Tax', address TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', email TEXT NOT NULL DEFAULT '', website TEXT NOT NULL DEFAULT '', updated_by TEXT REFERENCES users(id), updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+    `CREATE TABLE IF NOT EXISTS company_settings (company_id TEXT PRIMARY KEY REFERENCES companies(id) ON DELETE CASCADE, display_name TEXT, logo_data_url TEXT, primary_color TEXT NOT NULL DEFAULT '#405c3d', accent_color TEXT NOT NULL DEFAULT '#c5dda9', language TEXT NOT NULL DEFAULT 'en' CHECK(language IN ('en','ur','ar')), currency_code TEXT NOT NULL DEFAULT 'SAR', currency_symbol TEXT NOT NULL DEFAULT 'ر.س', date_format TEXT NOT NULL DEFAULT 'DD MMM YYYY', invoice_footer TEXT NOT NULL DEFAULT '', tax_label TEXT NOT NULL DEFAULT 'Tax', address TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', email TEXT NOT NULL DEFAULT '', website TEXT NOT NULL DEFAULT '', updated_by TEXT REFERENCES users(id), updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
     `CREATE TABLE IF NOT EXISTS quotes (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, branch_id TEXT REFERENCES branches(id) ON DELETE SET NULL, contact_id TEXT, number TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','sent','accepted','declined','converted')), currency TEXT NOT NULL DEFAULT 'USD', subtotal INTEGER NOT NULL DEFAULT 0, discount INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT 0, valid_until TEXT, created_by TEXT REFERENCES users(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(company_id,number), FOREIGN KEY(contact_id) REFERENCES contacts(id) ON DELETE SET NULL)`,
     `CREATE TABLE IF NOT EXISTS quote_lines (id TEXT PRIMARY KEY, quote_id TEXT NOT NULL REFERENCES quotes(id) ON DELETE CASCADE, description TEXT NOT NULL, quantity REAL NOT NULL CHECK(quantity>0), unit_price INTEGER NOT NULL CHECK(unit_price>=0), line_total INTEGER NOT NULL CHECK(line_total>=0))`,
     `CREATE TABLE IF NOT EXISTS invoices (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, branch_id TEXT REFERENCES branches(id) ON DELETE SET NULL, contact_id TEXT, quote_id TEXT REFERENCES quotes(id) ON DELETE SET NULL, number TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'invoice' CHECK(source IN ('invoice','pos')), status TEXT NOT NULL DEFAULT 'unpaid' CHECK(status IN ('unpaid','partial','paid','void')), currency TEXT NOT NULL DEFAULT 'USD', subtotal INTEGER NOT NULL DEFAULT 0, discount INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT 0, paid INTEGER NOT NULL DEFAULT 0, due_date TEXT, created_by TEXT REFERENCES users(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(company_id,number), FOREIGN KEY(contact_id) REFERENCES contacts(id) ON DELETE SET NULL)`,
@@ -430,7 +430,7 @@ async function runSchemaMigrations() {
     ['employees','iqama_expiry','TEXT'],['employees','passport_number',"TEXT NOT NULL DEFAULT ''"],
     ['employees','passport_expiry','TEXT'],['employees','contract_start','TEXT'],['employees','contract_end','TEXT'],
     ['employees','nationality_type',"TEXT NOT NULL DEFAULT 'non_saudi'"],['employees','nationality',"TEXT NOT NULL DEFAULT ''"],
-    ['employees','housing_allowance','INTEGER NOT NULL DEFAULT 0'],
+    ['employees','housing_allowance','INTEGER NOT NULL DEFAULT 0'],['employees','iban',"TEXT NOT NULL DEFAULT ''"],['contracts','tax_rate_explicit','INTEGER NOT NULL DEFAULT 0'],
     ['payslips','basic','INTEGER NOT NULL DEFAULT 0'],['payslips','housing','INTEGER NOT NULL DEFAULT 0'],
     ['payslips','allowances','INTEGER NOT NULL DEFAULT 0'],['payslips','overtime','INTEGER NOT NULL DEFAULT 0'],
     ['payslips','overtime_hours','REAL NOT NULL DEFAULT 0'],['payslips','gosi_employee','INTEGER NOT NULL DEFAULT 0'],
@@ -580,4 +580,45 @@ async function runSchemaMigrations() {
     ['contacts','address',"TEXT NOT NULL DEFAULT ''"],
     ['contacts','shop_name',"TEXT NOT NULL DEFAULT ''"]];
   for (const [table,name,type] of contactFieldColumns){const info=new Set((await db.execute(`PRAGMA table_info(${table})`)).rows.map(r=>r.name));if(!info.has(name))await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);}
+
+  // Phase 2 documents (audit P0.1/P0.2/P0.4/P0.5): multi-line discounts,
+  // delivery charges + terms on quote/invoice/PO, supplier-bill input VAT,
+  // seller CR/IBAN (+ snapshots on documents), contact credit limit and
+  // payment terms. All additive with defaults: existing single-line rows
+  // read as discount=0/delivery=0/input_vat=0, totals unchanged.
+  // Money columns are integer cents; stored discounts/delivery are NET
+  // (ex-VAT) equivalents so subtotal - discount + delivery + tax = total.
+  const phase2Columns=[
+    ['company_settings','cr_number',"TEXT NOT NULL DEFAULT ''"],
+    ['company_settings','iban',"TEXT NOT NULL DEFAULT ''"],
+    ['contacts','credit_limit','INTEGER NOT NULL DEFAULT 0'],
+    ['contacts','payment_terms_days','INTEGER NOT NULL DEFAULT 0'],
+    ['quotes','delivery_charges','INTEGER NOT NULL DEFAULT 0'],
+    ['quotes','terms',"TEXT NOT NULL DEFAULT ''"],
+    ['quotes','seller_name',"TEXT NOT NULL DEFAULT ''"],
+    ['quotes','seller_vat_number',"TEXT NOT NULL DEFAULT ''"],
+    ['quotes','seller_cr_number',"TEXT NOT NULL DEFAULT ''"],
+    ['quotes','seller_address',"TEXT NOT NULL DEFAULT ''"],
+    ['quotes','seller_iban',"TEXT NOT NULL DEFAULT ''"],
+    ['quote_lines','discount','INTEGER NOT NULL DEFAULT 0'],
+    ['invoices','delivery_charges','INTEGER NOT NULL DEFAULT 0'],
+    ['invoices','terms',"TEXT NOT NULL DEFAULT ''"],
+    ['invoices','seller_cr_number',"TEXT NOT NULL DEFAULT ''"],
+    ['invoices','seller_address',"TEXT NOT NULL DEFAULT ''"],
+    ['invoices','seller_iban',"TEXT NOT NULL DEFAULT ''"],
+    ['invoice_lines','discount','INTEGER NOT NULL DEFAULT 0'],
+    ['purchase_orders','subtotal','INTEGER NOT NULL DEFAULT 0'],
+    ['purchase_orders','discount','INTEGER NOT NULL DEFAULT 0'],
+    ['purchase_orders','delivery_charges','INTEGER NOT NULL DEFAULT 0'],
+    ['purchase_orders','terms',"TEXT NOT NULL DEFAULT ''"],
+    ['purchase_order_lines','discount','INTEGER NOT NULL DEFAULT 0'],
+    ['supplier_bills','subtotal','INTEGER NOT NULL DEFAULT 0'],
+    ['supplier_bills','input_vat','INTEGER NOT NULL DEFAULT 0'],
+    ['supplier_bill_lines','discount','INTEGER NOT NULL DEFAULT 0'],
+  ];
+  for (const [table,name,type] of phase2Columns){const info=new Set((await db.execute(`PRAGMA table_info(${table})`)).rows.map(r=>r.name));if(!info.has(name))await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);}
+  // Backfill PO/bill subtotal for pre-Phase-2 rows (total was the only
+  // figure; with no discount/delivery/input VAT it is also the subtotal).
+  await db.execute('UPDATE purchase_orders SET subtotal=total WHERE subtotal=0 AND total>0');
+  await db.execute('UPDATE supplier_bills SET subtotal=total WHERE subtotal=0 AND total>0');
 }

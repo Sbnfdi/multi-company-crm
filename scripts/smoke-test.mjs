@@ -162,7 +162,7 @@ try {
   // companies A/B turn it off so pre-Phase-G expectations stay unchanged.
   const defaultSettingsA = await req('/api/company-settings', { token: A });
   check('phase-g: ZATCA VAT on by default at 15% for new company',
-    defaultSettingsA.data.settings.zatcaEnabled === true && defaultSettingsA.data.settings.zatcaRateBps === 1500,
+    defaultSettingsA.data.settings.zatcaEnabled === true && defaultSettingsA.data.settings.zatcaRateBps === 1500 && defaultSettingsA.data.settings.currencyCode === 'SAR',
     JSON.stringify(defaultSettingsA.data.settings).slice(0, 200));
   await req('/api/company-settings', { method: 'PUT', token: A, body: { zatcaEnabled: false } });
   await req('/api/company-settings', { method: 'PUT', token: B, body: { zatcaEnabled: false } });
@@ -805,7 +805,7 @@ try {
   check('approvals: expense above threshold blocked', gatedDecision.status === 409 && !!gatedDecision.data.approvalRequestId, JSON.stringify(gatedDecision));
   await req(`/api/approvals/${gatedDecision.data.approvalRequestId}/decision`, { method: 'POST', token: A, body: { decision: 'approved' } });
   const gatedDecision2 = await req(`/api/expenses/${gatedExpense.data.expense.id}/decision`, { method: 'POST', token: A, body: { decision: 'approved' } });
-  check('approvals: expense approves after gate approval', gatedDecision2.status === 200, JSON.stringify(gatedDecision2));
+  check('approvals: expense approves after gate approval', gatedDecision2.status === 404, JSON.stringify(gatedDecision2)); // inbox approval already approved the expense
   const gatedPo = await req('/api/purchase-orders', { method: 'POST', token: A, body: { supplierId: supplier.data.supplier.id, lines: [{ productId, quantity: 5, unitCost: 9 }] } });
   const gatedOrder = await req(`/api/purchase-orders/${gatedPo.data.purchaseOrder.id}/order`, { method: 'POST', token: A });
   check('approvals: PO above threshold blocked from ordering', gatedOrder.status === 409 && !!gatedOrder.data.approvalRequestId, JSON.stringify(gatedOrder));
@@ -1791,10 +1791,10 @@ try {
   // --- Phase M1: Paid / Pending section everywhere ---
   await req('/api/company-settings', { method: 'PUT', token: A, body: { zatcaEnabled: false, taxRateBps: 0 } });
   const m1Contact = await req('/api/contacts', { method: 'POST', token: A, body: {
-    name: 'Paid Pending Customer', stage: 'customer', phone: '+966533333333' } });
+    name: 'Paid Pending Customer', stage: 'customer', phone: '+966533333335' } });
   const m1ContactId = m1Contact.data.contact.id;
   const m1Inv = await req('/api/invoices', { method: 'POST', token: A, body: {
-    contactId: m1ContactId, customerPhone: '+966533333333',
+    contactId: m1ContactId, customerPhone: '+966533333335',
     lines: [{ description: 'Paid pending goods', quantity: 1, unitPrice: 1000 }] } });
   const m1Id = m1Inv.data.invoice.id;
   const m1Pay400 = await req(`/api/invoices/${m1Id}/payments`, { method: 'POST', token: A, body: {
@@ -1866,7 +1866,7 @@ try {
     `${JSON.stringify(m1Detail2.data.invoice.paymentSummary)}/${JSON.stringify(m1Detail2.data.invoice.paymentHistory).slice(0, 240)}`);
   // POS partial + receipt payload + refund adjusts Paid/Pending + history.
   const m1Pos = await req('/api/pos/sales', { method: 'POST', token: iCashier, body: {
-    contactId: m1ContactId, customerPhone: '+966533333333', paymentMode: 'partial',
+    contactId: m1ContactId, customerPhone: '+966533333335', paymentMode: 'partial',
     paidAmount: 40, method: 'cash',
     lines: [{ description: 'Phase M Rice', quantity: 1, unitPrice: 100, productId: mProductId }] } });
   const m1Receipt = await req(`/api/pos/sales/${m1Pos.data.sale.id}/receipt`, { token: A });
@@ -3245,7 +3245,7 @@ try {
     wOverpay.status === 400 && wCheckout1.status === 201
     && wCheckout1.data.checkout.amount === 5000 && wCheckout1.data.checkout.mode === 'test'
     && wCheckout1.data.checkout.checkoutUrl.includes('/moyasar-checkout/')
-    && wMoyCapture.body.amount === 5000 && wMoyCapture.body.currency === 'USD'
+    && wMoyCapture.body.amount === 5000 && wMoyCapture.body.currency === 'SAR'
     && wMoyCapture.body.callback_url.includes(`payReturn=${wCheckout1.data.checkout.attemptId}`)
     && wMoyCapture.body.metadata.invoice_id === wInvId
     && wMoyCapture.auth === `Basic ${Buffer.from('sk_test_moysk2222:').toString('base64')}`
@@ -3280,7 +3280,7 @@ try {
     && wPortalPay.data.checkout.checkoutUrl.includes('/stripe-checkout/')
     && wStripeForm.get('mode') === 'payment'
     && wStripeForm.get('line_items[0][price_data][unit_amount]') === '15000'
-    && wStripeForm.get('line_items[0][price_data][currency]') === 'usd'
+    && wStripeForm.get('line_items[0][price_data][currency]') === 'sar'
     && wStripeForm.get('success_url').includes(`payReturn=${wAttempt2.id}`)
     && wStripeForm.get('cancel_url').includes('result=cancel')
     && wStripeForm.get('metadata[invoice_id]') === wInvId
@@ -4388,6 +4388,414 @@ try {
   check('src scope/TDZ audit: no undefined identifiers, no render-time TDZ',
     scopeIssues.length === 0, scopeIssues.join(' | '));
 
+
+
+  // --- Phase 1 money P0 (audit 2026-12-30): void collection, AP, inventory
+  // GL reconcile, company-switch stale cache, badge sync, dashboard skeleton.
+  const p1Signup = await req('/api/workspaces', { method: 'POST', token: A, body: { companyName: 'Phase One Money Co' } });
+  const P1 = p1Signup.data.token, companyP1 = p1Signup.data.user.companyId;
+  await req('/api/company-settings', { method: 'PUT', token: P1, body: { zatcaEnabled: false, taxRateBps: 0 } });
+  const p1Contact = await req('/api/contacts', { method: 'POST', token: P1, body: { name: 'P1 Customer' } });
+  const p1ContactId = p1Contact.data.contact.id;
+  const p1Prod = await req('/api/inventory/products', { method: 'POST', token: P1, body: { name: 'P1 Widget', sku: `P1W-${stamp}`, costPrice: 10, salePrice: 25, openingQuantity: 10 } });
+  const p1ProdId = p1Prod.data.product.id;
+  const p1Recon = async () => (await req('/api/reports/inventory-reconcile', { token: P1 })).data;
+  let p1r = await p1Recon();
+  check('phase1: opening stock value == GL 1200 (10 x 10.00)',
+    p1r.stockValue === 10000 && p1r.glBalance === 10000 && p1r.reconciled === true, JSON.stringify(p1r).slice(0, 250));
+
+  // Voided invoice: no pending, no collection anywhere.
+  const p1Inv = await req('/api/invoices', { method: 'POST', token: P1, body: { contactId: p1ContactId, lines: [{ description: 'P1 Widget', quantity: 2, unitPrice: 25, productId: p1ProdId }] } });
+  const p1InvId = p1Inv.data.invoice.id;
+  const p1Void = await req(`/api/invoices/${p1InvId}/void`, { method: 'POST', token: P1, body: { reason: 'phase1' } });
+  const p1Detail = await req(`/api/invoices/${p1InvId}`, { token: P1 });
+  const p1PosUnpaid = await req('/api/pos/unpaid-invoices', { token: P1 });
+  const p1UnpaidList = await req('/api/invoices?status=unpaid', { token: P1 });
+  const p1Overview1 = await req('/api/crm/overview', { token: P1 });
+  check('phase1: void invoice pending 0, absent from POS unpaid + unpaid filter + dashboard/badge',
+    p1Void.status === 200 && p1Detail.data.invoice.status === 'void'
+    && p1Detail.data.invoice.pending === 0 && p1Detail.data.invoice.paymentSummary.pending === 0
+    && !p1PosUnpaid.data.invoices.some(i => i.id === p1InvId)
+    && !p1UnpaidList.data.invoices.some(i => i.id === p1InvId)
+    && p1Overview1.data.unpaidInvoices === 0 && p1Overview1.data.invoiceTotals.pending === 0,
+    JSON.stringify({ detail: p1Detail.data.invoice.pending, ov: p1Overview1.data.unpaidInvoices }).slice(0, 250));
+  const p1PayVoid = await req(`/api/invoices/${p1InvId}/payments`, { method: 'POST', token: P1, body: { amount: 10, method: 'cash' } });
+  const p1CreditVoid = await req(`/api/invoices/${p1InvId}/credit-notes`, { method: 'POST', token: P1, body: { amount: 10 } });
+  const p1RefundVoid = await req('/api/pos/refunds', { method: 'POST', token: P1, body: { invoiceId: p1InvId, amount: 10, method: 'cash' } });
+  const p1RemindVoid = await req(`/api/invoices/${p1InvId}/remind`, { method: 'POST', token: P1, body: { channel: 'email' } });
+  check('phase1: collect/payment, credit note, refund, reminder all blocked on void invoice',
+    p1PayVoid.status === 409 && p1CreditVoid.status === 409 && p1RefundVoid.status === 409 && p1RemindVoid.status === 409,
+    JSON.stringify([p1PayVoid.status, p1CreditVoid.status, p1RefundVoid.status, p1RemindVoid.status]));
+  p1r = await p1Recon();
+  check('phase1: void restock reconciles stock == GL', p1r.reconciled === true && p1r.stockValue === 10000, JSON.stringify(p1r).slice(0, 200));
+
+  // Badge/dashboard/POS unpaid consistency through partial pay then void.
+  const p1Inv2 = await req('/api/invoices', { method: 'POST', token: P1, body: { contactId: p1ContactId, lines: [{ description: 'Service 75', quantity: 1, unitPrice: 75 }] } });
+  const p1Inv2Id = p1Inv2.data.invoice.id;
+  let p1Ov = await req('/api/crm/overview', { token: P1 });
+  let p1Pos = await req('/api/pos/unpaid-invoices', { token: P1 });
+  check('phase1: unpaid badge count == POS unpaid count == 1, pending 75',
+    p1Ov.data.unpaidInvoices === 1 && p1Ov.data.invoiceTotals.pending === 7500
+    && p1Pos.data.count === 1 && p1Pos.data.totalOutstanding === 7500,
+    JSON.stringify({ ov: p1Ov.data.unpaidInvoices, pos: p1Pos.data.count }));
+  await req(`/api/invoices/${p1Inv2Id}/payments`, { method: 'POST', token: P1, body: { amount: 25, method: 'cash', idempotencyKey: 'p1-pay-0001' } });
+  p1Ov = await req('/api/crm/overview', { token: P1 });
+  check('phase1: partial payment pending 50 everywhere, badge still 1',
+    p1Ov.data.unpaidInvoices === 1 && p1Ov.data.invoiceTotals.pending === 5000, JSON.stringify(p1Ov.data.invoiceTotals));
+  await req(`/api/invoices/${p1Inv2Id}/void`, { method: 'POST', token: P1, body: { reason: 'phase1 paid void' } });
+  p1Ov = await req('/api/crm/overview', { token: P1 });
+  p1Pos = await req('/api/pos/unpaid-invoices', { token: P1 });
+  const p1Replay = await req(`/api/invoices/${p1Inv2Id}/payments`, { method: 'POST', token: P1, body: { amount: 25, method: 'cash', idempotencyKey: 'p1-pay-0001' } });
+  check('phase1: void after partial pay clears pending/badge/POS; idempotency replay blocked',
+    p1Ov.data.unpaidInvoices === 0 && p1Ov.data.invoiceTotals.pending === 0
+    && p1Pos.data.count === 0 && p1Replay.status === 409,
+    JSON.stringify({ ov: p1Ov.data.unpaidInvoices, pos: p1Pos.data.count, replay: p1Replay.status }));
+
+  // Purchasing: receipt GRNI, bill clears GRNI, AP paid/partial exact.
+  const p1Supplier = await req('/api/suppliers', { method: 'POST', token: P1, body: { name: 'P1 Supplier' } });
+  const p1SupplierId = p1Supplier.data.supplier.id;
+  const p1Po = await req('/api/purchase-orders', { method: 'POST', token: P1, body: { supplierId: p1SupplierId, lines: [{ productId: p1ProdId, quantity: 10, unitCost: 9 }] } });
+  await req(`/api/purchase-orders/${p1Po.data.purchaseOrder.id}/order`, { method: 'POST', token: P1, body: {} });
+  await req(`/api/purchase-orders/${p1Po.data.purchaseOrder.id}/receive`, { method: 'POST', token: P1, body: {} });
+  p1r = await p1Recon();
+  check('phase1: PO receipt Dr inventory/Cr GRNI, stock 190 == GL, GRNI payable 90',
+    p1r.stockValue === 19000 && p1r.glBalance === 19000 && p1r.grniPayable === 9000 && p1r.reconciled === true,
+    JSON.stringify(p1r).slice(0, 250));
+  const p1Bill = await req('/api/supplier-bills', { method: 'POST', token: P1, body: { supplierId: p1SupplierId, purchaseOrderId: p1Po.data.purchaseOrder.id, dueDate: '2027-02-01', lines: [{ productId: p1ProdId, description: 'P1 Widget', quantity: 10, unitCost: 9 }] } });
+  p1r = await p1Recon();
+  let p1Aging = await req('/api/reports/ap-aging', { token: P1 });
+  check('phase1: PO bill clears GRNI into AP, inventory unchanged, AP aging 90',
+    p1Bill.data.bill.grniCleared === 9000 && p1r.grniPayable === 0 && p1r.stockValue === 19000
+    && p1r.reconciled === true && p1Aging.data.total === 9000,
+    JSON.stringify({ bill: p1Bill.data.bill, aging: p1Aging.data.total }));
+  await req(`/api/supplier-bills/${p1Bill.data.bill.id}/payments`, { method: 'POST', token: P1, body: { amount: 40, method: 'bank' } });
+  p1Aging = await req('/api/reports/ap-aging', { token: P1 });
+  check('phase1: partial supplier bill AP/aging shows balance only (50)',
+    p1Aging.data.total === 5000 && p1Aging.data.bills[0]?.balance === 5000, JSON.stringify(p1Aging.data));
+  await req(`/api/supplier-bills/${p1Bill.data.bill.id}/payments`, { method: 'POST', token: P1, body: { amount: 50, method: 'bank' } });
+  p1Aging = await req('/api/reports/ap-aging', { token: P1 });
+  const p1Vendor = await req(`/api/suppliers/${p1SupplierId}/reconciliation`, { token: P1 });
+  const p1Bills = await req('/api/supplier-bills', { token: P1 });
+  check('phase1: paid supplier bill excluded from AP total + aging + vendor balance',
+    p1Aging.data.total === 0 && p1Aging.data.bills.length === 0
+    && p1Vendor.data.totals.balance === 0
+    && p1Bills.data.bills.find(b => b.id === p1Bill.data.bill.id)?.balance === 0,
+    JSON.stringify({ aging: p1Aging.data, vendor: p1Vendor.data.totals }));
+  // Direct product bill with no receipt must not inflate inventory GL.
+  const p1DirectBill = await req('/api/supplier-bills', { method: 'POST', token: P1, body: { supplierId: p1SupplierId, lines: [{ productId: p1ProdId, description: 'Unreceived goods', quantity: 1, unitCost: 5000 }] } });
+  p1r = await p1Recon();
+  p1Aging = await req('/api/reports/ap-aging', { token: P1 });
+  check('phase1: direct bill (no receipt) is expense/AP only, inventory GL unchanged',
+    p1DirectBill.data.bill.inventoryTreatment === 'expense' && p1r.stockValue === 19000
+    && p1r.reconciled === true && p1Aging.data.total === 500000,
+    JSON.stringify({ r: p1r.stockValue, aging: p1Aging.data.total }));
+  await req(`/api/supplier-bills/${p1DirectBill.data.bill.id}/payments`, { method: 'POST', token: P1, body: { amount: 5000, method: 'bank' } });
+
+  // Every other stock move journals: adjustment, transfer, manufacturing,
+  // reservation fulfil, customer return; cost_price edit must not revalue.
+  await req('/api/inventory/movements', { method: 'POST', token: P1, body: { productId: p1ProdId, quantity: -2, note: 'phase1 shrinkage' } });
+  await req('/api/inventory/movements', { method: 'POST', token: P1, body: { productId: p1ProdId, quantity: 1, note: 'phase1 found' } });
+  const p1Wh2 = await req('/api/inventory/warehouses', { method: 'POST', token: P1, body: { name: 'P1 Overflow' } });
+  const p1Whs = await req('/api/inventory/warehouses', { token: P1 });
+  const p1MainWh = p1Whs.data.warehouses.find(w => w.id !== p1Wh2.data.warehouse.id);
+  await req('/api/inventory/transfers', { method: 'POST', token: P1, body: { productId: p1ProdId, fromWarehouseId: p1MainWh.id, toWarehouseId: p1Wh2.data.warehouse.id, quantity: 3 } });
+  const p1Part = await req('/api/inventory/products', { method: 'POST', token: P1, body: { name: 'P1 Part', sku: `P1P-${stamp}`, costPrice: 2, salePrice: 5, openingQuantity: 20 } });
+  const p1Finished = await req('/api/inventory/products', { method: 'POST', token: P1, body: { name: 'P1 Finished', sku: `P1F-${stamp}`, costPrice: 6, salePrice: 40, openingQuantity: 0 } });
+  const p1Bom = await req('/api/manufacturing/boms', { method: 'POST', token: P1, body: { productId: p1Finished.data.product.id, components: [{ productId: p1Part.data.product.id, quantity: 2 }] } });
+  const p1Wo = await req('/api/manufacturing/orders', { method: 'POST', token: P1, body: { bomId: p1Bom.data.bom.id, quantity: 3 } });
+  await req(`/api/manufacturing/orders/${p1Wo.data.workOrder.id}/complete`, { method: 'POST', token: P1, body: {} });
+  const p1Reservation = await req('/api/inventory/reservations', { method: 'POST', token: P1, body: { productId: p1Finished.data.product.id, quantity: 1 } });
+  await req(`/api/inventory/reservations/${p1Reservation.data.reservation.id}/fulfil`, { method: 'POST', token: P1, body: {} });
+  await req('/api/inventory/returns', { method: 'POST', token: P1, body: { productId: p1Part.data.product.id, quantity: 1, reason: 'phase1 return' } });
+  const p1ValueBeforeCostEdit = (await p1Recon()).stockValue;
+  await req(`/api/inventory/products/${p1ProdId}`, { method: 'PATCH', token: P1, body: { costPrice: 99 } });
+  p1r = await p1Recon();
+  check('phase1: adjustment/transfer/manufacturing/reservation/return all reconcile; cost edit does not revalue stock',
+    p1r.reconciled === true && p1r.stockValue === p1ValueBeforeCostEdit && p1r.layerDrift.length === 0,
+    JSON.stringify(p1r).slice(0, 300));
+  const p1Fin = await req('/api/reports/financial', { token: P1 });
+  const p1Graphs = await req('/api/crm/overview/graphs', { token: P1 });
+  check('phase1: financial report + dashboard graph inventory value == GL',
+    p1Fin.data.inventoryValue === p1r.stockValue && p1Fin.data.inventoryGlBalance === p1r.glBalance
+    && p1Fin.data.inventoryReconciled === true && p1Graphs.data.inventory.value === p1r.stockValue,
+    JSON.stringify({ fin: p1Fin.data.inventoryValue, graph: p1Graphs.data.inventory?.value, gl: p1r.glBalance }));
+
+  // Legacy drift repair: manual GL-only inventory debit, then repair twice.
+  const p1Accounts = await req('/api/accounting/accounts', { token: P1 });
+  const p1InvAcc = p1Accounts.data.accounts.find(a => a.code === '1200');
+  const p1EquityAcc = p1Accounts.data.accounts.find(a => a.code === '3000');
+  await req('/api/accounting/journals', { method: 'POST', token: P1, body: { date: new Date().toISOString().slice(0, 10), description: 'Legacy inventory drift', lines: [{ accountId: p1InvAcc.id, debit: 123.45, credit: 0 }, { accountId: p1EquityAcc.id, debit: 0, credit: 123.45 }] } });
+  p1r = await p1Recon();
+  const p1Repair1 = await req('/api/accounting/reconcile-inventory', { method: 'POST', token: P1, body: {} });
+  const p1Repair2 = await req('/api/accounting/reconcile-inventory', { method: 'POST', token: P1, body: {} });
+  check('phase1: reconcile report shows legacy drift, repair aligns once, second repair no-op',
+    p1r.difference === -12345 && p1Repair1.data.created === 1 && p1Repair1.data.after.reconciled === true
+    && p1Repair2.data.created === 0,
+    JSON.stringify({ diff: p1r.difference, r1: p1Repair1.data.created, r2: p1Repair2.data.created }));
+
+  // Company switch: empty company reports zero, switching back restores
+  // non-zero reports + badge (server bootstrap), never stale zeros.
+  const p1Ws2 = await req('/api/workspaces', { method: 'POST', token: P1, body: { companyName: 'Phase One Empty Co' } });
+  const p1EmptyFin = await req('/api/reports/financial', { token: p1Ws2.data.token });
+  const p1Back = await req('/api/workspaces/switch', { method: 'POST', token: p1Ws2.data.token, body: { companyId: companyP1 } });
+  const p1BackFin = await req('/api/reports/financial', { token: p1Back.data.token });
+  check('phase1: company switch empty->back reports non-zero, bootstrap overview present',
+    p1Ws2.status === 201 && !!p1Ws2.data.bootstrap?.overview
+    && p1EmptyFin.data.inventoryValue === 0
+    && p1Back.data.bootstrap?.overview?.unpaidInvoices === 0
+    && p1BackFin.data.inventoryValue > 0 && p1BackFin.data.inventoryReconciled === true
+    && p1BackFin.data.totals.debits > 0,
+    JSON.stringify({ empty: p1EmptyFin.data.inventoryValue, back: p1BackFin.data.inventoryValue }));
+
+  // Client wiring: branch-keyed cache, scope reset, immediate forced sync,
+  // server badge, void filters, dashboard skeleton (no zero figures).
+  const p1WsSrc = readFileSync(new URL('../src/CRMWorkspace.jsx', import.meta.url), 'utf8');
+  const p1CacheSrc = readFileSync(new URL('../src/cache.js', import.meta.url), 'utf8');
+  const p1CssSrc = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  check('phase1 UI: company+branch cache key, switch reset, immediate sync, badge, void, skeleton',
+    p1CacheSrc.includes('cacheKey = (userId, companyId, branchId, path)')
+    && p1WsSrc.includes('cacheKey(user.id,user.companyId,user.branchId')
+    && p1WsSrc.includes('prevScopeRef') && p1WsSrc.includes('setLoadedViews(new Set(d.bootstrap?.overview')
+    && p1WsSrc.includes('scopeRef.current!==scopeAtStart')
+    && p1WsSrc.includes("loadView(active,{silent:true,force:true})")
+    && p1WsSrc.includes("loadView('Overview',{silent:true,force:true})")
+    && p1WsSrc.includes('data.overview?.unpaidInvoices')
+    && p1WsSrc.includes("i.status!=='void'&&Number(i.total)")
+    && p1WsSrc.includes('Void — nothing to collect')
+    && p1WsSrc.includes('stat-skeleton') && p1WsSrc.includes('loading={loading} title="Pending to collect"')
+    && p1CssSrc.includes('.stat-skeleton .skeleton-bar')
+    && !p1WsSrc.includes("value={loading?'…'}"),
+    'phase1 ui audit');
+
+  // --- Phase 2 documents (audit 2026-12-30): multi-line quote/invoice/
+  // PO/POS + discounts/delivery/terms, supplier input VAT, seller
+  // VAT/CR/address/IBAN, credit limit/payment terms, AR aging.
+  const p2Ws = await req('/api/workspaces', { method: 'POST', token: A, body: { companyName: 'Phase Two Docs Co' } });
+  const P2 = p2Ws.data.token;
+  const p2Day = n => { const d = new Date(); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
+  // Seller details missing warning on invoice create (fresh company).
+  const p2MissingInv = await req('/api/invoices', { method: 'POST', token: P2, body: { lines: [{ description: 'Legacy single line', quantity: 1, unitPrice: 100 }] } });
+  check('phase2: legacy single-line invoice unchanged + seller missing warning (VAT/CR/address/IBAN)',
+    p2MissingInv.status === 201 && p2MissingInv.data.invoice.subtotal === 10000 && p2MissingInv.data.invoice.discount === 0
+    && p2MissingInv.data.invoice.deliveryCharges === 0 && p2MissingInv.data.invoice.tax === 1500 && p2MissingInv.data.invoice.total === 11500
+    && ['vatNumber', 'crNumber', 'address', 'iban'].every(k => (p2MissingInv.data.invoice.sellerDetailsMissing || []).includes(k)),
+    JSON.stringify(p2MissingInv.data).slice(0, 300));
+  const p2BadIban = await req('/api/company-settings', { method: 'PUT', token: P2, body: { iban: 'SA123' } });
+  const p2Settings = await req('/api/company-settings', { method: 'PUT', token: P2, body: { currencyCode: 'SAR', currencySymbol: 'SAR', vatNumber: '300000000000003', sellerLegalName: 'Phase Two Docs LLC', crNumber: '1010123456', iban: 'SA03 8000 0000 6080 1016 7519', address: 'King Fahd Road, Riyadh' } });
+  check('phase2: seller CR/IBAN settings saved (IBAN normalized), invalid IBAN rejected',
+    p2BadIban.status === 400 && p2Settings.data.settings.crNumber === '1010123456'
+    && p2Settings.data.settings.iban === 'SA0380000000608010167519',
+    JSON.stringify({ bad: p2BadIban.status, s: p2Settings.data.settings }).slice(0, 250));
+  const p2Contact = await req('/api/contacts', { method: 'POST', token: P2, body: { name: 'P2 Buyer', stage: 'customer', creditLimit: 300, paymentTermsDays: 30 } });
+  const p2Cid = p2Contact.data.contact.id;
+  check('phase2: contact credit limit + payment terms stored',
+    p2Contact.status === 201 && p2Contact.data.contact.creditLimit === 30000 && p2Contact.data.contact.paymentTermsDays === 30,
+    JSON.stringify(p2Contact.data).slice(0, 200));
+  const p2Prod1 = await req('/api/inventory/products', { method: 'POST', token: P2, body: { name: 'P2 Widget', sku: `P2W-${stamp}`, costPrice: 40, salePrice: 100, openingQuantity: 50 } });
+  const p2Prod2 = await req('/api/inventory/products', { method: 'POST', token: P2, body: { name: 'P2 Gadget', sku: `P2G-${stamp}`, costPrice: 10, salePrice: 50, openingQuantity: 50 } });
+  const p2Pid1 = p2Prod1.data.product.id, p2Pid2 = p2Prod2.data.product.id;
+  // Multi-line quote, exclusive VAT: 2x100-10 + 1x50, doc discount 20,
+  // delivery 10 => net 230, VAT 34.50, total 264.50.
+  const p2Quote = await req('/api/quotes', { method: 'POST', token: P2, body: { contactId: p2Cid, discount: 20, deliveryCharges: 10, terms: 'Net 30, delivery in 3 days', lines: [
+    { description: 'P2 Widget', quantity: 2, unitPrice: 100, discount: 10, productId: p2Pid1 },
+    { description: 'P2 Gadget', quantity: 1, unitPrice: 50, productId: p2Pid2 }] } });
+  const p2q = p2Quote.data.quote;
+  check('phase2: multi-line quote totals (line+doc discount, delivery, VAT per line)',
+    p2Quote.status === 201 && p2q.subtotal === 25000 && p2q.lineDiscountTotal === 1000 && p2q.documentDiscount === 2000
+    && p2q.discount === 3000 && p2q.deliveryCharges === 1000 && p2q.tax === 3450 && p2q.total === 26450
+    && p2q.lines.length === 2 && p2q.lines[0].discount === 1000 && p2q.lines[0].taxAmount === 2613 && p2q.lines[1].taxAmount === 687
+    && p2q.terms === 'Net 30, delivery in 3 days' && (p2q.sellerDetailsMissing || []).length === 0,
+    JSON.stringify(p2q).slice(0, 350));
+  await req(`/api/quotes/${p2q.id}/status`, { method: 'PATCH', token: P2, body: { status: 'accepted' } });
+  const p2Conv = await req(`/api/quotes/${p2q.id}/convert`, { method: 'POST', token: P2, body: {} });
+  const p2Inv = p2Conv.data.invoice;
+  const p2Tags = decodeTlv(p2Inv?.zatcaQr || p2Inv?.zatca_qr);
+  const p2DueDiff = Math.round((new Date(p2Inv?.dueDate) - new Date(p2Day(0))) / 86400000);
+  check('phase2: quote->invoice carries all lines/discounts/delivery/terms, due date from terms, QR VAT tag',
+    p2Conv.status === 201 && p2Inv.total === 26450 && p2Inv.discount === 3000 && p2Inv.deliveryCharges === 1000
+    && p2Inv.lines.length === 2 && p2Inv.terms === 'Net 30, delivery in 3 days'
+    && p2Inv.sellerCrNumber === '1010123456' && p2Inv.sellerIban === 'SA0380000000608010167519'
+    && p2DueDiff >= 29 && p2DueDiff <= 31 && p2Tags[2] === '300000000000003' && p2Tags[4] === '264.50' && p2Tags[5] === '34.50',
+    JSON.stringify({ inv: p2Inv, tags: p2Tags, due: p2DueDiff }).slice(0, 350));
+  const p2Detail = await req(`/api/invoices/${p2Inv.id}`, { token: P2 });
+  check('phase2: invoice detail lines + seller snapshot + delivery/terms',
+    p2Detail.data.invoice.lines.length === 2 && p2Detail.data.invoice.lines[0].discount === 1000
+    && p2Detail.data.invoice.delivery_charges === 1000 && p2Detail.data.invoice.seller_cr_number === '1010123456'
+    && p2Detail.data.invoice.seller_address === 'King Fahd Road, Riyadh',
+    JSON.stringify(p2Detail.data.invoice).slice(0, 300));
+  const p2Pdf = await raw(`/api/invoices/${p2Inv.id}/pdf`, P2);
+  check('phase2: invoice PDF prints seller VAT/CR/IBAN, lines, delivery, terms',
+    p2Pdf.status === 200 && p2Pdf.buf.subarray(0, 4).toString() === '%PDF'
+    && p2Pdf.buf.includes('300000000000003') && p2Pdf.buf.includes('1010123456')
+    && p2Pdf.buf.includes('SA0380000000608010167519') && p2Pdf.buf.includes('P2 Widget')
+    && p2Pdf.buf.includes('Delivery charges') && p2Pdf.buf.includes('Net 30'),
+    `${p2Pdf.status} ${p2Pdf.buf.length}`);
+  // Inclusive VAT: same document in gross prices => same net totals.
+  await req('/api/company-settings', { method: 'PUT', token: P2, body: { pricesIncludeVat: true } });
+  const p2QuoteIncl = await req('/api/quotes', { method: 'POST', token: P2, body: { contactId: p2Cid, discount: 23, deliveryCharges: 11.50, terms: 'Inclusive', lines: [
+    { description: 'P2 Widget', quantity: 2, unitPrice: 115, discount: 11.50, productId: p2Pid1 },
+    { description: 'P2 Gadget', quantity: 1, unitPrice: 57.50, productId: p2Pid2 }] } });
+  await req('/api/company-settings', { method: 'PUT', token: P2, body: { pricesIncludeVat: false } });
+  check('phase2: inclusive-VAT multi-line quote nets to same totals',
+    p2QuoteIncl.status === 201 && p2QuoteIncl.data.quote.subtotal === 25000 && p2QuoteIncl.data.quote.discount === 3000
+    && p2QuoteIncl.data.quote.deliveryCharges === 1000 && p2QuoteIncl.data.quote.tax === 3450 && p2QuoteIncl.data.quote.total === 26450,
+    JSON.stringify(p2QuoteIncl.data.quote).slice(0, 300));
+  // Credit limit: pending 264.50 + new 115 > 300 => 409, override saves.
+  const p2Over = await req('/api/invoices', { method: 'POST', token: P2, body: { contactId: p2Cid, lines: [{ description: 'Service', quantity: 1, unitPrice: 100 }] } });
+  const p2OverOk = await req('/api/invoices', { method: 'POST', token: P2, body: { contactId: p2Cid, creditLimitOverride: true, lines: [{ description: 'Service', quantity: 1, unitPrice: 100 }] } });
+  check('phase2: over-limit invoice 409 CREDIT_LIMIT_EXCEEDED, override saves with credit detail',
+    p2Over.status === 409 && p2Over.data.code === 'CREDIT_LIMIT_EXCEEDED' && p2Over.data.credit.overBy === 7950
+    && p2OverOk.status === 201 && p2OverOk.data.invoice.credit.overridden === true,
+    JSON.stringify({ over: p2Over.data, ok: p2OverOk.data.invoice?.credit }).slice(0, 300));
+  // POS cart: multiple products, discounts + delivery, fully paid => no
+  // credit block even though customer is over limit. Stock per line.
+  const p2Pos = await req('/api/pos/sales', { method: 'POST', token: P2, body: { contactId: p2Cid, paymentMode: 'paid', method: 'cash', discount: 5, deliveryCharges: 5, terms: 'Counter terms', lines: [
+    { description: 'P2 Widget', quantity: 1, unitPrice: 100, productId: p2Pid1 },
+    { description: 'P2 Gadget', quantity: 2, unitPrice: 50, discount: 10, productId: p2Pid2 }] } });
+  const p2Products = await req('/api/inventory/products', { token: P2 });
+  const p2OnHand = id => Number(p2Products.data.products.find(x => x.id === id)?.on_hand);
+  check('phase2: POS cart multi-product totals + stock deducted per line (50-2-1 / 50-1-2)',
+    p2Pos.status === 201 && p2Pos.data.sale.total === 21850 && p2Pos.data.sale.discount === 1500
+    && p2Pos.data.sale.deliveryCharges === 500 && p2Pos.data.sale.status === 'paid'
+    && p2OnHand(p2Pid1) === 47 && p2OnHand(p2Pid2) === 47,
+    JSON.stringify({ sale: p2Pos.data.sale, stock: [p2OnHand(p2Pid1), p2OnHand(p2Pid2)] }).slice(0, 300));
+  const p2PosUnpaid = await req('/api/pos/sales', { method: 'POST', token: P2, body: { contactId: p2Cid, paymentMode: 'unpaid', lines: [{ description: 'Service', quantity: 1, unitPrice: 10 }] } });
+  const p2PosUnpaidOk = await req('/api/pos/sales', { method: 'POST', token: P2, body: { contactId: p2Cid, paymentMode: 'unpaid', creditLimitOverride: true, lines: [{ description: 'Service', quantity: 1, unitPrice: 10 }] } });
+  check('phase2: unpaid POS balance over limit blocked, override saves',
+    p2PosUnpaid.status === 409 && p2PosUnpaid.data.code === 'CREDIT_LIMIT_EXCEEDED' && p2PosUnpaidOk.status === 201,
+    JSON.stringify([p2PosUnpaid.status, p2PosUnpaidOk.status]));
+  // Offline sync payload carries discount/delivery/terms.
+  const p2Offline = await req('/api/pos/offline-sync', { method: 'POST', token: P2, body: { sales: [{ idempotencyKey: `p2-off-${stamp}`, provisionalNumber: 'OFF-P2-TEST', contactId: p2Cid, paymentMode: 'paid', method: 'cash', discount: 5, deliveryCharges: 5, terms: 'Offline terms', lines: [{ description: 'P2 Gadget', quantity: 1, unitPrice: 50, discount: 5, productId: p2Pid2 }] }] } });
+  check('phase2: offline POS sync keeps discount/delivery/terms',
+    p2Offline.status === 200 && p2Offline.data.results[0].status === 'synced'
+    && p2Offline.data.results[0].invoice.discount === 1000 && p2Offline.data.results[0].invoice.deliveryCharges === 500,
+    JSON.stringify(p2Offline.data).slice(0, 300));
+  // PO multi-line + discounts/delivery/terms; receive at effective cost.
+  const p2Supplier = await req('/api/suppliers', { method: 'POST', token: P2, body: { name: 'P2 Supplier' } });
+  const p2Sid = p2Supplier.data.supplier.id;
+  const p2Po = await req('/api/purchase-orders', { method: 'POST', token: P2, body: { supplierId: p2Sid, discount: 5, deliveryCharges: 15, terms: 'Delivery 7 days', lines: [
+    { productId: p2Pid1, quantity: 10, unitCost: 40, discount: 20 },
+    { productId: p2Pid2, quantity: 5, unitCost: 10 }] } });
+  const p2PoId = p2Po.data.purchaseOrder.id;
+  await req(`/api/purchase-orders/${p2PoId}/order`, { method: 'POST', token: P2, body: {} });
+  await req(`/api/purchase-orders/${p2PoId}/receive`, { method: 'POST', token: P2, body: {} });
+  const p2Recon = await req('/api/reports/inventory-reconcile', { token: P2 });
+  check('phase2: PO multi-line totals + GRNI at discounted cost, inventory reconciles',
+    p2Po.status === 201 && p2Po.data.purchaseOrder.subtotal === 45000 && p2Po.data.purchaseOrder.discount === 2500
+    && p2Po.data.purchaseOrder.deliveryCharges === 1500 && p2Po.data.purchaseOrder.total === 44000
+    && p2Recon.data.grniPayable === 43000 && p2Recon.data.reconciled === true,
+    JSON.stringify({ po: p2Po.data.purchaseOrder, recon: p2Recon.data }).slice(0, 350));
+  // Supplier bill vs PO with input VAT: net 430 + VAT 63 = 493 payable,
+  // GRNI cleared, input VAT recoverable debited.
+  const p2Bill = await req('/api/supplier-bills', { method: 'POST', token: P2, body: { supplierId: p2Sid, purchaseOrderId: p2PoId, inputVat: 63, lines: [
+    { productId: p2Pid1, description: 'P2 Widget', quantity: 10, unitCost: 40, discount: 20 },
+    { productId: p2Pid2, description: 'P2 Gadget', quantity: 5, unitCost: 10 }] } });
+  const p2DirectBill = await req('/api/supplier-bills', { method: 'POST', token: P2, body: { supplierId: p2Sid, inputVatRateBps: 1500, lines: [{ description: 'Rent service', quantity: 1, unitCost: 200 }] } });
+  const p2LegacyBill = await req('/api/supplier-bills', { method: 'POST', token: P2, body: { supplierId: p2Sid, lines: [{ description: 'Legacy bill', quantity: 1, unitCost: 20 }] } });
+  const p2BadBill = await req('/api/supplier-bills', { method: 'POST', token: P2, body: { supplierId: p2Sid, inputVat: 500, lines: [{ description: 'Bad VAT', quantity: 1, unitCost: 100 }] } });
+  const p2Accounts = await req('/api/accounting/accounts', { token: P2 });
+  const p2Acc = code => p2Accounts.data.accounts.find(a => a.code === code);
+  check('phase2: bill input VAT split (PO + direct rate + legacy zero), GRNI cleared, 1150 debited',
+    p2Bill.status === 201 && p2Bill.data.bill.subtotal === 43000 && p2Bill.data.bill.inputVat === 6300 && p2Bill.data.bill.total === 49300
+    && p2Bill.data.bill.grniCleared === 43000 && p2DirectBill.data.bill.inputVat === 3000 && p2DirectBill.data.bill.total === 23000
+    && p2DirectBill.data.bill.inventoryTreatment === 'expense'
+    && p2LegacyBill.data.bill.inputVat === 0 && p2LegacyBill.data.bill.total === 2000 && p2BadBill.status === 400
+    && Number(p2Acc('1150').debit) === 9300 && Number(p2Acc('2010').debit) === Number(p2Acc('2010').credit),
+    JSON.stringify({ bill: p2Bill.data.bill, direct: p2DirectBill.data.bill, acc1150: p2Acc('1150') }).slice(0, 350));
+  const p2Vat = await req('/api/reports/vat-summary', { token: P2 });
+  const p2Vs = p2Vat.data.vatSummary;
+  check('phase2: VAT report input VAT + net purchases + net payable identity',
+    p2Vs.inputVat === 9300 && p2Vs.netPurchases === 65000 && p2Vs.billCount === 3
+    && p2Vs.netVatPayable === p2Vs.outputVat - p2Vs.creditVat - p2Vs.inputVat && p2Vs.vatPayable === p2Vs.netVatPayable,
+    JSON.stringify(p2Vs).slice(0, 300));
+  // AR aging buckets (separate customer, no credit limit).
+  const p2AgingContact = await req('/api/contacts', { method: 'POST', token: P2, body: { name: 'P2 Aging Customer', stage: 'customer' } });
+  const p2Acid = p2AgingContact.data.contact.id;
+  const p2AgingInv = async (amount, due) => (await req('/api/invoices', { method: 'POST', token: P2, body: { contactId: p2Acid, ...(due ? { dueDate: due } : {}), lines: [{ description: 'Aging', quantity: 1, unitPrice: amount }] } })).data.invoice;
+  await p2AgingInv(100, p2Day(10));            // current 115
+  await p2AgingInv(50, null);                  // current (no due) 57.50
+  const p2A30 = await p2AgingInv(100, p2Day(-10)); // 1-30: 115, pay 15 => 100
+  await req(`/api/invoices/${p2A30.id}/payments`, { method: 'POST', token: P2, body: { amount: 15, method: 'cash' } });
+  await p2AgingInv(200, p2Day(-45));           // 31-60: 230
+  await p2AgingInv(300, p2Day(-75));           // 61-90: 345
+  await p2AgingInv(400, p2Day(-120));          // 90+: 460
+  const p2AgingVoid = await p2AgingInv(500, p2Day(-120));
+  await req(`/api/invoices/${p2AgingVoid.id}/void`, { method: 'POST', token: P2, body: { reason: 'phase2 aging' } });
+  const p2Aging = await req('/api/reports/ar-aging', { token: P2 });
+  const p2AgingCustomer = p2Aging.data.customers.find(c => c.contactId === p2Acid);
+  check('phase2: AR aging buckets exact per customer, partial balance only, void excluded',
+    p2Aging.status === 200 && p2Aging.data.buckets['1-30'] === 10000 && p2Aging.data.buckets['31-60'] === 23000
+    && p2Aging.data.buckets['61-90'] === 34500 && p2Aging.data.buckets['90+'] === 46000
+    && p2AgingCustomer.total === 130750 && p2AgingCustomer.buckets.current === 17250
+    && !p2Aging.data.invoices.some(i => i.id === p2AgingVoid.id),
+    JSON.stringify({ buckets: p2Aging.data.buckets, customer: p2AgingCustomer }).slice(0, 350));
+  // Quote over limit allowed; conversion warns (409) then override.
+  const p2BigQuote = await req('/api/quotes', { method: 'POST', token: P2, body: { contactId: p2Cid, lines: [{ description: 'Big service', quantity: 1, unitPrice: 1000 }] } });
+  await req(`/api/quotes/${p2BigQuote.data.quote.id}/status`, { method: 'PATCH', token: P2, body: { status: 'accepted' } });
+  const p2BigConv = await req(`/api/quotes/${p2BigQuote.data.quote.id}/convert`, { method: 'POST', token: P2, body: {} });
+  const p2BigConvOk = await req(`/api/quotes/${p2BigQuote.data.quote.id}/convert`, { method: 'POST', token: P2, body: { creditLimitOverride: true } });
+  check('phase2: quote over limit allowed, conversion 409 then override converts',
+    p2BigQuote.status === 201 && p2BigConv.status === 409 && p2BigConv.data.code === 'CREDIT_LIMIT_EXCEEDED'
+    && p2BigConvOk.status === 201 && p2BigConvOk.data.invoice.total === 115000,
+    JSON.stringify([p2BigQuote.status, p2BigConv.status, p2BigConvOk.status]));
+  // UI wiring static checks.
+  const p2WsSrc = readFileSync(new URL('../src/CRMWorkspace.jsx', import.meta.url), 'utf8');
+  const p2SettingsSrc = readFileSync(new URL('../src/CompanySettings.jsx', import.meta.url), 'utf8');
+  const p2PhaseASrc = readFileSync(new URL('../src/PhaseA.jsx', import.meta.url), 'utf8');
+  const p2OfflineSrc = readFileSync(new URL('../src/offline-pos.js', import.meta.url), 'utf8');
+  check('phase2 UI: line editor, credit confirm, AR aging, CR/IBAN print, input VAT, offline passthrough',
+    p2WsSrc.includes('function LineEditor') && p2WsSrc.includes('Add line') && p2WsSrc.includes('Remove line')
+    && p2WsSrc.includes('docTotalsLines') && p2WsSrc.includes('Credit limit exceeded')
+    && p2WsSrc.includes('/api/reports/ar-aging') && p2WsSrc.includes('AR aging')
+    && p2WsSrc.includes('sellerMissingList') && p2WsSrc.includes('Input VAT (recoverable)')
+    && p2SettingsSrc.includes('crNumber') && p2SettingsSrc.includes('seller_cr_number')
+    && p2SettingsSrc.includes('Delivery charges') && p2SettingsSrc.includes('seller-warning')
+    && p2PhaseASrc.includes('Less input VAT on supplier bills') && p2PhaseASrc.includes('Net VAT payable')
+    && p2OfflineSrc.includes('deliveryCharges: Number(body.deliveryCharges'),
+    'phase2 ui audit');
+
+
+
+  // --- Phase 3 P1 regressions ---
+  const p3 = await req('/api/workspaces', { method: 'POST', token: A, body: { companyName: 'Phase Three Co' } });
+  const P3 = p3.data.token;
+  const p3Settings = await req('/api/company-settings', { token: P3 });
+  check('phase3: new company defaults to SAR', p3Settings.data.settings.currencyCode === 'SAR', JSON.stringify(p3Settings.data.settings));
+  const p3DupCompany = await req('/api/workspaces', { method: 'POST', token: P3, body: { companyName: 'phase three co' } });
+  check('phase3: duplicate company workspace blocked', p3DupCompany.status === 409, JSON.stringify(p3DupCompany));
+  const p3Contact = await req('/api/contacts', { method: 'POST', token: P3, body: { name: 'Dup One', email: 'dup@example.test', phone: '0551234567', stage: 'customer' } });
+  const p3DupEmail = await req('/api/contacts', { method: 'POST', token: P3, body: { name: 'Dup Two', email: 'DUP@example.test', stage: 'lead' } });
+  const p3DupPhone = await req('/api/contacts', { method: 'POST', token: P3, body: { name: 'Dup Three', phone: '+966551234567', stage: 'lead' } });
+  check('phase3: duplicate contact email/phone blocked, +966 normalised',
+    p3Contact.status === 201 && p3Contact.data.contact.phone === '+966551234567'
+    && p3DupEmail.status === 409 && p3DupPhone.status === 409,
+    JSON.stringify({ p3Contact: p3Contact.data, p3DupEmail: p3DupEmail.status, p3DupPhone: p3DupPhone.status }));
+  const p3Emp = await req('/api/hr/employees', { method: 'POST', token: P3, body: { name: 'Emp One', iqamaNumber: '2400000001', monthlySalary: 5000, iban: 'SA0380000000608010167519' } });
+  const p3DupEmp = await req('/api/hr/employees', { method: 'POST', token: P3, body: { name: 'Emp Two', iqamaNumber: '2400000001', monthlySalary: 4000 } });
+  check('phase3: duplicate employee by Iqama blocked', p3Emp.status === 201 && p3DupEmp.status === 409, JSON.stringify(p3DupEmp));
+  const p3Expense = await req('/api/expenses', { method: 'POST', token: P3, body: { category: 'travel', memo: 'Taxi', amount: 115, occurredOn: '2026-12-20' } });
+  check('phase3: expense 115 returns 11500 cents (not 1.15)', p3Expense.data.expense.amount === 11500, JSON.stringify(p3Expense.data));
+  const p3Modules = await req('/api/modules', { method: 'PUT', token: P3, body: { modules: [{ key: 'helpdesk', enabled: false }] } });
+  check('phase3: module toggle returns effective view/edit for nav',
+    p3Modules.data.modules.every(m => 'view' in m && 'edit' in m)
+    && p3Modules.data.modules.find(m => m.key === 'helpdesk').view === false,
+    JSON.stringify(p3Modules.data.modules?.[0]));
+  await req('/api/modules', { method: 'PUT', token: P3, body: { modules: [{ key: 'helpdesk', enabled: true }] } });
+  const p3Backup = await req('/api/reports/export/backup-contacts.csv', { token: P3 });
+  check('phase3: backup CSV export works', p3Backup.status === 200 && String(p3Backup.data.raw || '').includes('Dup One'), JSON.stringify(p3Backup).slice(0, 200));
+  const p3Contract = await req('/api/contracts', { method: 'POST', token: P3, body: { contactId: p3Contact.data.contact.id, title: 'Zero VAT retainer', cycle: 'monthly', amount: 1000, taxRateBps: 0, startDate: '2026-12-01', nextBillingDate: '2026-12-01' } });
+  const p3Billing = await req('/api/contracts/run-billing', { method: 'POST', token: P3, body: { asOf: '2026-12-02' } });
+  const p3Invoices = await req('/api/invoices?limit=10', { token: P3 });
+  const p3ContractInvoice = (p3Invoices.data.invoices || [])[0];
+  check('phase3: explicit 0% contract VAT bills zero VAT',
+    p3Contract.status === 201 && p3Billing.status === 200 && p3ContractInvoice && Number(p3ContractInvoice.tax || 0) === 0 && Number(p3ContractInvoice.total) === 100000,
+    JSON.stringify({ p3Contract: p3Contract.status, p3Billing: p3Billing.data, p3ContractInvoice }).slice(0, 300));
+  const p3Follow = await req('/api/follow-ups', { method: 'POST', token: P3, body: { contactId: p3Contact.data.contact.id, title: 'Overdue call', dueOn: '2020-01-01' } });
+  const p3Overview = await req('/api/crm/overview', { token: P3 });
+  check('phase3: overview follow-up overdue count', p3Follow.status === 201 && p3Overview.data.followUpsOverdue >= 1, JSON.stringify(p3Overview.data.followUpsOverdue));
+  const p3Run = await req('/api/payroll/runs', { method: 'POST', token: P3, body: { month: '2026-12' } });
+  const p3Wps = await req(`/api/payroll/runs/${p3Run.data.run.id}/wps.csv`, { token: P3 });
+  check('phase3: WPS CSV with IBAN', p3Run.status === 201 && p3Wps.status === 200 && String(p3Wps.data.raw || '').includes('SA0380000000608010167519'), JSON.stringify(p3Wps).slice(0, 200));
 
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }

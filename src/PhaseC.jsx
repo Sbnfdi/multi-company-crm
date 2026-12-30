@@ -20,11 +20,13 @@ function useOps(req, refresh) {
   const post = (path, body = {}) => req(path, { method: 'POST', body: JSON.stringify(body) });
   const patch = (path, body = {}) => req(path, { method: 'PATCH', body: JSON.stringify(body) });
   const put = (path, body = {}) => req(path, { method: 'PUT', body: JSON.stringify(body) });
-  async function act(labelText, fn, reload) {
-    try { const r = await fn(); setMsg(typeof r === 'string' ? r : `${labelText}: done`); await reload?.(); refresh?.(); return r; }
+  async function act(labelText, fn, reload, clearFields) {
+    try { const r = await fn(); setMsg(typeof r === 'string' ? r : `${labelText}: done`);
+      if (clearFields?.length) setForm(f => { const n = { ...f }; for (const k of clearFields) n[k] = ''; return n; });
+      await reload?.(); refresh?.(); return r; }
     catch (e) { setMsg(`${labelText}: ${e?.message || 'failed'}`); }
   }
-  return { msg, setMsg, form, set, post, patch, put, act };
+  return { msg, setMsg, form, set, setForm, post, patch, put, act };
 }
 function useMembers(req) {
   const [members, setMembers] = useState([]);
@@ -63,6 +65,9 @@ export function Employees({ req, money, refresh, t = x => x, user = {} }) {
     <Section title={t('Employees')} sub="Directory with Saudi HR details: employee code, Iqama/passport/contract expiry (90/30/7-day alerts), nationality and housing allowance. ID numbers are masked in this list; HR/admin see full numbers in Details.">
       <div className="ops-form">
         <input placeholder="Full name" value={form.name || ''} onChange={e => set('name', e.target.value)} />
+        <input placeholder="Email" value={form.email || ''} onChange={e => set('email', e.target.value)} />
+        <input placeholder="Phone (+966 5x xxx xxxx)" value={form.phone || ''} onChange={e => set('phone', e.target.value)} />
+        <input placeholder="IBAN (for WPS salary file)" value={form.iban || ''} onChange={e => set('iban', e.target.value)} />
         <input placeholder="Department" value={form.department || ''} onChange={e => set('department', e.target.value)} />
         <input placeholder="Designation" value={form.designation || ''} onChange={e => set('designation', e.target.value)} />
         <input type="number" placeholder="Basic salary" value={form.salary || ''} onChange={e => set('salary', e.target.value)} />
@@ -84,7 +89,8 @@ export function Employees({ req, money, refresh, t = x => x, user = {} }) {
         <label>Contract start <input type="date" value={form.contractStart || ''} onChange={e => set('contractStart', e.target.value)} /></label>
         <label>Contract end <input type="date" value={form.contractEnd || ''} onChange={e => set('contractEnd', e.target.value)} /></label>
         <button className="primary-action" onClick={() => act('Add employee', () => post('/api/hr/employees', {
-          name: form.name, department: form.department, designation: form.designation,
+          name: form.name, email: form.email || undefined, phone: form.phone || undefined, iban: form.iban || undefined,
+          department: form.department, designation: form.designation,
           monthlySalary: Number(form.salary || 0), housingAllowance: Number(form.housing || 0),
           employeeCode: form.employeeCode || undefined, nationalityType: form.nationalityType || 'non_saudi',
           nationality: form.nationality || undefined,
@@ -92,7 +98,7 @@ export function Employees({ req, money, refresh, t = x => x, user = {} }) {
           passportNumber: form.passportNumber || undefined, passportExpiry: form.passportExpiry || null,
           contractStart: form.contractStart || null, contractEnd: form.contractEnd || null,
           userId: form.userId || null, shiftId: form.shiftId || null,
-        }).then(r => `Employee added (${r.employee.employeeCode}).`), load)}>{t('Add employee')}</button>
+        }).then(r => `Employee added (${r.employee.employeeCode}).`), load, ['name','email','phone','iban','department','designation','salary','housing','employeeCode','nationality','iqamaNumber','passportNumber'])}>{t('Add employee')}</button>
       </div>
       <div className="ops-form">
         <input placeholder="Shift name (e.g. Morning)" value={form.shiftName || ''} onChange={e => set('shiftName', e.target.value)} />
@@ -177,6 +183,7 @@ export function Payroll({ req, money, token, refresh, t = x => x }) {
       req('/api/payroll/applicants').catch(() => ({})), req('/api/payroll/reviews').catch(() => ({})),
       req('/api/hr/employees').catch(() => ({}))]);
     setRuns(r.runs || []); setOpenings(o.openings || []); setApplicants(a.applicants || []);
+    if ((r.runs || []).length) { const d = await req(`/api/payroll/runs/${r.runs[0].id}`).catch(() => null); if (d) setDetail(d); }
     setReviews(rv.reviews || []); setEmployees(e.employees || []);
   }, [req]);
   useEffect(() => { load(); }, [load]);
@@ -211,10 +218,16 @@ export function Payroll({ req, money, token, refresh, t = x => x }) {
         sub={`Gross ${money(r.total_gross)} · Attendance deductions ${money(r.total_deductions)} · GOSI employee ${money(r.total_gosi_employee || 0)} · Employer GOSI cost ${money(r.total_gosi_employer || 0)} · ${label(r.status)}`}
         value={money(r.total_net)}
         actions={<span>
-          <button className="row-action" onClick={() => act('Payslips', async () => { const d = await req(`/api/payroll/runs/${r.id}`); setDetail(d); return `${d.payslips.length} payslip(s).`; })}>Payslips</button>
+          <button className="row-action" onClick={() => act('Payslips', async () => { const d = await req(`/api/payroll/runs/${r.id}`); setDetail(d); return `${d.payslips.length} payslip(s) for ${r.month} shown below.`; })}>Payslips</button>
+          <button className="row-action" onClick={() => act('WPS file', async () => {
+            const missing = employees.filter(e => e.status !== 'left' && !e.iban).length;
+            await downloadAuthed(token, `/api/payroll/runs/${r.id}/wps.csv`, `wps-${r.month}.csv`);
+            return missing ? `WPS salary file downloaded. Warning: ${missing} employee(s) have no IBAN saved — add IBANs in Employees before sending to the bank.` : 'WPS salary file downloaded.';
+          })}>WPS salary file (CSV)</button>
           {r.status === 'draft' && <button className="row-action" onClick={() => act('Post payroll', () => post(`/api/payroll/runs/${r.id}/post`).then(() => 'Payroll posted to the ledger.'), load)}>Post</button>}
           {r.status === 'posted' && <button className="row-action" onClick={() => act('Pay payroll', () => post(`/api/payroll/runs/${r.id}/pay`).then(() => 'Payroll paid.'), load)}>Pay</button>}
         </span>} />)}
+      {detail?.payslips?.length > 0 && <p className="ops-msg">Payslips for {detail.run.month} — net pay on the right, PDF per employee.</p>}
       {detail?.payslips?.map(p => <Row key={p.id} main={p.employee_name}
         sub={`Basic ${money(p.basic || 0)} · Housing ${money(p.housing || 0)} · Allowances ${money(p.allowances || 0)} · Overtime ${money(p.overtime || 0)} (${p.overtime_hours || 0}h) · Commission ${money(p.commission || 0)} · Gross ${money(p.gross)} · Attendance deduction −${money(p.deductions)} · GOSI employee −${money(p.gosi_employee || 0)} · Other deductions −${money(p.other_deductions || 0)} · Reimbursements ${money(p.reimbursements)} · Employer GOSI cost ${money(p.gosi_employer || 0)} (not deducted)`}
         value={money(p.net)}
@@ -376,14 +389,15 @@ export function Approvals({ req, money, user, refresh, t = x => x, hidePermissio
         <label><input type="checkbox" disabled={!canEditRules} checked={!!form[`on-${entity}`]}
           onChange={e => set(`on-${entity}`, e.target.checked)} /> {text}</label>
         <input type="number" disabled={!canEditRules} placeholder="Threshold" value={form[`thr-${entity}`] ?? ''}
-          onChange={e => set(`thr-${entity}`, e.target.value)} />
+          onChange={e => { set(`thr-${entity}`, e.target.value); if (e.target.value !== '' && Number(e.target.value) >= 0) set(`on-${entity}`, true); }} />
+        {rules.some(r => r.entity === entity && Number(r.enabled) === 1) && <span>Saved and active</span>}
         <select disabled={!canEditRules} value={form[`role-${entity}`] || 'manager'} onChange={e => set(`role-${entity}`, e.target.value)}>
           {['manager', 'accountant', 'admin', 'owner'].map(r => <option key={r} value={r}>{r}</option>)}</select>
       </div>)}
       {canEditRules && <button className="primary-action" onClick={() => act('Save rules', () => put('/api/approvals/rules', {
         rules: RULE_ENTITIES.map(([entity]) => ({ entity, threshold: Number(form[`thr-${entity}`] || 0),
           approverRole: form[`role-${entity}`] || 'manager', enabled: !!form[`on-${entity}`] })),
-      }).then(() => 'Approval rules saved.'), load)}>Save rules</button>}
+      }).then(r => `Approval rules saved: ${(r.rules || []).filter(x => Number(x.enabled) === 1).length} active rule(s). They apply from now on.`), load)}>Save rules</button>}
     </Section>
     <Section title={t('Approval inbox')} sub="Pending requests. You cannot approve your own request (owner excepted).">
       {inbox.map(a => <Row key={a.id} main={`${label(a.kind)} · ${label(a.status)}`}
@@ -524,8 +538,9 @@ export function Integrations({ req, refresh, t = x => x }) {
         <button className="row-action" onClick={() => act('Process queue', () => post('/api/integrations/process-queue')
           .then(r => `Queue: ${r.sent} sent, ${r.failed} failed, ${r.pending} still pending provider.`), load)}>Process delivery queue</button>
       </div>
-      <Row main="Scheduled jobs (cron)" sub={info?.providers?.cron?.configured
-        ? 'Configured; daily billing/automation/SLA/renewal/queue run' : 'Not configured — set CRON_SECRET in Vercel'} />
+      <Row main="Automatic daily tasks" sub={info?.providers?.cron?.configured
+        ? 'Switched on: daily billing, reminders, renewals and message delivery run automatically.'
+        : 'Warning: automatic daily tasks are not switched on. Billing, reminders and renewals may not run automatically. Ask your administrator to enable them.'} />
       {(info?.queue || []).map((q, i) => <Row key={i} main={`${q.channel} · ${label(q.status)}`} value={String(q.n)} />)}
     </Section>
   </div>;

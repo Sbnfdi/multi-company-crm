@@ -18,6 +18,10 @@ export const DEFAULT_REMINDER_TEMPLATE =
 export function normalizePhone(raw) {
   let digits = String(raw || '').replace(/[^0-9]/g, '');
   if (digits.startsWith('00')) digits = digits.slice(2);
+  // Saudi local formats: 05xxxxxxxx / 5xxxxxxxx are saved with the +966
+  // country code so WhatsApp/reminders always have a full number.
+  if (/^05\d{8}$/.test(digits)) digits = '966' + digits.slice(1);
+  else if (/^5\d{8}$/.test(digits)) digits = '966' + digits;
   return digits;
 }
 export const validPhone = raw => { const d = normalizePhone(raw); return d.length >= 7 && d.length <= 15; };

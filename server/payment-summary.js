@@ -22,7 +22,10 @@ export function paymentSummaryFrom(row) {
   const total = Math.round(Number(row?.total || 0));
   const paidSoFar = Math.round(Number(row?.paid_derived ?? row?.paid ?? 0));
   const credited = Math.round(Number(row?.credited_derived ?? row?.credited ?? 0));
-  const pending = Math.max(0, total - paidSoFar - credited);
+  // Phase 1 money P0: a void invoice has NO collectable balance, ever.
+  // Pending was total-paid-credited even for void rows, so POS/invoice
+  // screens showed "Pending 75 · Collect" on voided invoices (audit P0-T1).
+  const pending = row?.status === 'void' ? 0 : Math.max(0, total - paidSoFar - credited);
   const status = row?.status === 'void' ? 'void'
     : pending <= 0 ? 'paid' : paidSoFar > 0 ? 'partial' : 'unpaid';
   return {

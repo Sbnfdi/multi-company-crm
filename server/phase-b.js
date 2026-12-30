@@ -71,9 +71,9 @@ export function registerPhaseB(app, H) {
     invalidatePermissions(req.identity.companyId);
     await audit(req.identity, 'modules_updated', 'company_modules', req.identity.companyId,
       p.data.modules.filter(m => known.has(m.key)).map(m => `${m.key}=${m.enabled ? 'on' : 'off'}`).join(' '));
-    const r = await db.execute({ sql: 'SELECT module_key,enabled FROM company_modules WHERE company_id=?', args: [req.identity.companyId] });
-    const saved = Object.fromEntries(r.rows.map(x => [x.module_key, Number(x.enabled) === 1]));
-    res.json({ modules: MODULES.map(([key, label]) => ({ key, label, enabled: saved[key] !== false })) });
+    // Return the EFFECTIVE list (enabled + view + edit) so the client's
+    // navigation updates immediately and correctly after a toggle.
+    res.json({ modules: await effectiveModules(req.identity.companyId, req.identity.role) });
   }));
 
   // ---------- Module 3: recurring contracts & renewals ----------
@@ -102,10 +102,10 @@ export function registerPhaseB(app, H) {
     if (!await contactOk(req.identity, p.data.contactId)) return res.status(400).json({ error: 'Choose a customer from this workspace.' });
     const d = p.data, id = randomUUID(), number = await numberFor(req.identity.companyId, 'contracts', 'CON');
     const lines = d.lines?.length ? d.lines : [{ description: d.title, quantity: 1, unitPrice: d.amount }];
-    await db.execute({ sql: `INSERT INTO contracts(id,company_id,branch_id,contact_id,number,title,cycle,amount,tax_rate_bps,lines_json,status,start_date,next_billing_date,renewal_date,created_by)
-      VALUES(?,?,?,?,?,?,?,?,?,?,'active',?,?,?,?)`,
+    await db.execute({ sql: `INSERT INTO contracts(id,company_id,branch_id,contact_id,number,title,cycle,amount,tax_rate_bps,tax_rate_explicit,lines_json,status,start_date,next_billing_date,renewal_date,created_by)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,'active',?,?,?,?)`,
       args: [id, req.identity.companyId, req.identity.branchId || null, d.contactId || null, number, d.title, d.cycle,
-        cents(d.amount), d.taxRateBps ?? 0, JSON.stringify(lines), d.startDate, d.nextBillingDate || d.startDate,
+        cents(d.amount), d.taxRateBps ?? 0, d.taxRateBps !== undefined ? 1 : 0, JSON.stringify(lines), d.startDate, d.nextBillingDate || d.startDate,
         d.renewalDate || addCycle(d.startDate, 'yearly'), req.identity.sub] });
     await audit(req.identity, 'contract_created', 'contracts', id, `${number} ${d.cycle} amount=${cents(d.amount)}`);
     const r = await db.execute({ sql: 'SELECT * FROM contracts WHERE id=?', args: [id] });
@@ -156,7 +156,7 @@ export function registerPhaseB(app, H) {
           // Contract tax rate 0 = use the company default (ZATCA 15% when
           // enabled); an explicit contract rate overrides it per line.
           const lines = JSON.parse(c.lines_json || '[]').map(l => ({ description: l.description, quantity: l.quantity, productId: l.productId || null,
-            unitPrice: l.unitPrice, ...(Number(c.tax_rate_bps) > 0 ? { taxRateBps: Number(c.tax_rate_bps) } : {}) }));
+            unitPrice: l.unitPrice, ...(Number(c.tax_rate_explicit) === 1 || Number(c.tax_rate_bps) > 0 ? { taxRateBps: Number(c.tax_rate_bps) } : {}) }));
           const invoice = await createDocument('invoice', { ...req.identity, branchId: c.branch_id || req.identity.branchId || null },
             { contactId: c.contact_id, discount: 0, dueDate: addDays(periodStart, 14), lines });
           await db.execute({ sql: 'UPDATE contract_billing_runs SET invoice_id=? WHERE company_id=? AND contract_id=? AND period=?',

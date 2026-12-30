@@ -14,7 +14,7 @@ import { moduleEnabled, permissionFor, MODULE_KEYS, effectiveModules, invalidate
 export { permissionFor };
 import { encryptSecret, decryptSecret, secretHint, safeEqual, encryptionKeySource } from './integration-crypto.js';
 import { zatcaQrDataUrl } from './zatca.js';
-import { sweepInvoiceReminders } from './phase-l.js';
+import { sweepInvoiceReminders, normalizePhone } from './phase-l.js';
 import { sweepRecurringInvoices } from './phase-q.js';
 import { sweepExpiryAlerts } from './tracking.js';
 import { sweepInstallmentReminders } from './installments.js';
@@ -92,6 +92,20 @@ export function registerPhaseC(app, H) {
   };
 
   // ================= Module 22: employees, attendance, leave =================
+  // Phase 3: duplicate-employee prevention by identity fields.
+  async function duplicateEmployee(companyId, d, excludeId = null) {
+    const r = await db.execute({ sql: 'SELECT id,name,email,phone,iqama_number,passport_number,user_id FROM employees WHERE company_id=?', args: [companyId] });
+    const norm = v => String(v || '').replace(/[^0-9A-Za-z]/g, '').toUpperCase();
+    for (const e of r.rows) {
+      if (excludeId && e.id === excludeId) continue;
+      if (d.iqamaNumber && norm(e.iqama_number) === norm(d.iqamaNumber)) return { ...e, matched: 'Iqama number' };
+      if (d.passportNumber && norm(e.passport_number) === norm(d.passportNumber)) return { ...e, matched: 'passport number' };
+      if (d.userId && e.user_id === d.userId) return { ...e, matched: 'linked login user' };
+      if (d.email && String(e.email || '').trim().toLowerCase() === d.email.trim().toLowerCase()) return { ...e, matched: 'email' };
+      if (d.phone && normalizePhone(d.phone).length >= 7 && normalizePhone(e.phone) === normalizePhone(d.phone)) return { ...e, matched: 'phone' };
+    }
+    return null;
+  }
   app.get('/api/hr/employees', auth, guard('hr'), perm('hr', 'view'), wrap(async (req, res) => {
     await sweepHrExpiryAlerts(req.identity.companyId).catch(e => console.error('hr expiry sweep failed', e));
     const scope = branchClause(req.identity, 'e.');
@@ -118,7 +132,7 @@ export function registerPhaseC(app, H) {
       passportNumber: z.string().trim().max(40).optional(), passportExpiry: z.string().date().nullable().optional(),
       contractStart: z.string().date().nullable().optional(), contractEnd: z.string().date().nullable().optional(),
       nationalityType: z.enum(['saudi', 'non_saudi']).default('non_saudi'),
-      nationality: z.string().trim().max(80).optional(),
+      nationality: z.string().trim().max(80).optional(), iban: z.string().trim().max(40).optional(),
       joinedOn: z.string().date().nullable().optional(),
       documents: z.array(z.object({ name: z.string().trim().min(1).max(160), url: z.string().trim().max(500).optional() })).max(30).optional() }), req.body, res);
     if (!d) return;
@@ -126,6 +140,8 @@ export function registerPhaseC(app, H) {
     if (d.shiftId) { const s = await db.execute({ sql: 'SELECT id FROM shifts WHERE id=? AND company_id=?', args: [d.shiftId, req.identity.companyId] }); if (!s.rows.length) return res.status(400).json({ error: 'Shift not found.' }); }
     if (d.contractStart && d.contractEnd && d.contractEnd < d.contractStart)
       return res.status(400).json({ error: 'Contract end must be on or after contract start.' });
+    const dupEmp = await duplicateEmployee(req.identity.companyId, d);
+    if (dupEmp) return res.status(409).json({ error: `An employee with this ${dupEmp.matched} already exists: ${dupEmp.name}. Open that employee instead of creating a duplicate.`, code: 'DUPLICATE_EMPLOYEE' });
     const id = randomUUID();
     // Employee code: caller-supplied (biometric devices punch by code) or
     // auto EMP-####; unique per company either way.
@@ -141,13 +157,13 @@ export function registerPhaseC(app, H) {
         if (!clash.rows.length) break;
       }
     }
-    await db.execute({ sql: `INSERT INTO employees(id,company_id,branch_id,user_id,name,email,phone,department,designation,shift_id,monthly_salary,housing_allowance,employee_code,iqama_number,iqama_expiry,passport_number,passport_expiry,contract_start,contract_end,nationality_type,nationality,joined_on,documents_json)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      args: [id, req.identity.companyId, req.identity.branchId || null, d.userId || null, d.name, d.email || '', d.phone || '',
+    await db.execute({ sql: `INSERT INTO employees(id,company_id,branch_id,user_id,name,email,phone,department,designation,shift_id,monthly_salary,housing_allowance,employee_code,iqama_number,iqama_expiry,passport_number,passport_expiry,contract_start,contract_end,nationality_type,nationality,joined_on,documents_json,iban)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      args: [id, req.identity.companyId, req.identity.branchId || null, d.userId || null, d.name, d.email || '', d.phone ? normalizePhone(d.phone) : '',
         d.department || '', d.designation || '', d.shiftId || null, cents(d.monthlySalary), cents(d.housingAllowance), employeeCode,
         d.iqamaNumber || '', d.iqamaExpiry || null, d.passportNumber || '', d.passportExpiry || null,
         d.contractStart || null, d.contractEnd || null, d.nationalityType, d.nationality || '',
-        d.joinedOn || null, JSON.stringify(d.documents || [])] });
+        d.joinedOn || null, JSON.stringify(d.documents || []), String(d.iban || '').replace(/\s+/g, '').toUpperCase()] });
     await audit(req.identity, 'employee_created', 'employee', id, d.name);
     await sweepHrExpiryAlerts(req.identity.companyId, { force: true }).catch(e => console.error('hr expiry sweep failed', e));
     res.status(201).json({ employee: { id, name: d.name, employeeCode } });
@@ -161,12 +177,15 @@ export function registerPhaseC(app, H) {
       passportNumber: z.string().trim().max(40).optional(), passportExpiry: z.string().date().nullable().optional(),
       contractStart: z.string().date().nullable().optional(), contractEnd: z.string().date().nullable().optional(),
       nationalityType: z.enum(['saudi', 'non_saudi']).optional(), nationality: z.string().trim().max(80).optional(),
+      iban: z.string().trim().max(40).optional(),
       shiftId: z.string().uuid().nullable().optional(), userId: z.string().uuid().nullable().optional() }), req.body, res);
     if (!d) return;
     const scope = branchClause(req.identity);
     const cur = (await db.execute({ sql: `SELECT * FROM employees WHERE id=? AND company_id=?${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
     if (!cur) return res.status(404).json({ error: 'Employee not found.' });
     if (d.userId && !await memberOk(req.identity.companyId, d.userId)) return res.status(400).json({ error: 'Linked user is not a member of this workspace.' });
+    const dupEmp2 = await duplicateEmployee(req.identity.companyId, { iqamaNumber: d.iqamaNumber, passportNumber: d.passportNumber, userId: d.userId }, cur.id);
+    if (dupEmp2) return res.status(409).json({ error: `An employee with this ${dupEmp2.matched} already exists: ${dupEmp2.name}.`, code: 'DUPLICATE_EMPLOYEE' });
     const sensitive = ['iqamaNumber', 'passportNumber', 'iqamaExpiry', 'passportExpiry', 'contractStart', 'contractEnd', 'nationalityType', 'employeeCode'];
     if (sensitive.some(k => d[k] !== undefined) && !HR_ADMIN_ROLES.includes(req.identity.role))
       return res.status(403).json({ error: 'Only HR/admin can change Iqama, passport, contract or nationality details.' });
@@ -182,7 +201,7 @@ export function registerPhaseC(app, H) {
     }
     await db.execute({ sql: `UPDATE employees SET department=?,designation=?,monthly_salary=?,housing_allowance=?,status=?,shift_id=?,user_id=?,
         employee_code=?,iqama_number=?,iqama_expiry=?,passport_number=?,passport_expiry=?,contract_start=?,contract_end=?,
-        nationality_type=?,nationality=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=?`,
+        nationality_type=?,nationality=?,iban=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=?`,
       args: [d.department ?? cur.department, d.designation ?? cur.designation,
         d.monthlySalary !== undefined ? cents(d.monthlySalary) : cur.monthly_salary,
         d.housingAllowance !== undefined ? cents(d.housingAllowance) : Number(cur.housing_allowance || 0),
@@ -193,6 +212,7 @@ export function registerPhaseC(app, H) {
         d.passportNumber ?? cur.passport_number ?? '', d.passportExpiry !== undefined ? d.passportExpiry : cur.passport_expiry,
         contractStart, contractEnd,
         d.nationalityType ?? cur.nationality_type ?? 'non_saudi', d.nationality ?? cur.nationality ?? '',
+        d.iban !== undefined ? String(d.iban).replace(/\s+/g, '').toUpperCase() : (cur.iban || ''),
         cur.id, req.identity.companyId] });
     // Phase F: marking an employee as left automatically deactivates their
     // login for this company (sessions stop immediately). Reactivation is a
@@ -419,6 +439,22 @@ export function registerPhaseC(app, H) {
   // separately and journalled, never deducted from the employee.
   // net = gross - attendance deduction - other deductions - GOSI employee
   //       + reimbursements.
+  // Phase 3: WPS (Wage Protection System) salary file for a payroll run.
+  app.get('/api/payroll/runs/:id/wps.csv', auth, guard('payroll'), perm('payroll', 'view'), wrap(async (req, res) => {
+    const scope = branchClause(req.identity);
+    const run = (await db.execute({ sql: `SELECT * FROM payroll_runs WHERE id=? AND company_id=?${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
+    if (!run) return res.status(404).json({ error: 'Payroll run not found.' });
+    const slips = await db.execute({ sql: `SELECT p.*,e.name AS employee_name,e.employee_code,e.iqama_number,e.iban FROM payslips p LEFT JOIN employees e ON e.id=p.employee_id WHERE p.company_id=? AND p.payroll_run_id=? ORDER BY e.name`, args: [req.identity.companyId, run.id] });
+    const esc = v => { let t = String(v ?? ''); if (/^[=+\-@]/.test(t)) t = "'" + t; return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+    const amt = c => (Number(c || 0) / 100).toFixed(2);
+    const rows = [['Employee code','Employee name','Iqama number','IBAN','Basic','Housing','Allowances','Overtime','Commission','Deductions','Net salary','Month']];
+    for (const p of slips.rows) rows.push([p.employee_code || '', p.employee_name || '', p.iqama_number || '', p.iban || '',
+      amt(p.basic), amt(p.housing), amt(p.allowances), amt(p.overtime), amt(p.commission),
+      amt(Number(p.deductions || 0) + Number(p.gosi_employee || 0) + Number(p.other_deductions || 0)), amt(p.net), run.month]);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="wps-${run.month}.csv"`);
+    res.send(rows.map(r => r.map(esc).join(',')).join('\n'));
+  }));
   app.post('/api/payroll/runs', auth, guard('payroll'), perm('payroll', 'edit'), wrap(async (req, res) => {
     const lineInput = z.object({ label: z.string().trim().min(1).max(120), amount: z.number().nonnegative().max(1e9) });
     const d = parse(z.object({ month: z.string().regex(/^\d{4}-\d{2}$/),
@@ -768,9 +804,9 @@ export function registerPhaseC(app, H) {
     const [invoices, quotes, bookings, tickets] = await Promise.all([
       db.execute({ sql: `SELECT i.id,i.number,i.status,i.currency,i.subtotal,i.discount,i.tax,i.tax_rate_bps,i.total,
           ${paidDerivedSql('i')} AS paid, ${creditedDerivedSql('i')} AS credited,
-          i.due_date,i.payment_deadline,i.created_at,i.seller_name,i.seller_vat_number,i.buyer_vat_number,i.zatca_qr
+          i.due_date,i.payment_deadline,i.created_at,i.seller_name,i.seller_vat_number,i.seller_cr_number,i.seller_address,i.seller_iban,i.delivery_charges,i.terms,i.buyer_vat_number,i.zatca_qr
         FROM invoices i WHERE i.company_id=? AND i.contact_id=? ORDER BY i.created_at DESC LIMIT 100`, args: [p.company_id, p.contact_id] }),
-      db.execute({ sql: `SELECT id,number,status,currency,subtotal,discount,tax,total,valid_until,created_at FROM quotes
+      db.execute({ sql: `SELECT id,number,status,currency,subtotal,discount,delivery_charges,terms,tax,total,valid_until,created_at,seller_name,seller_vat_number,seller_cr_number,seller_address,seller_iban FROM quotes
         WHERE company_id=? AND contact_id=? ORDER BY created_at DESC LIMIT 100`, args: [p.company_id, p.contact_id] }),
       db.execute({ sql: `SELECT b.id,b.start_at,b.end_at,b.status,b.deposit_amount,b.total,r.name AS resource_name FROM bookings b
         JOIN rentable_resources r ON r.id=b.resource_id WHERE b.company_id=? AND b.contact_id=? ORDER BY b.start_at DESC LIMIT 50`, args: [p.company_id, p.contact_id] }),
@@ -794,7 +830,7 @@ export function registerPhaseC(app, H) {
       FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id AND c.company_id=i.company_id
       WHERE i.id=? AND i.company_id=? AND i.contact_id=?`, args: [req.params.id, p.company_id, p.contact_id] })).rows[0];
     if (!doc) return res.status(404).json({ error: 'Invoice not found.' });
-    const lines = await db.execute({ sql: 'SELECT description,quantity,unit_price,line_total,tax_rate_bps,tax_amount FROM invoice_lines WHERE invoice_id=?', args: [doc.id] });
+    const lines = await db.execute({ sql: 'SELECT description,quantity,unit_price,line_total,tax_rate_bps,tax_amount,discount FROM invoice_lines WHERE invoice_id=?', args: [doc.id] });
     const settings = await getCompanySettings(p.company_id);
     const pdf = await buildDocumentPdf({ settings, doc: { ...doc, kindLabel: 'Invoice' }, lines: lines.rows, contactName: doc.contact_name });
     res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${doc.number}.pdf"` }).send(pdf);
@@ -858,6 +894,26 @@ export function registerPhaseC(app, H) {
     await db.execute({ sql: `UPDATE approval_requests SET status=?,decided_by=?,decision_note=?,decided_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=? AND status='pending'`,
       args: [d.decision, req.identity.sub, d.note || '', reqRow.id, req.identity.companyId] });
     // Keep legacy PO approval flag in sync when the entity is a purchase order.
+    // Phase 3: approving an expense request approves the expense itself
+    // (status flip guarded on pending + one journal, never doubled).
+    if (reqRow.kind === 'expense') {
+      const exp = (await db.execute({ sql: 'SELECT amount,category,branch_id FROM expenses WHERE id=? AND company_id=? AND status=\'pending\'', args: [reqRow.reference_id, req.identity.companyId] })).rows[0];
+      if (exp) {
+        const upd = await db.execute({ sql: 'UPDATE expenses SET status=?,approved_by=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=? AND status=\'pending\'', args: [d.decision, req.identity.sub, reqRow.reference_id, req.identity.companyId] });
+        if (d.decision === 'approved' && upd.rowsAffected) {
+          await db.batch([['6000','Operating expenses','expense'],['2000','Accounts payable','liability']].map(([code,name,type]) =>
+            ({ sql: 'INSERT OR IGNORE INTO accounts(id,company_id,code,name,type,is_system) VALUES(?,?,?,?,?,1)', args: [randomUUID(), req.identity.companyId, code, name, type] })), 'write');
+          const acc = await db.execute({ sql: "SELECT id,code FROM accounts WHERE company_id=? AND code IN ('6000','2000')", args: [req.identity.companyId] });
+          const byCode = Object.fromEntries(acc.rows.map(a => [a.code, a.id]));
+          const jid = randomUUID();
+          await db.batch([
+            { sql: "INSERT INTO journal_entries(id,company_id,branch_id,entry_date,description,source_type,source_id,status,created_by,posted_at) VALUES(?,?,?,?,?,\'expense\',?,\'posted\',?,CURRENT_TIMESTAMP)", args: [jid, req.identity.companyId, exp.branch_id || null, new Date().toISOString().slice(0,10), `Expense: ${exp.category}`, reqRow.reference_id, req.identity.sub] },
+            { sql: 'INSERT INTO journal_lines(id,journal_entry_id,account_id,debit,credit,memo) VALUES(?,?,?,?,0,\'\')', args: [randomUUID(), jid, byCode['6000'], Number(exp.amount)] },
+            { sql: 'INSERT INTO journal_lines(id,journal_entry_id,account_id,debit,credit,memo) VALUES(?,?,?,0,?,\'\')', args: [randomUUID(), jid, byCode['2000'], Number(exp.amount)] },
+          ], 'write');
+        }
+      }
+    }
     if (reqRow.kind === 'purchase_order' && d.decision === 'approved')
       await db.execute({ sql: "UPDATE purchase_orders SET approval_status='approved',approved_by=?,approved_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=?",
         args: [req.identity.sub, reqRow.reference_id, req.identity.companyId] });
@@ -1287,7 +1343,7 @@ export function registerPhaseC(app, H) {
   // POST /api/jobs/run with header x-cron-secret: $CRON_SECRET (Vercel Cron
   // sends Authorization: Bearer $CRON_SECRET automatically when configured).
   app.all('/api/jobs/run', wrap(async (req, res) => {
-    if (!process.env.CRON_SECRET) return res.status(503).json({ error: 'Set CRON_SECRET in the server environment to enable scheduled jobs.' });
+    if (!process.env.CRON_SECRET) return res.status(503).json({ error: 'Automatic daily tasks are not switched on yet.' });
     const provided = String(req.headers['x-cron-secret'] || req.headers.authorization?.replace(/^Bearer\s+/i, '') || '');
     const a = Buffer.from(provided), b = Buffer.from(process.env.CRON_SECRET);
     if (a.length !== b.length || !timingSafeEqual(a, b)) return res.status(403).json({ error: 'Invalid cron secret.' });

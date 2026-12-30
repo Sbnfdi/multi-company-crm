@@ -71,7 +71,7 @@ export function validImage(dataUrl, maxBytes = 512 * 1024) {
   if (m[1] === 'jpeg') return buf[0] === 0xff && buf[1] === 0xd8;
   return buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP';
 }
-const csvCell = v => `"${String(v ?? '').replaceAll('"', '""')}"`;
+const csvCell = v => { let t = String(v ?? ''); if (/^[=+\-@\t\r]/.test(t)) t = "'" + t; return `"${t.replaceAll('"', '""')}"`; };
 function sendCsv(res, name, rows) {
   res.set('Content-Type', 'text/csv; charset=utf-8');
   res.set('Content-Disposition', `attachment; filename="${name}"`);
@@ -86,6 +86,13 @@ export async function buildDocumentPdf({ settings, doc, lines, contactName }) {
   const isInvoice = (doc.kindLabel || 'Invoice') === 'Invoice';
   const sellerName = doc.seller_name || settings.sellerLegalName || settings.displayName;
   const sellerVat = doc.seller_vat_number || settings.vatNumber || '';
+  const sellerCr = doc.seller_cr_number || settings.crNumber || '';
+  const sellerAddress = doc.seller_address || settings.address || '';
+  const sellerIban = doc.seller_iban || settings.iban || '';
+  const sellerMissing = [
+    ...(settings.zatcaEnabled !== false && !/^\d{15}$/.test(sellerVat) ? ['VAT number'] : []),
+    ...(!sellerCr ? ['CR number'] : []), ...(!sellerAddress ? ['address'] : []), ...(!sellerIban ? ['IBAN'] : []),
+  ];
   const zatcaQr = isInvoice && settings.zatcaEnabled !== false
     ? (doc.zatca_qr || zatcaQrPayload({ sellerName, vatNumber: sellerVat, timestamp: isoTimestamp(doc.created_at), totalCents: Number(doc.total), vatCents: Number(doc.tax || 0) }))
     : null;
@@ -116,8 +123,10 @@ export async function buildDocumentPdf({ settings, doc, lines, contactName }) {
     } catch { logoRef = null; }
   }
   content += `1 1 1 rg\n`; text(150, 800, 20, sellerName, true);
-  text(150, 780, 10, [settings.address, settings.phone, settings.email, settings.website].filter(Boolean).join('  ·  '));
-  if (sellerVat && isInvoice) { content += `1 1 1 rg\n`; text(150, 766, 10, `VAT No. / Tax ID: ${sellerVat}`); }
+  text(150, 780, 10, [sellerAddress, settings.phone, settings.email, settings.website].filter(Boolean).join('  ·  '));
+  { content += `1 1 1 rg\n`;
+    const idLine = [sellerVat ? `VAT No.: ${sellerVat}` : '', sellerCr ? `CR No.: ${sellerCr}` : '', sellerIban ? `IBAN: ${sellerIban}` : ''].filter(Boolean).join('   ');
+    if (idLine) text(150, 766, 10, idLine); }
   content += `0 0 0 rg\n`;
   text(40, 720, 16, `${doc.kindLabel} ${doc.number}`, true);
   text(40, 700, 11, `Billed to: ${contactName || 'Customer'}${doc.buyer_vat_number ? `   Buyer VAT No.: ${doc.buyer_vat_number}` : ''}`);
@@ -126,7 +135,7 @@ export async function buildDocumentPdf({ settings, doc, lines, contactName }) {
   text(40, y, 10, 'Description', true); text(300, y, 10, 'Qty', true); text(345, y, 10, 'Unit price', true); text(425, y, 10, 'VAT', true); text(480, y, 10, 'Net amount', true); y -= 8;
   content += `0.8 0.8 0.8 RG 40 ${y} m 555 ${y} l S 0 0 0 RG\n`; y -= 18;
   for (const l of lines) {
-    text(40, y, 10, String(l.description).slice(0, 44)); text(300, y, 10, String(l.quantity));
+    text(40, y, 10, String(l.description).slice(0, 44) + (Number(l.discount) > 0 ? ` (discount -${(Number(l.discount) / 100).toFixed(2)})` : '')); text(300, y, 10, String(l.quantity));
     text(345, y, 10, (Number(l.unit_price) / 100).toFixed(2)); text(425, y, 10, (Number(l.tax_amount || 0) / 100).toFixed(2));
     text(480, y, 10, (Number(l.line_total) / 100).toFixed(2)); y -= 16;
     if (y < 220) break;
@@ -135,10 +144,15 @@ export async function buildDocumentPdf({ settings, doc, lines, contactName }) {
   const money = n => `${doc.currency} ${(Number(n) / 100).toFixed(2)}`;
   text(390, y, 11, 'Subtotal'); text(480, y, 11, money(doc.subtotal)); y -= 16;
   if (Number(doc.discount)) { text(390, y, 11, 'Discount'); text(480, y, 11, '-' + money(doc.discount)); y -= 16; }
+  if (Number(doc.delivery_charges)) { text(390, y, 11, 'Delivery charges'); text(480, y, 11, money(doc.delivery_charges)); y -= 16; }
   if (Number(doc.tax) || zatcaQr) { const ratePct = (Number(doc.tax_rate_bps || 0) / 100).toFixed(2).replace(/\.00$/, '');
     text(390, y, 11, zatcaQr ? `VAT (${ratePct}%) - ZATCA` : `${settings.taxLabel || 'Tax'} (${ratePct}%)`); text(480, y, 11, money(doc.tax)); y -= 16; }
   text(390, y, 12, 'Total', true); text(480, y, 12, money(doc.total), true); y -= 16;
+  if (doc.terms) text(40, 118, 10, `Terms: ${String(doc.terms).slice(0, 110)}`);
+  if (doc.due_date) text(40, 104, 10, `Due date: ${String(doc.due_date).slice(0, 10)}`);
   if (settings.invoiceFooter) text(40, 90, 10, settings.invoiceFooter);
+  if (sellerMissing.length) text(40, 76, 9, `Warning: seller ${sellerMissing.join(', ')} not set in Settings - add before issuing.`);
+  if (sellerIban) text(40, 62, 9, `Pay to IBAN: ${sellerIban}`);
   // QR as vector modules, bottom-right
   const modules = qr.modules, size = modules.size, cell = 90 / size, qx = 465, qy = 40;
   content += `1 1 1 rg ${qx - 4} ${qy - 4} 98 98 re f 0 0 0 rg\n`;
@@ -284,6 +298,7 @@ export function registerPhaseA(app, H) {
     let inv = (await db.execute({ sql: `SELECT i.*, ${paidDerivedSql('i')} AS paid_derived, ${creditedDerivedSql('i')} AS credited_derived FROM invoices i WHERE i.id=? AND i.company_id=?${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
     if (inv) inv = withPaymentSummary(inv);
     if (!inv) return res.status(404).json({ error: 'Invoice not found.' });
+    if (inv.status === 'void') return res.status(409).json({ error: 'This invoice is void — a credit note cannot be issued against it.' });
     const amount = cents(p.data.amount), balance = Number(inv.total) - Number(inv.paid) - Number(inv.credited || 0);
     if (amount > Number(inv.total) - Number(inv.credited || 0)) return res.status(400).json({ error: 'Credit cannot exceed the invoice total less earlier credits.' });
     const taxAmount = Number(inv.tax) > 0 ? Math.round(amount * Number(inv.tax) / Number(inv.total)) : 0;
@@ -327,6 +342,7 @@ export function registerPhaseA(app, H) {
     let inv = (await db.execute({ sql: `SELECT i.*, ${paidDerivedSql('i')} AS paid_derived, ${creditedDerivedSql('i')} AS credited_derived, c.name AS contact_name,c.email AS contact_email,c.phone AS contact_phone FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id AND c.company_id=i.company_id WHERE i.id=? AND i.company_id=?${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
     if (inv) inv = withPaymentSummary(inv);
     if (!inv) return res.status(404).json({ error: 'Invoice not found.' });
+    if (inv.status === 'void') return res.status(409).json({ error: 'This invoice is void and has no unpaid balance to remind about.' });
     const settings = await getCompanySettings(req.identity.companyId);
     const balance = Number(inv.total) - Number(inv.paid) - Number(inv.credited || 0);
     const id = randomUUID();
@@ -394,6 +410,7 @@ export function registerPhaseA(app, H) {
     let inv = (await db.execute({ sql: `SELECT i.*, ${paidDerivedSql('i')} AS paid_derived, ${creditedDerivedSql('i')} AS credited_derived FROM invoices i WHERE i.id=? AND i.company_id=?${scope.sql}`, args: [p.data.invoiceId, req.identity.companyId, ...scope.args] })).rows[0];
     if (inv) inv = withPaymentSummary(inv);
     if (!inv) return res.status(404).json({ error: 'Sale invoice not found.' });
+    if (inv.status === 'void') return res.status(409).json({ error: 'This invoice is void — collected money is already a refund payable, so a POS refund cannot be recorded against it.' });
     const amount = cents(p.data.amount);
     // inv.paid is derived net (payments - earlier refunds), so it is the cap.
     if (amount > Number(inv.paid)) return res.status(400).json({ error: 'Refund cannot exceed the amount paid less earlier refunds.' });
@@ -421,7 +438,7 @@ export function registerPhaseA(app, H) {
     if (inv) inv = withPaymentSummary(inv);
     if (!inv) return res.status(404).json({ error: 'Sale not found.' });
     const [lines, payments, refunds, settings] = await Promise.all([
-      db.execute({ sql: 'SELECT description,quantity,unit_price,line_total,tax_rate_bps,tax_amount FROM invoice_lines WHERE invoice_id=?', args: [inv.id] }),
+      db.execute({ sql: 'SELECT description,quantity,unit_price,line_total,tax_rate_bps,tax_amount,discount,product_id FROM invoice_lines WHERE invoice_id=?', args: [inv.id] }),
       db.execute({ sql: 'SELECT id,amount,method,reference,note,payment_date,created_at FROM payments WHERE invoice_id=? AND company_id=? ORDER BY created_at', args: [inv.id, req.identity.companyId] }),
       db.execute({ sql: 'SELECT amount,method,created_at FROM pos_refunds WHERE invoice_id=? AND company_id=?', args: [inv.id, req.identity.companyId] }),
       getCompanySettings(req.identity.companyId)]);
@@ -481,7 +498,8 @@ export function registerPhaseA(app, H) {
             args: [randomUUID(), req.identity.companyId, r0.product_id, r0.warehouse_id, r0.branch_id, -Number(r0.quantity), 'Reservation fulfilled', r0.reference_id || r0.id, req.identity.sub] },
           ...consumptionOps(req.identity, prod, wh, plan, { kind: 'reservation', sourceType: 'reservation', sourceId: r0.id }),
         ], 'write');
-        await fifoConsume(req.identity.companyId, r0.product_id, r0.warehouse_id, Number(r0.quantity), prod?.cost_price || 0);
+        const fulfilCost = await fifoConsume(req.identity.companyId, r0.product_id, r0.warehouse_id, Number(r0.quantity), prod?.cost_price || 0);
+        if (fulfilCost > 0) await postJournal(req.identity, { description: `Reservation fulfilled: ${prod?.name || 'stock'}`, sourceType: 'reservation_fulfil_cogs', sourceId: r0.id, lines: [{ code: '5000', debit: fulfilCost }, { code: '1200', credit: fulfilCost }] });
       }
       await db.execute({ sql: 'UPDATE stock_reservations SET status=?,resolved_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=?', args: [action === 'release' ? 'released' : 'fulfilled', r0.id, req.identity.companyId] });
       res.json({ ok: true, status: action === 'release' ? 'released' : 'fulfilled', tracking });
@@ -518,13 +536,16 @@ export function registerPhaseA(app, H) {
       ...restockOps(req.identity, prod, wh, returnPlan, { sourceType: 'customer_return', sourceId: null }),
     ], 'write');
     await addCostLayer(req.identity.companyId, prod.id, wh.id, p.data.quantity, prod.cost_price, 'customer-return');
+    const returnValue = Math.round(Number(p.data.quantity) * Number(prod.cost_price || 0));
+    if (returnValue > 0) await postJournal(req.identity, { description: `Customer return: ${prod.name}`, sourceType: 'customer_return', sourceId: prod.id, lines: [{ code: '1200', debit: returnValue }, { code: '5000', credit: returnValue }] });
     if (exchange) {
       await db.batch([
         { sql: `INSERT INTO stock_movements(id,company_id,product_id,warehouse_id,branch_id,quantity,kind,note,created_by) VALUES(?,?,?,?,?,?,'sale',?,?)`,
           args: [randomUUID(), req.identity.companyId, exchange.ex.id, wh.id, wh.branch_id, -p.data.exchangeQuantity, 'Customer exchange out', req.identity.sub] },
         ...consumptionOps(req.identity, exchange.ex, wh, exchange.plan, { kind: 'exchange', sourceType: 'customer_exchange', sourceId: null }),
       ], 'write');
-      await fifoConsume(req.identity.companyId, exchange.ex.id, wh.id, p.data.exchangeQuantity, exchange.ex.cost_price);
+      const exchangeCost = await fifoConsume(req.identity.companyId, exchange.ex.id, wh.id, p.data.exchangeQuantity, exchange.ex.cost_price);
+      if (exchangeCost > 0) await postJournal(req.identity, { description: `Customer exchange out: ${exchange.ex.name}`, sourceType: 'customer_exchange_cogs', sourceId: exchange.ex.id, lines: [{ code: '5000', debit: exchangeCost }, { code: '1200', credit: exchangeCost }] });
     }
     await audit(req.identity, 'customer_return', 'products', prod.id, `qty=${p.data.quantity} exchange=${!!exchange}`);
     res.status(201).json({ ok: true, restocked: p.data.quantity, exchanged: !!exchange,
@@ -574,9 +595,14 @@ export function registerPhaseA(app, H) {
     const supplier = (await db.execute({ sql: 'SELECT id,name FROM suppliers WHERE id=? AND company_id=?', args: [req.params.id, req.identity.companyId] })).rows[0];
     if (!supplier) return res.status(404).json({ error: 'Supplier not found.' });
     const bills = (await db.execute({ sql: 'SELECT id,number,total,paid,status,due_date,created_at FROM supplier_bills WHERE company_id=? AND supplier_id=? ORDER BY created_at', args: [req.identity.companyId, supplier.id] })).rows;
+    // Phase 1 money P0: a paid bill contributes 0 and a void bill nothing
+    // at all; only the unpaid remainder of open/partial bills is payable.
+    for (const b of bills) b.balance = ['open', 'partial'].includes(b.status) ? Math.max(0, Number(b.total) - Number(b.paid)) : 0;
     const payments = (await db.execute({ sql: `SELECT p.id,p.amount,p.method,p.reference,p.created_at,b.number AS bill_number FROM supplier_bill_payments p JOIN supplier_bills b ON b.id=p.supplier_bill_id WHERE p.company_id=? AND b.supplier_id=? ORDER BY p.created_at`, args: [req.identity.companyId, supplier.id] })).rows;
-    const billed = bills.reduce((n, b) => n + Number(b.total), 0), paid = payments.reduce((n, x) => n + Number(x.amount), 0);
-    res.json({ supplier, bills, payments, totals: { billed, paid, balance: billed - paid } });
+    const billed = bills.filter(b => b.status !== 'void').reduce((n, b) => n + Number(b.total), 0);
+    const paid = bills.filter(b => b.status !== 'void').reduce((n, b) => n + Number(b.paid), 0);
+    const balance = bills.reduce((n, b) => n + b.balance, 0);
+    res.json({ supplier, bills, payments, totals: { billed, paid, balance } });
   }));
 
   // ---------- expenses receipt ----------
@@ -605,12 +631,34 @@ export function registerPhaseA(app, H) {
           ((['asset', 'expense'].includes(a.type) ? Number(a.debit) - Number(a.credit) : Number(a.credit) - Number(a.debit)) / 100).toFixed(2)])]);
     }
     if (kind === 'ap-aging') {
-      const r = await db.execute({ sql: `SELECT b.number,s.name AS supplier,b.due_date,b.total,b.paid,(b.total-b.paid) AS balance FROM supplier_bills b JOIN suppliers s ON s.id=b.supplier_id WHERE b.company_id=? AND b.status IN ('open','partial') ORDER BY b.due_date`, args: [req.identity.companyId] });
+      const r = await db.execute({ sql: `SELECT b.number,s.name AS supplier,b.due_date,b.total,b.paid,(b.total-b.paid) AS balance FROM supplier_bills b JOIN suppliers s ON s.id=b.supplier_id AND s.company_id=b.company_id WHERE b.company_id=? AND b.status IN ('open','partial') AND b.total>b.paid ORDER BY b.due_date`, args: [req.identity.companyId] });
       return sendCsv(res, 'ap-aging.csv', [['Bill', 'Supplier', 'Due date', 'Total', 'Paid', 'Balance'], ...r.rows.map(b => [b.number, b.supplier, b.due_date || '', (b.total / 100).toFixed(2), (b.paid / 100).toFixed(2), (b.balance / 100).toFixed(2)])]);
     }
     if (kind === 'ar-aging') {
       const r = await db.execute({ sql: `SELECT i.number,c.name AS customer,i.due_date,i.total,${paidDerivedSql('i')} AS paid,${creditedDerivedSql('i')} AS credited,${pendingDerivedSql('i')} AS balance FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id WHERE i.company_id=? AND i.status!='void' AND ${pendingDerivedSql('i')}>0 ORDER BY i.due_date`, args: [req.identity.companyId] });
       return sendCsv(res, 'ar-aging.csv', [['Invoice', 'Customer', 'Due date', 'Total', 'Paid', 'Credited', 'Balance'], ...r.rows.map(b => [b.number, b.customer || '', b.due_date || '', (b.total / 100).toFixed(2), (b.paid / 100).toFixed(2), (Number(b.credited || 0) / 100).toFixed(2), (b.balance / 100).toFixed(2)])]);
+    }
+    // Phase 3: backup CSV exports of core records (company-scoped;
+    // employee ID numbers deliberately excluded).
+    const backup = {
+      'backup-contacts': ['SELECT name,email,phone,organization,city,stage,vat_number,created_at FROM contacts WHERE company_id=? ORDER BY name',
+        ['Name','Email','Phone','Organization','City','Stage','VAT number','Created']],
+      'backup-products': ['SELECT sku,name,category,sale_price,cost_price,COALESCE((SELECT SUM(quantity) FROM stock_movements WHERE company_id=products.company_id AND product_id=products.id),0) AS stock,created_at FROM products WHERE company_id=? ORDER BY name',
+        ['SKU','Name','Category','Price','Cost','Stock','Created']],
+      'backup-invoices': ['SELECT i.number,c.name AS customer,i.status,i.subtotal,i.discount,i.tax,i.total,i.due_date,i.created_at FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id WHERE i.company_id=? ORDER BY i.created_at',
+        ['Invoice','Customer','Status','Subtotal','Discount','VAT','Total','Due date','Created']],
+      'backup-expenses': ['SELECT category,memo,amount,status,occurred_on,created_at FROM expenses WHERE company_id=? ORDER BY occurred_on',
+        ['Category','Memo','Amount','Status','Date','Created']],
+      'backup-suppliers': ['SELECT name,email,phone,payment_terms,created_at FROM suppliers WHERE company_id=? ORDER BY name',
+        ['Name','Email','Phone','Payment terms','Created']],
+      'backup-employees': ['SELECT employee_code,name,email,phone,department,designation,monthly_salary,status,joined_on FROM employees WHERE company_id=? ORDER BY name',
+        ['Employee code','Name','Email','Phone','Department','Designation','Monthly salary','Status','Joined']],
+    }[kind];
+    if (backup) {
+      const r = await db.execute({ sql: backup[0], args: [req.identity.companyId] });
+      const moneyCols = new Set(['Price','Cost','Subtotal','Discount','VAT','Total','Amount','Monthly salary']);
+      return sendCsv(res, `${kind}.csv`, [backup[1], ...r.rows.map(row => Object.values(row).map((v, i) =>
+        moneyCols.has(backup[1][i]) ? (Number(v || 0) / 100).toFixed(2) : (v ?? '')))]);
     }
     return res.status(404).json({ error: 'Unknown export.' });
   }));

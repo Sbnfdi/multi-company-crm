@@ -24,7 +24,12 @@ export function persistClear() { try {
   for (const k of Object.keys(sessionStorage)) if (k.startsWith(PERSIST_PREFIX)) sessionStorage.removeItem(k);
 } catch { /* noop */ } }
 
-export const cacheKey = (userId, companyId, path) => `${userId || ''}:${companyId || ''}:${path}`;
+// Phase 1 money P0: key includes branch too — branch-scoped figures must
+// never paint from another branch/company cache entry.
+export const cacheKey = (userId, companyId, branchId, path) =>
+  path === undefined
+    ? `${userId || ''}:${companyId || ''}::${branchId || ''}`
+    : `${userId || ''}:${companyId || ''}:${branchId || ''}:${path}`;
 
 export function cacheGet(key) {
   let hit = store.get(key);
@@ -34,6 +39,7 @@ export function cacheGet(key) {
 export function cacheSet(key, value) { store.set(key, { value, at: Date.now() }); persistSet(key, value); }
 export function cacheInvalidate(prefix) {
   for (const k of store.keys()) if (k.includes(prefix)) store.delete(k);
+  for (const k of inflight.keys()) if (k.includes(prefix)) inflight.delete(k);
   try { for (const k of Object.keys(sessionStorage))
     if (k.startsWith(PERSIST_PREFIX) && k.slice(PERSIST_PREFIX.length).includes(prefix)) sessionStorage.removeItem(k);
   } catch { /* noop */ }

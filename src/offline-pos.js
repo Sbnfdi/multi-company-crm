@@ -43,6 +43,7 @@ export function validateOfflineSale(sale) {
     if (!l?.description || !String(l.description).trim()) errors.push(`Line ${i + 1} needs a description.`);
     if (!(Number(l?.quantity) > 0)) errors.push(`Line ${i + 1} quantity must be more than zero.`);
     if (!(Number(l?.unitPrice) >= 0)) errors.push(`Line ${i + 1} unit price is invalid.`);
+    if (l?.discount != null && !(Number(l.discount) >= 0)) errors.push(`Line ${i + 1} discount is invalid.`);
   }
   const tenders = Array.isArray(sale.tenders) ? sale.tenders : [];
   for (const t of tenders) {
@@ -53,6 +54,8 @@ export function validateOfflineSale(sale) {
   const mode = sale.paymentMode || 'paid';
   if (mode === 'unpaid' && tenderTotal > 0) errors.push('An unpaid sale cannot include a payment.');
   if (mode === 'partial' && tenderTotal <= 0 && !(Number(sale.paidAmount) > 0)) errors.push('Partial sale needs an amount paid now.');
+  if (sale.discount != null && !(Number(sale.discount) >= 0)) errors.push('Total discount is invalid.');
+  if (sale.deliveryCharges != null && !(Number(sale.deliveryCharges) >= 0)) errors.push('Delivery charges are invalid.');
   if (sale.expectedTotalCents != null && (!Number.isInteger(sale.expectedTotalCents) || sale.expectedTotalCents < 0)) errors.push('Expected total is invalid.');
   if (sale.installmentPlan != null) {
     const plan = sale.installmentPlan;
@@ -84,6 +87,11 @@ export function buildOfflineSale({ body, totals, contactName = '', catalogCached
     paidAmount: body.paidAmount,
     tenders: body.tenders,
     ...(body.installmentPlan ? { installmentPlan: body.installmentPlan } : {}),
+    discount: Number(body.discount || 0),
+    deliveryCharges: Number(body.deliveryCharges || 0),
+    terms: body.terms || '',
+    dueDate: body.dueDate || undefined,
+    creditLimitOverride: !!body.creditLimitOverride,
     lines: body.lines,
     expectedTotalCents: totals?.total,
     expectedTaxCents: totals?.tax,
@@ -252,7 +260,7 @@ export function receiptHtml(sale, { companyName = 'Fieldnote', currencySymbol = 
     : sale.tenders?.length ? sale.tenders.reduce((n, t) => n + Math.round(Number(t.amount) * 100), 0)
     : sale.paymentMode === 'partial' ? Math.round(Number(sale.paidAmount || 0) * 100) : total);
   const pending = Math.max(0, total - paid);
-  const lines = (sale.lines || []).map(l => `<tr><td>${esc(l.description)}${l.serialNumbers ? `<br><small>${esc([].concat(l.serialNumbers).join(', '))}</small>` : ''}</td><td style="text-align:right">${esc(l.quantity)} × ${(Number(l.unitPrice) || 0).toFixed(2)}</td><td style="text-align:right">${(Number(l.quantity) * Number(l.unitPrice)).toFixed(2)}</td></tr>`).join('');
+  const lines = (sale.lines || []).map(l => `<tr><td>${esc(l.description)}${l.serialNumbers ? `<br><small>${esc([].concat(l.serialNumbers).join(', '))}</small>` : ''}${Number(l.discount) > 0 ? `<br><small>Line discount −${Number(l.discount).toFixed(2)}</small>` : ''}</td><td style="text-align:right">${esc(l.quantity)} × ${(Number(l.unitPrice) || 0).toFixed(2)}</td><td style="text-align:right">${(Number(l.quantity) * Number(l.unitPrice) - Number(l.discount || 0)).toFixed(2)}</td></tr>`).join('');
   const exceptions = (sale.stockExceptions || []).length
     ? `<p style="border:1px dashed #b45309;padding:8px">Stock check needed: ${sale.stockExceptions.map(x => esc(x.detail || x.kind)).join(' ')}</p>` : '';
   return `<!doctype html><html><head><meta charset="utf-8"><title>Receipt ${esc(sale.invoice?.number || sale.provisionalNumber)}</title>
@@ -263,10 +271,12 @@ export function receiptHtml(sale, { companyName = 'Fieldnote', currencySymbol = 
     : `<b>Offline receipt ${esc(sale.provisionalNumber)}</b><br><small>Provisional number — the final invoice number is issued when this sale syncs.</small>`}
 <br><small>${esc(new Date(sale.soldAt).toLocaleString())} · ${esc(sale.contactName || 'Walk-in customer')}</small></p>
 <table>${lines}
+${Number(sale.discount) > 0 ? `<tr><td>Total discount</td><td></td><td style="text-align:right">−${Number(sale.discount).toFixed(2)}</td></tr>` : ''}
+${Number(sale.deliveryCharges) > 0 ? `<tr><td>Delivery charges</td><td></td><td style="text-align:right">${Number(sale.deliveryCharges).toFixed(2)}</td></tr>` : ''}
 <tr class="tot"><td>Total (incl. tax)</td><td></td><td style="text-align:right">${money(total)}</td></tr>
 <tr><td>Paid (${esc(sale.paymentMode || 'paid')}${sale.method ? ` · ${esc(sale.method)}` : ''})</td><td></td><td style="text-align:right">${money(paid)}</td></tr>
 ${pending > 0 ? `<tr><td>Pending</td><td></td><td style="text-align:right">${money(pending)}</td></tr>` : ''}
-</table>${exceptions}<p><small>Thank you.</small></p>
+</table>${sale.terms ? `<p><small>Terms: ${esc(sale.terms)}</small></p>` : ''}${exceptions}<p><small>Thank you.</small></p>
 <button onclick="window.print()">Print</button><script>window.addEventListener('load',()=>setTimeout(()=>window.print(),250))</script>
 </body></html>`;
 }

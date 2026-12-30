@@ -279,7 +279,7 @@ export function registerCommissions(app, H) {
     SELF_ROLES.includes(identity.role) ? identity.sub : null;
   const canRead = permit(...MANAGER_ROLES, ...SELF_ROLES, 'accountant', 'hr');
   const monthOf = req => {
-    const m = String(req.query.month || new Date().toISOString().slice(0, 7));
+    const m = String(req.query.month || new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Riyadh',year:'numeric',month:'2-digit'}).format(new Date()).slice(0,7));
     return /^\d{4}-(0[1-9]|1[0-2])$/.test(m) ? m : null;
   };
 

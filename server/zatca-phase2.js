@@ -158,6 +158,7 @@ function sellerFrom(row, companySettings) {
   return {
     name: companySettings.sellerLegalName || companySettings.displayName || '',
     vatNumber: companySettings.vatNumber || '',
+    crNumber: companySettings.crNumber || '',
     address: { street: row.street, buildingNumber: row.building_number, district: row.district,
       city: row.city, postalCode: row.postal_code, countrySubentity: row.country_subentity, country: 'SA' },
   };
@@ -245,7 +246,7 @@ async function generateDocument(identity, { kind, invoiceId, creditNoteId = null
         lines: lines.map(l => ({ description: l.description, quantity: Number(l.quantity),
           lineTotalCents: Number(l.line_total), taxRateBps: Number(l.tax_rate_bps || 0),
           taxAmountCents: Number(l.tax_amount || 0) })),
-        discountCents: Number(inv.discount || 0), subtotalCents: Number(inv.subtotal),
+        discountCents: Number(inv.discount || 0), deliveryCents: Number(inv.delivery_charges || 0), subtotalCents: Number(inv.subtotal),
         taxCents: Number(inv.tax || 0), totalCents: Number(inv.total) };
     } else {
       // Credit / debit note against an invoice.

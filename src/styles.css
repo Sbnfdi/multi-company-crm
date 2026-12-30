@@ -1678,3 +1678,21 @@ button.is-progress::after{content:'';position:absolute;left:0;bottom:0;height:3p
 @media(hover:none){
   .primary-action,.submit-button,.sf-cta{transform:none}
 }
+
+/* Phase 1 money P0: dashboard loading skeleton (never zero figures) */
+.stat-skeleton .skeleton-bar{display:block;border-radius:8px;background:linear-gradient(100deg,var(--line-2,#eee9dc) 40%,#fffdf9 50%,var(--line-2,#eee9dc) 60%);background-size:200% 100%;animation:list-shimmer 1.1s linear infinite}
+.stat-skeleton .skeleton-value{height:30px;width:55%;margin:10px 0 8px}
+.stat-skeleton .skeleton-note{height:14px;width:80%}
+@media (prefers-reduced-motion:reduce){.stat-skeleton .skeleton-bar{animation:none}}
+
+/* Phase 2 multi-line document editor */
+.work-modal-wide{width:min(720px,calc(100vw - 24px))}
+.line-editor{display:grid;gap:10px;margin:12px 0}
+.line-editor-head{display:flex;align-items:center;justify-content:space-between}
+.line-editor-head>span{font-size:9px;color:#4c5549;font-weight:700;letter-spacing:.4px}
+.line-row{border:1px solid var(--line-2,#e7e0cf);border-radius:12px;padding:10px 12px;background:var(--card,#fff)}
+.line-row .work-field{margin:8px 0}
+.line-row-head{display:flex;align-items:center;gap:10px}
+.line-row-head>b{font-size:10px}
+.line-row-amount{margin-left:auto;font:700 12px Manrope,sans-serif}
+.seller-warning{border:1px solid #f0d6ce;background:#fff5f2;color:#9b5345;border-radius:8px;padding:9px 11px}

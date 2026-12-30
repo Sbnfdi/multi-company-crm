@@ -6,7 +6,7 @@ import { useCallback, useEffect, useState } from 'react';
 // pending commission into payroll or mark it paid directly; sales and
 // cashier logins only ever see their own row (enforced server-side).
 
-const thisMonth = () => new Date().toISOString().slice(0, 7);
+const thisMonth = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Riyadh', year: 'numeric', month: '2-digit' }).format(new Date()).slice(0, 7);
 const today = () => new Date().toISOString().slice(0, 10);
 const MANAGERS = ['owner', 'admin', 'manager'];
 

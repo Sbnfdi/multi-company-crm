@@ -260,8 +260,9 @@ function postalAddress(addr = {}) {
     + `<cac:Country><cbc:IdentificationCode>${esc(addr.country || 'SA')}</cbc:IdentificationCode></cac:Country>`
     + '</cac:PostalAddress>';
 }
-function party({ name, vatNumber, address, registrationName }) {
+function party({ name, vatNumber, address, registrationName, crNumber }) {
   return '<cac:Party>'
+    + (crNumber ? `<cac:PartyIdentification><cbc:ID schemeID="CRN">${esc(crNumber)}</cbc:ID></cac:PartyIdentification>` : '')
     + (address ? postalAddress(address) : '')
     + (vatNumber ? `<cac:PartyTaxScheme><cbc:CompanyID>${esc(vatNumber)}</cbc:CompanyID>`
       + '<cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:PartyTaxScheme>' : '')
@@ -276,13 +277,13 @@ export function buildUblDocument(doc) {
   const {
     documentType = 'invoice', subtype = 'simplified', number, uuid,
     issueDate, issueTime, currency = 'SAR', note = '', billingReference = '',
-    icv, pih, seller, buyer, lines = [], discountCents = 0,
+    icv, pih, seller, buyer, lines = [], discountCents = 0, deliveryCents = 0,
     subtotalCents, taxCents, totalCents,
   } = doc;
   const subtypeCode = subtype === 'standard' ? '0100000' : '0200000';
   const lineExtension = lines.reduce((s, l) => s + Number(l.lineTotalCents || 0), 0);
-  const taxExclusive = subtotalCents !== undefined ? Number(subtotalCents) - Number(discountCents || 0)
-    : lineExtension - Number(discountCents || 0);
+  const taxExclusive = (subtotalCents !== undefined ? Number(subtotalCents) : lineExtension)
+    - Number(discountCents || 0) + Number(deliveryCents || 0);
   // Tax subtotals grouped by rate.
   const byRate = new Map();
   for (const l of lines) {
@@ -294,9 +295,14 @@ export function buildUblDocument(doc) {
   }
   // Document-level discount reduces the taxable base of the (single) main
   // rate group so subtotals reconcile with TaxExclusiveAmount.
-  if (discountCents && byRate.size) {
+  if ((discountCents || deliveryCents) && byRate.size) {
     const main = [...byRate.entries()].sort((a, b) => b[1].taxable - a[1].taxable)[0][1];
-    main.taxable -= Number(discountCents);
+    main.taxable += Number(deliveryCents || 0) - Number(discountCents || 0);
+    // Line tax already reflects discounts; the residual vs the document
+    // tax total is the delivery-charge VAT — keep subtotals summing to
+    // the TaxTotal amount.
+    const lineTax = [...byRate.values()].reduce((sum, v) => sum + v.tax, 0);
+    main.tax += Number(taxCents || 0) - lineTax;
   }
   const taxCategory = rateBps => rateBps > 0
     ? `<cac:TaxCategory><cbc:ID>S</cbc:ID><cbc:Percent>${(rateBps / 100).toFixed(2)}</cbc:Percent>`
@@ -324,6 +330,13 @@ export function buildUblDocument(doc) {
       + `<cac:Price><cbc:PriceAmount currencyID="${esc(currency)}">${money(unitNet)}</cbc:PriceAmount></cac:Price>`
       + '</cac:InvoiceLine>';
   }).join('');
+  const deliveryCharge = deliveryCents
+    ? '<cac:AllowanceCharge><cbc:ChargeIndicator>true</cbc:ChargeIndicator>'
+      + '<cbc:AllowanceChargeReason>Delivery charges</cbc:AllowanceChargeReason>'
+      + `<cbc:Amount currencyID="${esc(currency)}">${money(deliveryCents)}</cbc:Amount>`
+      + taxCategory(Number(lines[0]?.taxRateBps || 0))
+      + '</cac:AllowanceCharge>'
+    : '';
   const allowance = discountCents
     ? '<cac:AllowanceCharge><cbc:ChargeIndicator>false</cbc:ChargeIndicator>'
       + '<cbc:AllowanceChargeReason>Discount</cbc:AllowanceChargeReason>'
@@ -355,7 +368,7 @@ export function buildUblDocument(doc) {
     + `<!--ZATCA-QR-REFERENCE-->`
     + `<cac:AccountingSupplierParty>${party(seller)}</cac:AccountingSupplierParty>`
     + `<cac:AccountingCustomerParty>${party(buyer || {})}</cac:AccountingCustomerParty>`
-    + allowance
+    + allowance + deliveryCharge
     + '<cac:TaxTotal>'
     + `<cbc:TaxAmount currencyID="${esc(currency)}">${money(taxCents)}</cbc:TaxAmount>`
     + taxSubtotals
@@ -365,6 +378,7 @@ export function buildUblDocument(doc) {
     + `<cbc:TaxExclusiveAmount currencyID="${esc(currency)}">${money(taxExclusive)}</cbc:TaxExclusiveAmount>`
     + `<cbc:TaxInclusiveAmount currencyID="${esc(currency)}">${money(totalCents)}</cbc:TaxInclusiveAmount>`
     + (discountCents ? `<cbc:AllowanceTotalAmount currencyID="${esc(currency)}">${money(discountCents)}</cbc:AllowanceTotalAmount>` : '')
+    + (deliveryCents ? `<cbc:ChargeTotalAmount currencyID="${esc(currency)}">${money(deliveryCents)}</cbc:ChargeTotalAmount>` : '')
     + `<cbc:PayableAmount currencyID="${esc(currency)}">${money(totalCents)}</cbc:PayableAmount>`
     + '</cac:LegalMonetaryTotal>'
     + invoiceLines

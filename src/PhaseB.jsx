@@ -24,11 +24,13 @@ function useOps(req, refresh) {
   const patch = (path, body = {}) => req(path, { method: 'PATCH', body: JSON.stringify(body) });
   const del = path => req(path, { method: 'DELETE' });
   // fn may return a string to use as the message; otherwise "<label>: done".
-  async function act(labelText, fn, reload) {
-    try { const r = await fn(); setMsg(typeof r === 'string' ? r : `${labelText}: done`); await reload?.(); refresh?.(); return r; }
+  async function act(labelText, fn, reload, clearFields) {
+    try { const r = await fn(); setMsg(typeof r === 'string' ? r : `${labelText}: done`);
+      if (clearFields?.length) setForm(f => { const n = { ...f }; for (const k of clearFields) n[k] = ''; return n; });
+      await reload?.(); refresh?.(); return r; }
     catch (e) { setMsg(`${labelText}: ${e?.message || 'failed'}`); }
   }
-  return { msg, setMsg, form, set, post, patch, del, act };
+  return { msg, setMsg, form, set, setForm, post, patch, del, act };
 }
 
 function useMembers(req) {
@@ -46,7 +48,7 @@ const ContactSelect = ({ contacts, value, onChange, optional }) =>
 const MemberSelect = ({ members, value, onChange, placeholder = 'Unassigned' }) =>
   <select value={value || ''} onChange={e => onChange(e.target.value)}>
     <option value="">{placeholder}</option>
-    {(members || []).map(m => <option key={m.id} value={m.id}>{m.name} ({m.role})</option>)}
+    {(members || []).map(m => <option key={m.id} value={m.id} disabled={m.active === false}>{m.name} ({m.role}){m.active === false ? ' — inactive' : ''}</option>)}
   </select>;
 
 /* ---------------- Contracts (recurring billing) ---------------- */
@@ -96,7 +98,10 @@ export function Contracts({ req, data, money, user, refresh }) {
         <label>Start <input type="date" value={form.startDate || today()} onChange={e => set('startDate', e.target.value)} /></label>
         <label>Next billing <input type="date" value={form.nextBillingDate || ''} onChange={e => set('nextBillingDate', e.target.value)} /></label>
         <label>Renewal <input type="date" value={form.renewalDate || ''} onChange={e => set('renewalDate', e.target.value)} /></label>
-        <button className="primary-action" onClick={() => act('New contract', create, load)}>Create contract</button>
+        <button className="primary-action" onClick={() => act('New contract', create, load, ['title','amount','taxPct','nextBillingDate','renewalDate'])}>Create contract</button>
+        {Number(form.amount) > 0 && <span>{form.taxPct === '' || form.taxPct === undefined
+          ? `Amount ${money(Math.round(Number(form.amount) * 100))} + company VAT will be added on each invoice.`
+          : `Amount ${money(Math.round(Number(form.amount) * 100))} + VAT ${form.taxPct}% = ${money(Math.round(Number(form.amount) * (1 + Number(form.taxPct) / 100) * 100))} per cycle.`}</span>}
       </div>
       <div className="ops-form">
         <label>Run billing as of <input type="date" value={form.asOf || ''} onChange={e => set('asOf', e.target.value)} /></label>
@@ -105,7 +110,7 @@ export function Contracts({ req, data, money, user, refresh }) {
     </Section>
     <Section title="Contracts" sub="Pause, resume, renew or cancel recurring agreements.">
       {contracts.map(c => <Row key={c.id} main={`${c.number || ''} · ${c.title}`}
-        sub={`${c.contact_name || 'Customer'} · ${label(c.cycle)} · ${label(c.status)} · next billing ${dOnly(c.next_billing_date)} · renewal ${dOnly(c.renewal_date)}${c.last_billed_period ? ` · last billed ${c.last_billed_period}` : ''}`}
+        sub={`${c.contact_name || 'Customer'} · ${label(c.cycle)} · ${label(c.status)} · ${Number(c.tax_rate_explicit) === 1 || Number(c.tax_rate_bps) > 0 ? `VAT ${(Number(c.tax_rate_bps) / 100)}% · total incl. VAT ${money(Math.round(Number(c.amount) * (1 + Number(c.tax_rate_bps) / 10000)))}` : 'company VAT on invoice'} · next billing ${dOnly(c.next_billing_date)} · renewal ${dOnly(c.renewal_date)}${c.last_billed_period ? ` · last billed ${c.last_billed_period}` : ''}`}
         value={money(c.amount)}
         actions={<>
           {c.status === 'active' && <button className="row-action" onClick={() => transition(c, 'pause')}>Pause</button>}
@@ -490,7 +495,7 @@ export function Helpdesk({ req, data, money, user, refresh }) {
     const body = {};
     if (form.tStatus) body.status = form.tStatus;
     if (form.tPriority) body.priority = form.tPriority;
-    if (form.tAssignee !== undefined && form.tAssignee !== '') body.assigneeId = form.tAssignee;
+    if (form.tAssignee !== undefined) body.assigneeId = form.tAssignee || null;
     if (!Object.keys(body).length) return 'Update ticket: choose a status, priority or assignee first.';
     return patch(`/api/helpdesk/tickets/${ticket.id}`, body).then(() => 'Ticket updated.');
   }
@@ -512,7 +517,7 @@ export function Helpdesk({ req, data, money, user, refresh }) {
       </div>
       <div className="ops-form">
         <textarea placeholder="Description (optional)" value={form.description || ''} onChange={e => set('description', e.target.value)} />
-        <button className="primary-action" onClick={() => act('New ticket', create, load)}>Create ticket</button>
+        <button className="primary-action" onClick={() => act('New ticket', create, load, ['subject','description','category'])}>Create ticket</button>
       </div>
     </Section>
     <Section title="Tickets" sub="SLA due times shown; overdue tickets are flagged.">
@@ -547,7 +552,8 @@ export function Helpdesk({ req, data, money, user, refresh }) {
         <select value={form.tPriority || ''} onChange={e => set('tPriority', e.target.value)}>
           <option value="">Priority…</option><option value="low">Low</option><option value="normal">Normal</option>
           <option value="high">High</option><option value="urgent">Urgent</option></select>
-        <MemberSelect members={members} value={form.tAssignee} onChange={v => set('tAssignee', v)} placeholder="Assignee…" />
+        <span>Assigned to {ticket.assignee_name || 'nobody'}</span>
+        <MemberSelect members={members} value={form.tAssignee !== undefined ? form.tAssignee : (ticket.assignee_id || '')} onChange={v => set('tAssignee', v)} placeholder="Unassigned" />
         <button className="row-action" onClick={() => act('Update ticket', updateTicket, reloadAll)}>Update ticket</button>
         {ticket.status !== 'closed'
           ? <button className="primary-action" onClick={() => setTicketStatus(ticket, 'closed')}>Close ticket</button>

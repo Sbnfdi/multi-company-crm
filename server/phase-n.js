@@ -6,6 +6,7 @@
 import { db } from './db.js';
 import { effectiveModules } from './permissions.js';
 import { paidDerivedSql, pendingDerivedSql } from './payment-summary.js';
+import { inventoryStockValue } from './inventory-value.js';
 
 const num = v => Number(v || 0);
 
@@ -23,7 +24,7 @@ export function registerPhaseN(app, { auth, branchClause }) {
       const ms = branchClause(req.identity, 'm.');
 
       const empty = Promise.resolve({ rows: [] });
-      const [salesTrend, collectionsTrend, invoiceStatus, pipeline, topProducts, topCustomers, inventory, expenseTrend, expenseTotal] = await Promise.all([
+      const [salesTrend, collectionsTrend, invoiceStatus, pipeline, topProducts, topCustomers, inventory, inventoryValue, expenseTrend, expenseTotal] = await Promise.all([
         can('invoices') ? db.execute({
           sql: `SELECT substr(i.created_at,1,10) AS day, COALESCE(SUM(i.total),0) AS sales, COUNT(*) AS invoices
                 FROM invoices i WHERE i.company_id=?${is.sql} AND i.status!='void'
@@ -81,7 +82,6 @@ export function registerPhaseN(app, { auth, branchClause }) {
         can('inventory') ? db.execute({
           sql: `SELECT COUNT(*) AS products,
                        COALESCE(SUM(CASE WHEN stock.on_hand>0 THEN stock.on_hand ELSE 0 END),0) AS units,
-                       COALESCE(SUM(CASE WHEN stock.on_hand>0 THEN stock.on_hand*p.cost_price ELSE 0 END),0) AS value,
                        SUM(CASE WHEN p.reorder_point>0 AND COALESCE(stock.on_hand,0)<=p.reorder_point THEN 1 ELSE 0 END) AS low_stock
                 FROM products p
                 LEFT JOIN (SELECT m.product_id, SUM(m.quantity) AS on_hand FROM stock_movements m
@@ -89,6 +89,11 @@ export function registerPhaseN(app, { auth, branchClause }) {
                 WHERE p.company_id=? AND p.is_active=1`,
           args: [cid, ...ms.args, cid],
         }) : empty,
+        // Phase 1 money P0: dashboard stock value uses the same FIFO
+        // valuation as Reports/GL, not qty x current cost_price.
+        can('inventory')
+          ? inventoryStockValue(cid, req.identity.branchId || (['owner', 'admin'].includes(req.identity.role) ? null : '__null__'))
+          : Promise.resolve({ value: 0 }),
         can('expenses') ? db.execute({
           sql: `SELECT e.occurred_on AS day, COALESCE(SUM(e.amount),0) AS expenses
                 FROM expenses e WHERE e.company_id=?${es.sql} AND e.status IN ('approved','paid')
@@ -145,7 +150,7 @@ export function registerPhaseN(app, { auth, branchClause }) {
         topCustomers: can('invoices') ? topCustomers.rows.map(r => ({ name: r.name, invoices: num(r.invoices), total: num(r.total), pending: num(r.pending) })) : null,
         inventory: can('inventory') ? {
           products: num(inv.products), units: num(inv.units),
-          value: num(inv.value), lowStock: num(inv.low_stock),
+          value: num(inventoryValue?.value), lowStock: num(inv.low_stock),
         } : null,
         canExpenses: can('expenses'),
       });

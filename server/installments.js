@@ -566,6 +566,7 @@ export function registerInstallments(app, H) {
     const row = await planById(req.identity, req.params.id, branchClause);
     if (!row) return res.status(404).json({ error: 'Installment plan not found.' });
     if (row.status !== 'active') return res.status(409).json({ error: `This installment plan is ${row.status} and cannot take payments.` });
+    if (row.invoice_status === 'void') return res.status(409).json({ error: 'This invoice is void and cannot take payments.' });
     let amount = cents(p.data.amount);
     if (p.data.idempotencyKey) {
       const prior = (await db.execute({
