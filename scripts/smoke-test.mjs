@@ -4157,8 +4157,7 @@ try {
 
   // Sidebar accordion layout (2026-12-30, Abdullah reference): accordion
   // groups one-open + active auto-expand + remembered, company card with
-  // switch chevrons, Settings/Reports/Help quick rows, honest workspace
-  // card (real modules-on bar, no fake storage), profile footer sign-out,
+  // switch chevrons, Settings/Reports/Help quick rows, profile footer sign-out,
   // collapsed rail + mobile nav preserved, existing colours unchanged.
   check('sidebar accordion: groups one-open, active auto-expand, remembered, aria',
     wsSrc.includes('nav-group-head') && wsSrc.includes('aria-expanded={open}')
@@ -4166,12 +4165,16 @@ try {
     && settingsCss.includes('.nav-group-body{display:grid;grid-template-rows:0fr')
     && settingsCss.includes('.nav-items{') && settingsCss.includes('border-inline-start:1px solid var(--sidebar-line)'),
     'sidebar accordion');
-  check('sidebar: company card, quick rows, workspace card, profile sign-out, real badges only',
+  check('sidebar: company card, quick rows, no workspace modules card, profile sign-out, real badges only',
     wsSrc.includes('ChevronsUpDown') && wsSrc.includes('nav-quick-item')
-    && wsSrc.includes('side-workspace-card') && wsSrc.includes('modules on')
+    && !wsSrc.includes('side-workspace-card') && !wsSrc.includes('modules on')
     && wsSrc.includes('MoreHorizontal') && !wsSrc.includes('GB of')
     && wsSrc.includes("Invoices:data.invoices.filter") && wsSrc.includes('mobile-nav'),
     'sidebar cards/badges');
+  check('sidebar accordion toggle: re-click collapses, all-closed remembered, collapsed rail expands',
+    wsSrc.includes("setOpenGroup(open?'':group)") && wsSrc.includes("saved==='none'?'':saved")
+    && wsSrc.includes("openGroup||'none'") && wsSrc.includes('prevActiveRef'),
+    'sidebar accordion toggle');
 
   check('invoice view fast: prefetch on hover/touch, detail cache, instant skeleton, parallel server detail',
     wsSrc.includes('prefetchDocument') && wsSrc.includes('onTouchStart={()=>onPrefetch?.(i)}')

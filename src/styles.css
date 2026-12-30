@@ -1199,13 +1199,6 @@ label:has(>input[type=checkbox]),label:has(>input[type=radio]){cursor:pointer}
 .nav-quick-item svg{flex:none;opacity:.9}
 .nav-quick-item:hover{background:rgba(255,255,255,.06);color:#fff}
 .nav-quick-item.active{background:linear-gradient(120deg,color-mix(in srgb,var(--brand-primary) 82%,#000),color-mix(in srgb,var(--brand-primary) 58%,#1a241c));color:#fff;box-shadow:0 8px 20px -10px color-mix(in srgb,var(--brand-primary) 80%,#000)}
-.side-workspace-card{margin:14px 2px 4px;padding:13px 14px;border:1px solid var(--sidebar-line);border-radius:12px;background:rgba(255,255,255,.045)}
-.side-workspace-top{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
-.side-workspace-top b{font-size:12.5px;color:#f2f4ec}
-.side-workspace-top span{font-size:11px;color:#9aa79b;font-weight:650;white-space:nowrap}
-.side-workspace-bar{height:6px;border-radius:99px;background:rgba(255,255,255,.14);margin:10px 0 8px;overflow:hidden}
-.side-workspace-bar i{display:block;height:100%;border-radius:99px;background:var(--brand-accent);transition:width .4s var(--ease)}
-.side-workspace-card small{font-size:11px;color:#8b978c}
 .sidebar .profile{padding:10px 4px 2px;gap:10px}
 .sidebar .profile-avatar{width:34px;height:34px;font-size:11px}
 .profile-data b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -1215,12 +1208,12 @@ label:has(>input[type=checkbox]),label:has(>input[type=radio]){cursor:pointer}
 /* collapsed icon rail: group + quick icons only */
 .sidebar-collapsed .side-brand-sep,.sidebar-collapsed .side-tag,.sidebar-collapsed .side-collapse,
 .sidebar-collapsed .nav-group-head span,.sidebar-collapsed .nav-group-chevron,.sidebar-collapsed .nav-group-body,
-.sidebar-collapsed .nav-quick-item span,.sidebar-collapsed .side-workspace-card,.sidebar-collapsed .more-button{display:none}
+.sidebar-collapsed .nav-quick-item span,.sidebar-collapsed .more-button{display:none}
 .sidebar-collapsed .nav-group-head,.sidebar-collapsed .nav-quick-item{justify-content:center;padding:0}
 .sidebar-collapsed .nav-group.open>.nav-group-head:before{inset-inline-start:-10px}
 .sidebar-collapsed .side-brand{justify-content:center;padding-inline:0}
 @media (prefers-reduced-motion:reduce){
-  .nav-group-body,.nav-group-chevron,.side-workspace-bar i{transition:none}
+  .nav-group-body,.nav-group-chevron{transition:none}
 }
 
 /* Invoice view instant shell + responsive credential slip (2026-12-30) */
