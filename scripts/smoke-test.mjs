@@ -4031,6 +4031,24 @@ try {
     ebSrc.includes('onSignOut') && appSrcQ.includes('onSignOut={logout}'),
     'boundary sign-out');
 
+  // Phase Q live re-test incident (2026-12-30): opening Invoices and the
+  // POS "New counter sale" modal crashed the workspace. WorkspaceModal used
+  // `salespeople`/`online` without receiving them as props, and
+  // Invoices/Quotes/Opportunities/Inbox read `viewLoading` (only defined in
+  // the parent CRMWorkspace). Guard both paths plus a full src/ scope/TDZ
+  // audit so no undefined identifier can ship again.
+  check('workspace render: POS/invoice modal receives salespeople+online props',
+    wsSrc.includes('salespeople={salespeople} online={online}')
+    && wsSrc.includes('salespeople=[],online=true'),
+    'WorkspaceModal props');
+  check('workspace render: Invoices/Quotes/Opportunities/Inbox use own loading prop',
+    !wsSrc.slice(wsSrc.indexOf('function WorkspaceModal')).includes('loading={viewLoading}'),
+    'viewLoading leaked into child component');
+  const { auditSrc } = await import('./scope-audit.mjs');
+  const scopeIssues = auditSrc(new URL('../src', import.meta.url).pathname);
+  check('src scope/TDZ audit: no undefined identifiers, no render-time TDZ',
+    scopeIssues.length === 0, scopeIssues.join(' | '));
+
 
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }

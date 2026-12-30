@@ -214,7 +214,7 @@ export function Rentals({ req, data, money, user, refresh }) {
 /* ---------------- Campaigns ---------------- */
 
 export function Campaigns({ req, data, money, user, refresh }) {
-  const { msg, form, set, post, patch, act } = useOps(req, refresh);
+  const { msg, setMsg, form, set, post, patch, act } = useOps(req, refresh);
   const [campaigns, setCampaigns] = useState([]);
   const load = useCallback(async () => {
     const d = await req('/api/campaigns').catch(() => ({}));
