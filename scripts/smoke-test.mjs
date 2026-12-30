@@ -4176,6 +4176,13 @@ try {
     && wsSrc.includes("openGroup||'none'") && wsSrc.includes('prevActiveRef'),
     'sidebar accordion toggle');
 
+  check('sidebar polish: dark switcher popover (no white buttons), smaller modern nav text',
+    settingsCss.includes('.company-pop button{background:transparent;color:#e8ece4')
+    && settingsCss.includes('.company-pop{background:linear-gradient(180deg,#1e2a21,#17211a)')
+    && settingsCss.includes('.nav-items .nav-item{height:34px;font-size:12.5px')
+    && settingsCss.includes('.nav-group-head{height:38px;font-size:13px'),
+    'sidebar polish');
+
   check('invoice view fast: prefetch on hover/touch, detail cache, instant skeleton, parallel server detail',
     wsSrc.includes('prefetchDocument') && wsSrc.includes('onTouchStart={()=>onPrefetch?.(i)}')
     && wsSrc.includes('doc-modal-skeleton') && wsSrc.includes('docCacheRef')

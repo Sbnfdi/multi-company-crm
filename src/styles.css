@@ -1237,3 +1237,36 @@ label:has(>input[type=checkbox]),label:has(>input[type=radio]){cursor:pointer}
  .credential-actions{position:sticky;bottom:0;background:#f7f8f4;padding:10px 0 calc(4px + env(safe-area-inset-bottom));z-index:2}
  .credential-actions button{flex:1 1 40%}
 }
+
+/* Sidebar polish (2026-12-30): switcher popover matches dark sidebar
+   (buttons were white from base styles), smaller modern text sizes. */
+.org-switch{padding:9px 11px;gap:9px;transition:background .18s,border-color .18s}
+.org-switch:hover{background:rgba(255,255,255,.09);border-color:rgba(255,255,255,.16)}
+.org-switch[aria-expanded="true"]{background:rgba(255,255,255,.11);border-color:rgba(255,255,255,.2)}
+.org-switch>svg{color:#9aa79b;flex:none}
+.org-icon{width:32px;height:32px;border-radius:9px;font-size:13px;background:color-mix(in srgb,var(--brand-accent) 22%,transparent);color:var(--brand-accent)}
+.org-label b{font-size:13px;line-height:1.25}
+.org-label small{font-size:10.5px;color:#9aa79b;line-height:1.3}
+.company-pop{background:linear-gradient(180deg,#1e2a21,#17211a);border:1px solid rgba(255,255,255,.12);border-radius:14px;box-shadow:0 24px 48px -16px rgba(0,0,0,.55);padding:8px;color:#e8ece4}
+.company-pop .pop-label{color:#8b988c;font-size:9px;letter-spacing:1.6px;padding:6px 8px 6px}
+.company-pop button{background:transparent;color:#e8ece4;border-radius:10px;padding:8px;gap:10px;text-align:start;transition:background .16s}
+.company-pop button:hover{background:rgba(255,255,255,.08)}
+.company-pop button:active{background:rgba(255,255,255,.12)}
+.company-pop button b{font-size:12.5px;color:#f2f4ec;line-height:1.3}
+.company-pop button small{font-size:10.5px;color:#9aa79b;line-height:1.3}
+.company-pop button>svg{color:var(--brand-accent);flex:none}
+.company-pop .org-icon{width:28px;height:28px;border-radius:8px;font-size:12px}
+.company-pop .branch-picker{border-top:1px solid rgba(255,255,255,.09);margin-top:6px;padding-top:4px}
+.side-brand{padding-bottom:13px}
+.side-tag{font-size:11.5px}
+.nav-section{padding-top:13px}
+.nav-group-head{height:38px;font-size:13px;gap:10px;padding:0 11px;border-radius:9px}
+.nav-group-head svg,.nav-quick-item svg{width:17px;height:17px}
+.nav-items .nav-item{height:34px;font-size:12.5px;gap:9px;padding:0 9px;border-radius:8px}
+.nav-items .nav-item svg{width:16px;height:16px}
+.nav-quick{margin-top:13px;padding-top:11px}
+.nav-quick-item{height:37px;font-size:13px;gap:10px;padding:0 11px;border-radius:9px}
+.sidebar .profile{padding-top:9px}
+.sidebar .profile-avatar{width:31px;height:31px;font-size:10.5px}
+.profile-data b{font-size:12.5px}
+.profile-data small{font-size:10.5px;color:#9aa79b}
