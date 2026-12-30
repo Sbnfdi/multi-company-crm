@@ -4236,6 +4236,11 @@ try {
     && readFileSync(new URL('../src/ZatcaPhase2.jsx', import.meta.url), 'utf8').includes("confirmLabel: 'Reset onboarding', danger: true"),
     'danger dialogs');
 
+  check('inventory table: cost + selling price columns, margin, aligned numeric columns, mobile both prices',
+    wsSrc.includes('COST PRICE') && wsSrc.includes('SELLING PRICE') && wsSrc.includes('money(p.cost_price)')
+    && wsSrc.includes('inv-margin') && settingsCss.includes('.inventory-price{display:grid')
+    && settingsCss.includes('grid-template-areas:"product qty" "meta meta" "cost selling"'),
+    'inventory columns');
   const { auditSrc } = await import('./scope-audit.mjs');
   const scopeIssues = auditSrc(new URL('../src', import.meta.url).pathname);
   check('src scope/TDZ audit: no undefined identifiers, no render-time TDZ',
