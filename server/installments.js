@@ -46,6 +46,13 @@ export function scheduleDates(firstDueDate, frequency, count) {
 
 let deps = null;
 
+// Set by registerInstallments so the POS endpoint (server/index.js) can
+// create a qiston plan on the invoice a counter sale just issued, using
+// exactly the Q3 logic below. Signature:
+//   createInstallmentPlan(identity, invoiceId, data, { allowExisting })
+//   -> { plan, downPayment, sweep, existing } ; throws { status, message }
+export let createInstallmentPlan = null;
+
 const planSelect = `SELECT p.*, i.number AS invoice_number, i.status AS invoice_status, i.total AS invoice_total,
     i.currency AS invoice_currency, i.customer_phone, i.contact_id AS invoice_contact_id,
     ${paidDerivedSql('i')} AS invoice_paid, ${creditedDerivedSql('i')} AS invoice_credited,
@@ -394,33 +401,37 @@ export function registerInstallments(app, H) {
   }
 
   // Create a plan from invoice detail / POS unpaid-partial invoice.
-  app.post('/api/invoices/:id/installment-plan', auth, writers, wrap(async (req, res) => {
-    const p = createSchema.safeParse(req.body || {});
-    if (!p.success) return res.status(400).json({ error: p.error.issues[0]?.message || 'Check the installment plan details.' });
-    const invoice = await invoiceRow(req.identity, req.params.id);
-    if (!invoice) return res.status(404).json({ error: 'Invoice not found.' });
-    if (invoice.status === 'void') return res.status(409).json({ error: 'A void invoice cannot have an installment plan.' });
+  // Shared by the invoice endpoint and POS sale creation (allowExisting
+  // makes a POS idempotent retry return the plan it already created).
+  async function createPlan(identity, invoiceId, raw, { allowExisting = false } = {}) {
+    const fail = (status, message, extra = {}) => { throw Object.assign(new Error(message), { status, ...extra }); };
+    const p = createSchema.safeParse(raw || {});
+    if (!p.success) fail(400, p.error.issues[0]?.message || 'Check the installment plan details.');
+    const invoice = await invoiceRow(identity, invoiceId);
+    if (!invoice) fail(404, 'Invoice not found.');
+    if (invoice.status === 'void') fail(409, 'A void invoice cannot have an installment plan.');
     const summary = paymentSummaryFrom({ total: invoice.total, paid: invoice.paid_derived, credited: invoice.credited_derived, status: invoice.status });
-    if (summary.pending <= 0) return res.status(409).json({ error: 'This invoice is already fully paid — no balance to split into installments.' });
-    const existing = await planForInvoice(req.identity, invoice.id, branchClause, { activeOnly: true });
+    if (summary.pending <= 0) fail(409, 'This invoice is already fully paid — no balance to split into installments.');
+    const existing = await planForInvoice(identity, invoice.id, branchClause, { activeOnly: true });
     if (existing && existing.status === 'active') {
-      return res.status(409).json({ error: `Invoice ${invoice.number} already has active installment plan ${existing.number}. Cancel or reschedule it first.`, planId: existing.id });
+      if (allowExisting) return { plan: publicPlan(existing, await installmentsOf(identity.companyId, existing.id)), downPayment: null, sweep: null, existing: true };
+      fail(409, `Invoice ${invoice.number} already has active installment plan ${existing.number}. Cancel or reschedule it first.`, { planId: existing.id });
     }
     const down = cents(p.data.downPayment || 0);
     if (down >= summary.pending) {
-      return res.status(400).json({ error: 'Down payment must be less than the pending balance. Record a normal payment to settle the invoice in full.' });
+      fail(400, 'Down payment must be less than the pending balance. Record a normal payment to settle the invoice in full.');
     }
     const financed = summary.pending - down;
     if (financed < p.data.installments) {
-      return res.status(400).json({ error: 'The pending balance is too small to split into that many installments (each qist must be at least 0.01).' });
+      fail(400, 'The pending balance is too small to split into that many installments (each qist must be at least 0.01).');
     }
     if (p.data.customerPhone && !validPhone(p.data.customerPhone)) {
-      return res.status(400).json({ error: 'Enter a valid WhatsApp number with country code, or leave it blank.' });
+      fail(400, 'Enter a valid WhatsApp number with country code, or leave it blank.');
     }
     const maxRow = (await db.execute({
       sql: `SELECT COALESCE(MAX(CAST(substr(number,5) AS INTEGER)),0) AS n
         FROM installment_plans WHERE company_id=? AND number LIKE 'QST-%'`,
-      args: [req.identity.companyId],
+      args: [identity.companyId],
     })).rows[0];
     const number = `QST-${String(Number(maxRow.n || 0) + 1).padStart(5, '0')}`;
     const planId = randomUUID();
@@ -431,39 +442,52 @@ export function registerInstallments(app, H) {
         { sql: `INSERT INTO installment_plans(id,company_id,branch_id,invoice_id,contact_id,number,status,frequency,
               installment_count,first_due_date,financed_amount,down_payment,currency,note,created_by)
             VALUES(?,?,?,?,?,?,'active',?,?,?,?,?,?,?,?)`,
-          args: [planId, req.identity.companyId, invoice.branch_id || null, invoice.id, invoice.contact_id || null,
+          args: [planId, identity.companyId, invoice.branch_id || null, invoice.id, invoice.contact_id || null,
             number, p.data.frequency, p.data.installments, p.data.firstDueDate, financed, down,
-            invoice.currency, p.data.note || '', req.identity.sub] },
+            invoice.currency, p.data.note || '', identity.sub] },
         ...amounts.map((amount, i) => ({
           sql: `INSERT INTO installments(id,company_id,plan_id,invoice_id,seq,due_date,amount)
             VALUES(?,?,?,?,?,?,?)`,
-          args: [randomUUID(), req.identity.companyId, planId, invoice.id, i + 1, dates[i], amount],
+          args: [randomUUID(), identity.companyId, planId, invoice.id, i + 1, dates[i], amount],
         })),
         ...(p.data.customerPhone
           ? [{ sql: 'UPDATE invoices SET customer_phone=? WHERE id=? AND company_id=?',
-              args: [normalizePhone(p.data.customerPhone), invoice.id, req.identity.companyId] }]
+              args: [normalizePhone(p.data.customerPhone), invoice.id, identity.companyId] }]
           : []),
       ], 'write');
     } catch (e) {
       if (String(e.message || '').includes('UNIQUE')) {
-        return res.status(409).json({ error: `Invoice ${invoice.number} already has an active installment plan.` });
+        const raced = allowExisting ? await planForInvoice(identity, invoice.id, branchClause, { activeOnly: true }) : null;
+        if (raced) return { plan: publicPlan(raced, await installmentsOf(identity.companyId, raced.id)), downPayment: null, sweep: null, existing: true };
+        fail(409, `Invoice ${invoice.number} already has an active installment plan.`);
       }
       throw e;
     }
     let downPayment = null;
     if (down > 0) {
-      downPayment = await recordPayment(req.identity,
+      downPayment = await recordPayment(identity,
         { invoiceId: invoice.id, total: invoice.total, paid: invoice.paid_derived, credited: invoice.credited_derived, status: invoice.status },
         { id: planId, number }, {
         amountCents: down, method: p.data.downPaymentMethod,
         note: `Down payment · installment plan ${number}`,
       });
     }
-    await audit(req.identity, 'installment_plan_created', 'installment_plans', planId,
+    await audit(identity, 'installment_plan_created', 'installment_plans', planId,
       `${number} invoice=${invoice.number} financed=${financed} down=${down} count=${p.data.installments} ${p.data.frequency} first=${p.data.firstDueDate}`);
-    const sweep = await sweepInstallmentReminders(req.identity.companyId).catch(() => null);
-    const row = await planById(req.identity, planId, branchClause);
-    res.status(201).json({ plan: publicPlan(row, await installmentsOf(req.identity.companyId, planId)), downPayment, sweep });
+    const sweep = await sweepInstallmentReminders(identity.companyId).catch(() => null);
+    const row = await planById(identity, planId, branchClause);
+    return { plan: publicPlan(row, await installmentsOf(identity.companyId, planId)), downPayment, sweep, existing: false };
+  }
+  createInstallmentPlan = createPlan;
+
+  app.post('/api/invoices/:id/installment-plan', auth, writers, wrap(async (req, res) => {
+    try {
+      const { plan, downPayment, sweep } = await createPlan(req.identity, req.params.id, req.body || {});
+      res.status(201).json({ plan, downPayment, sweep });
+    } catch (e) {
+      if (e.status) return res.status(e.status).json({ error: e.message, ...(e.planId ? { planId: e.planId } : {}) });
+      throw e;
+    }
   }));
 
   // Plan (active, else latest) for one invoice — invoice detail panel.

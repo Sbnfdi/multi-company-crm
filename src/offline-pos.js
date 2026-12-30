@@ -54,6 +54,13 @@ export function validateOfflineSale(sale) {
   if (mode === 'unpaid' && tenderTotal > 0) errors.push('An unpaid sale cannot include a payment.');
   if (mode === 'partial' && tenderTotal <= 0 && !(Number(sale.paidAmount) > 0)) errors.push('Partial sale needs an amount paid now.');
   if (sale.expectedTotalCents != null && (!Number.isInteger(sale.expectedTotalCents) || sale.expectedTotalCents < 0)) errors.push('Expected total is invalid.');
+  if (sale.installmentPlan != null) {
+    const plan = sale.installmentPlan;
+    if (mode === 'paid') errors.push('Installments need a Partial or Unpaid sale.');
+    if (!Number.isInteger(plan.installments) || plan.installments < 2 || plan.installments > 60) errors.push('Installments must be between 2 and 60.');
+    if (!['weekly', 'monthly'].includes(plan.frequency || 'monthly')) errors.push('Installment interval must be weekly or monthly.');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(plan.firstDueDate || '')) errors.push('Installments need a first due date.');
+  }
   return { ok: errors.length === 0, errors };
 }
 
@@ -76,6 +83,7 @@ export function buildOfflineSale({ body, totals, contactName = '', catalogCached
     method: body.method || 'cash',
     paidAmount: body.paidAmount,
     tenders: body.tenders,
+    ...(body.installmentPlan ? { installmentPlan: body.installmentPlan } : {}),
     lines: body.lines,
     expectedTotalCents: totals?.total,
     expectedTaxCents: totals?.tax,

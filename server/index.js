@@ -14,7 +14,7 @@ import { registerStorefronts } from './storefronts.js';
 import { registerPhaseN } from './phase-n.js';
 import { registerPhaseL, sweepInvoiceReminders, countdownSettings, paymentDeadlineFor, normalizePhone, validPhone } from './phase-l.js';
 import { registerPhaseQ, sweepRecurringInvoices } from './phase-q.js';
-import { registerInstallments, sweepInstallmentReminders, allocatePaymentToActivePlan } from './installments.js';
+import { registerInstallments, sweepInstallmentReminders, allocatePaymentToActivePlan, createInstallmentPlan } from './installments.js';
 import { registerCommissions, resolveSalesperson } from './commissions.js';
 import { registerHrSaudi } from './hr-saudi.js';
 import { registerOnlinePayments } from './online-payments.js';
@@ -568,7 +568,7 @@ app.delete('/api/invoices/:id',auth,permit('owner','admin','manager'),async(req,
 // counter, so it is never rejected for stock/tracking/total drift — the
 // invoice + payment are recorded, stock deducts only what is on hand,
 // and every mismatch lands in pos_stock_exceptions for a manager.
-const posSaleSchema=z.object({contactId:z.string().uuid().nullable().optional(),salespersonId:z.string().uuid().nullable().optional(),customerPhone:z.string().trim().max(40).optional(),updateContactPhone:z.boolean().optional(),productId:z.string().uuid().optional(),method:z.enum(['cash','card','bank','other']).default('cash'),paymentMode:z.enum(['paid','partial','unpaid']).default('paid'),paidAmount:z.number().nonnegative().max(100000000).optional(),idempotencyKey:z.string().trim().min(8).max(120).optional(),tenders:z.array(z.object({method:z.enum(['cash','card','bank','other']),amount:z.number().positive().max(100000000)})).max(10).optional(),lines:z.array(lineSchema).min(1).max(100)});
+const posSaleSchema=z.object({contactId:z.string().uuid().nullable().optional(),salespersonId:z.string().uuid().nullable().optional(),customerPhone:z.string().trim().max(40).optional(),updateContactPhone:z.boolean().optional(),productId:z.string().uuid().optional(),method:z.enum(['cash','card','bank','other']).default('cash'),paymentMode:z.enum(['paid','partial','unpaid']).default('paid'),paidAmount:z.number().nonnegative().max(100000000).optional(),idempotencyKey:z.string().trim().min(8).max(120).optional(),tenders:z.array(z.object({method:z.enum(['cash','card','bank','other']),amount:z.number().positive().max(100000000)})).max(10).optional(),installmentPlan:z.object({installments:z.number().int().min(2).max(60),frequency:z.enum(['weekly','monthly']).default('monthly'),firstDueDate:z.string().date()}).optional(),lines:z.array(lineSchema).min(1).max(100)});
 async function recordPosSale(identity,data,options={}){
  const offline=options.offline||null;
  const extraExceptions=[...(options.extraStockExceptions||[])];
@@ -616,6 +616,14 @@ async function recordPosSale(identity,data,options={}){
   tenders=tenders.filter(t=>cents(t.amount)>0);
   tenderTotal=tenders.reduce((n,t)=>n+cents(t.amount),0);
  }
+ // Qiston from the counter: validate against the expected pending
+ // balance BEFORE creating anything, so a bad plan never leaves a
+ // sale behind without its plan (or vice versa).
+ if(data.installmentPlan){
+  if(mode==='paid')throw Object.assign(new Error('Installments need a Partial or Unpaid sale — a paid-in-full sale has no balance to split.'),{status:400});
+  const pendingExpected=expected-tenderTotal;
+  if(pendingExpected<data.installmentPlan.installments)throw Object.assign(new Error('The pending balance is too small to split into that many installments (each qist must be at least 0.01).'),{status:400});
+ }
  // createDocument deducts linked-product stock exactly once (also for a
  // zero-price sale) and honours the idempotency key on double-submit.
  const invoice=await createDocument('invoice',identity,{contactId:data.contactId,salespersonId:data.salespersonId,customerPhone:data.customerPhone,updateContactPhone:data.updateContactPhone,discount:0,dueDate:null,source:'pos',idempotencyKey:data.idempotencyKey,lines,
@@ -625,7 +633,10 @@ async function recordPosSale(identity,data,options={}){
   const cur=(await db.execute({sql:`SELECT total,status,${paidDerivedSql('invoices')} AS paid,${creditedDerivedSql('invoices')} AS credited FROM invoices WHERE id=? AND company_id=?`,args:[invoice.id,identity.companyId]})).rows[0]||invoice;
   const sum=paymentSummaryFrom(cur);
   const priorExceptions=(await db.execute({sql:'SELECT id,kind,product_id,product_name,requested_quantity,available_quantity,deducted_quantity,shortfall_quantity,detail,status FROM pos_stock_exceptions WHERE company_id=? AND invoice_id=? ORDER BY created_at',args:[identity.companyId,invoice.id]})).rows;
-  return{...invoice,paid:sum.paidSoFar,pending:sum.pending,balance:sum.pending,status:sum.status,paymentSummary:sum,source:'pos',duplicate:true,stockExceptions:priorExceptions};
+  let dupPlan=null;
+  if(data.installmentPlan&&sum.pending>0&&createInstallmentPlan){
+   try{dupPlan=(await createInstallmentPlan(identity,invoice.id,data.installmentPlan,{allowExisting:true})).plan}catch{/* plan already settled/cancelled — sale stands */}}
+  return{...invoice,paid:sum.paidSoFar,pending:sum.pending,balance:sum.pending,status:sum.status,paymentSummary:sum,source:'pos',duplicate:true,stockExceptions:priorExceptions,...(dupPlan?{installmentPlan:dupPlan}:{})};
  }
  const drawer=(await db.execute({sql:"SELECT id FROM pos_drawer_sessions WHERE company_id=? AND opened_by=? AND status='open' LIMIT 1",args:[identity.companyId,identity.sub]})).rows[0];
  const paidNow=tenderTotal,balance=total-paidNow,status=total===0||balance===0?'paid':paidNow>0?'partial':'unpaid';
@@ -639,7 +650,12 @@ async function recordPosSale(identity,data,options={}){
  if(status!=='paid')await audit(identity,'pos_unpaid_sale','invoices',invoice.id,`${invoice.number} mode=${mode} total=${total} paid=${paidNow} balance=${balance} deadline=${invoice.paymentDeadline||''}`);
  if(offline)await audit(identity,'pos_offline_sync','invoices',invoice.id,`${offline.provisionalNumber} -> ${invoice.number} soldAt=${offline.soldAt||''} exceptions=${(invoice.stockExceptions||[]).length}`);
  const saleContactName=data.contactId?((await db.execute({sql:'SELECT name FROM contacts WHERE id=? AND company_id=?',args:[data.contactId,identity.companyId]})).rows[0]?.name||'Walk-in customer'):'Walk-in customer';
- return{...invoice,contact_name:saleContactName,paid:paidNow,pending:balance,balance,status,paymentSummary:paymentSummaryFrom({total,paid:paidNow,credited:0,status}),paymentMode:mode,source:'pos'};
+ let installmentPlan=null;
+ if(data.installmentPlan&&balance>0){
+  if(!createInstallmentPlan)throw Object.assign(new Error('Installment plans are unavailable right now; the sale was recorded without a plan.'),{status:503});
+  installmentPlan=(await createInstallmentPlan(identity,invoice.id,data.installmentPlan,{allowExisting:true})).plan;
+ }
+ return{...invoice,contact_name:saleContactName,paid:paidNow,pending:balance,balance,status,paymentSummary:paymentSummaryFrom({total,paid:paidNow,credited:0,status}),paymentMode:mode,source:'pos',...(installmentPlan?{installmentPlan}:{})};
 }
 app.post('/api/pos/sales',auth,permit('owner','admin','manager','cashier'),async(req,res)=>{
  const p=posSaleSchema.safeParse(req.body);
@@ -726,7 +742,7 @@ async function syncOneOfflineSale(identity,raw){
    linkView:'Point of sale',branchId:identity.branchId||null,dedupeKey:`offline-stock:${sale.id}`}).catch(()=>{});
  }
  return{idempotencyKey:d.idempotencyKey,provisionalNumber:d.provisionalNumber,status:'synced',duplicate:!!sale.duplicate,
-  invoice:{id:sale.id,number:sale.number,total:sale.total,tax:sale.tax,paid:sale.paid,pending:sale.pending,balance:sale.balance,status:sale.status,contact_name:sale.contact_name||'Walk-in customer'},
+  invoice:{id:sale.id,number:sale.number,total:sale.total,tax:sale.tax,paid:sale.paid,pending:sale.pending,balance:sale.balance,status:sale.status,contact_name:sale.contact_name||'Walk-in customer',...(sale.installmentPlan?{installmentPlan:{id:sale.installmentPlan.id,number:sale.installmentPlan.number,installmentCount:sale.installmentPlan.installmentCount,frequency:sale.installmentPlan.frequency,firstDueDate:sale.installmentPlan.firstDueDate}}:{})},
   stockExceptions:exceptions.map(x=>({kind:x.kind,productName:x.productName||x.product_name||'',detail:x.detail,requestedQuantity:x.requestedQuantity??x.requested_quantity,availableQuantity:x.availableQuantity??x.available_quantity,deductedQuantity:x.deductedQuantity??x.deducted_quantity,shortfallQuantity:x.shortfallQuantity??x.shortfall_quantity}))};
 }
 app.post('/api/pos/offline-sync',auth,permit('owner','admin','manager','cashier'),async(req,res)=>{

@@ -1008,3 +1008,9 @@ img,svg,video,canvas{max-width:100%}
 .offline-note{border:1px dashed #d8c58a;background:#fdf6e0;border-radius:10px;padding:10px 12px}
 .offline-queue-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 @media (max-width:640px){.offline-banner{align-items:flex-start}.offline-banner .row-action{margin-left:0}}
+
+/* POS installments (qiston) toggle in the counter-sale modal */
+.pos-installments{border:1px solid var(--border,#ddd6c8);border-radius:12px;padding:4px 14px 10px;margin:12px 0;background:var(--surface,#fffdf9)}
+.pos-installments-toggle{display:flex;gap:10px;align-items:center;cursor:pointer}
+.pos-installments-toggle input{width:20px;height:20px;flex:none;accent-color:var(--green,#14532d)}
+.pos-installments-preview{margin:2px 0 4px}

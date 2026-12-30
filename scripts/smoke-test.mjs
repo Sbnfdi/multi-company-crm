@@ -2663,6 +2663,71 @@ try {
     && sSettingsUi.includes('InstallmentPlanPanel'),
     'ui audit');
 
+  // POS modal qiston (gap fix): plan created with the counter sale itself.
+  const sPosQiston = await req('/api/pos/sales', { method: 'POST', token: S, body: {
+    paymentMode: 'partial', paidAmount: 40, method: 'cash', customerPhone: '+966500000777',
+    idempotencyKey: 'pos-qiston-smoke-1',
+    installmentPlan: { installments: 3, frequency: 'monthly', firstDueDate: sDay(30) },
+    lines: [{ description: 'Washing machine', quantity: 1, unitPrice: 100 }] } });
+  check('pos-qiston: partial counter sale creates qiston plan on pending balance (60/3)',
+    sPosQiston.status === 201 && sPosQiston.data.sale.status === 'partial'
+    && sPosQiston.data.sale.pending === 6000
+    && !!sPosQiston.data.sale.installmentPlan?.number
+    && sPosQiston.data.sale.installmentPlan.financedAmount === 6000
+    && JSON.stringify(sPosQiston.data.sale.installmentPlan.installments.map(i => i.amount)) === '[2000,2000,2000]'
+    && sPosQiston.data.sale.installmentPlan.firstDueDate === sDay(30),
+    JSON.stringify(sPosQiston.data).slice(0, 300));
+  const sPosQistonRetry = await req('/api/pos/sales', { method: 'POST', token: S, body: {
+    paymentMode: 'partial', paidAmount: 40, method: 'cash', customerPhone: '+966500000777',
+    idempotencyKey: 'pos-qiston-smoke-1',
+    installmentPlan: { installments: 3, frequency: 'monthly', firstDueDate: sDay(30) },
+    lines: [{ description: 'Washing machine', quantity: 1, unitPrice: 100 }] } });
+  check('pos-qiston: idempotent retry returns same invoice + same plan, no duplicate',
+    sPosQistonRetry.status === 201 && sPosQistonRetry.data.sale.id === sPosQiston.data.sale.id
+    && sPosQistonRetry.data.sale.installmentPlan?.id === sPosQiston.data.sale.installmentPlan.id,
+    JSON.stringify(sPosQistonRetry.data.sale?.installmentPlan).slice(0, 200));
+  const sPosQistonUnpaid = await req('/api/pos/sales', { method: 'POST', token: S, body: {
+    paymentMode: 'unpaid',
+    installmentPlan: { installments: 2, frequency: 'weekly', firstDueDate: sDay(7) },
+    lines: [{ description: 'TV on qiston', quantity: 1, unitPrice: 90 }] } });
+  check('pos-qiston: unpaid counter sale splits full total into weekly qists',
+    sPosQistonUnpaid.status === 201 && sPosQistonUnpaid.data.sale.status === 'unpaid'
+    && sPosQistonUnpaid.data.sale.installmentPlan?.financedAmount === 9000
+    && sPosQistonUnpaid.data.sale.installmentPlan.frequency === 'weekly',
+    JSON.stringify(sPosQistonUnpaid.data).slice(0, 300));
+  const sPosQistonPaid = await req('/api/pos/sales', { method: 'POST', token: S, body: {
+    paymentMode: 'paid', method: 'cash',
+    installmentPlan: { installments: 2, frequency: 'weekly', firstDueDate: sDay(7) },
+    lines: [{ description: 'Paid thing qiston', quantity: 1, unitPrice: 10 }] } });
+  const sPosQistonTiny = await req('/api/pos/sales', { method: 'POST', token: S, body: {
+    paymentMode: 'unpaid',
+    installmentPlan: { installments: 60, frequency: 'monthly', firstDueDate: sDay(30) },
+    lines: [{ description: 'Tiny qiston', quantity: 1, unitPrice: 0.5 }] } });
+  check('pos-qiston: paid-in-full + too-small balance rejected before sale is created',
+    sPosQistonPaid.status === 400 && sPosQistonTiny.status === 400,
+    `${sPosQistonPaid.status}/${sPosQistonTiny.status}`);
+  const sPosQistonOffline = await req('/api/pos/offline-sync', { method: 'POST', token: S, body: { sales: [{
+    idempotencyKey: 'pos-qiston-offline-1', provisionalNumber: 'OFF-QISTON-1',
+    paymentMode: 'partial', paidAmount: 25, method: 'cash', expectedTotalCents: 10000,
+    installmentPlan: { installments: 3, frequency: 'monthly', firstDueDate: sDay(30) },
+    lines: [{ description: 'Offline fridge qiston', quantity: 1, unitPrice: 100 }] }] } });
+  const sPosQistonOffline2 = await req('/api/pos/offline-sync', { method: 'POST', token: S, body: { sales: [{
+    idempotencyKey: 'pos-qiston-offline-1', provisionalNumber: 'OFF-QISTON-1',
+    paymentMode: 'partial', paidAmount: 25, method: 'cash', expectedTotalCents: 10000,
+    installmentPlan: { installments: 3, frequency: 'monthly', firstDueDate: sDay(30) },
+    lines: [{ description: 'Offline fridge qiston', quantity: 1, unitPrice: 100 }] }] } });
+  check('pos-qiston: offline queued sale syncs with qiston plan, re-sync keeps same plan',
+    sPosQistonOffline.status === 200 && sPosQistonOffline.data.results[0].status === 'synced'
+    && !!sPosQistonOffline.data.results[0].invoice.installmentPlan?.number
+    && sPosQistonOffline2.data.results[0].invoice.installmentPlan?.number
+      === sPosQistonOffline.data.results[0].invoice.installmentPlan.number,
+    JSON.stringify(sPosQistonOffline.data).slice(0, 300));
+  check('pos-qiston: POS sale modal has explicit Installments (qiston) toggle + preview',
+    sUi.includes('Installments (qiston) — split the pending balance')
+    && sUi.includes('Number of installments') && sUi.includes('First installment due')
+    && sUi.includes('pos-installments-preview') && sUi.includes('Save sale + qiston plan'),
+    'ui audit');
+
 
   // --- Phase Q4: commissions & sales targets (company T; staff logins
   // created without signing in — the auth limiter budget is spent, and
