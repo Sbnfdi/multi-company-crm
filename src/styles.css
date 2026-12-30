@@ -571,7 +571,6 @@ button.danger,.row-action.danger{border-color:#efc9bf;background:#fdf3f0}
 .pos-unpaid-tools input[type="text"],.pos-unpaid-tools>input:not([type="checkbox"]){flex:1;min-width:200px;padding:10px 12px;border:1px solid var(--border,#ddd6c8);border-radius:12px}
 
 /* Phase M1: Paid / Pending payment summary */
-.doc-pending b{color:#9c3d27}.doc-paid-full b{color:#256b42}
 .payment-summary{margin-top:16px;padding:18px;border:1px solid #e7ebe3;border-radius:10px;background:#fbfcf9;text-align:left}
 .payment-summary-head{display:flex;justify-content:space-between;align-items:start;gap:12px}
 .payment-summary-head h3{margin:4px 0;font-size:18px}.payment-summary-head p{margin:0;font-size:12px;color:#8a5d14}

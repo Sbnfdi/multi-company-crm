@@ -121,7 +121,7 @@ export async function buildDocumentPdf({ settings, doc, lines, contactName }) {
   content += `0 0 0 rg\n`;
   text(40, 720, 16, `${doc.kindLabel} ${doc.number}`, true);
   text(40, 700, 11, `Billed to: ${contactName || 'Customer'}${doc.buyer_vat_number ? `   Buyer VAT No.: ${doc.buyer_vat_number}` : ''}`);
-  text(40, 684, 11, `Date/time: ${isoTimestamp(doc.created_at).replace('T', ' ').slice(0, 19)}   Status: ${doc.status}   Currency: ${doc.currency}${Number(doc.prices_include_vat) ? '   Prices include VAT' : ''}`);
+  text(40, 684, 11, `Date/time: ${isoTimestamp(doc.created_at).replace('T', ' ').slice(0, 19)}   Currency: ${doc.currency}${Number(doc.prices_include_vat) ? '   Prices include VAT' : ''}`);
   let y = 650;
   text(40, y, 10, 'Description', true); text(300, y, 10, 'Qty', true); text(345, y, 10, 'Unit price', true); text(425, y, 10, 'VAT', true); text(480, y, 10, 'Net amount', true); y -= 8;
   content += `0.8 0.8 0.8 RG 40 ${y} m 555 ${y} l S 0 0 0 RG\n`; y -= 18;
@@ -138,14 +138,6 @@ export async function buildDocumentPdf({ settings, doc, lines, contactName }) {
   if (Number(doc.tax) || zatcaQr) { const ratePct = (Number(doc.tax_rate_bps || 0) / 100).toFixed(2).replace(/\.00$/, '');
     text(390, y, 11, zatcaQr ? `VAT (${ratePct}%) - ZATCA` : `${settings.taxLabel || 'Tax'} (${ratePct}%)`); text(480, y, 11, money(doc.tax)); y -= 16; }
   text(390, y, 12, 'Total', true); text(480, y, 12, money(doc.total), true); y -= 16;
-  if (isInvoice && (doc.paid !== undefined || doc.paid_derived !== undefined)) {
-    const sum = paymentSummaryFrom(doc);
-    const pending = sum.pending;
-    text(390, y, 11, 'Paid so far'); text(480, y, 11, money(sum.paidSoFar)); y -= 16;
-    if (sum.credited > 0) { text(390, y, 11, 'Credit applied'); text(480, y, 11, '-' + money(sum.credited)); y -= 16; }
-    if (pending > 0) { text(390, y, 11, 'Pending balance', true); text(480, y, 11, money(pending), true); }
-    else { text(390, y, 11, 'Paid in full', true); text(480, y, 11, money(0), true); }
-  }
   if (settings.invoiceFooter) text(40, 90, 10, settings.invoiceFooter);
   // QR as vector modules, bottom-right
   const modules = qr.modules, size = modules.size, cell = 90 / size, qx = 465, qy = 40;

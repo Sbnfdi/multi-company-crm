@@ -1788,7 +1788,7 @@ try {
   const m1Portal = await req(`/api/portal/${m1PortalToken}`);
   const m1PortalInv = m1Portal.data.invoices.find(i => i.id === m1Id);
   const m1Pdf = await raw(`/api/invoices/${m1Id}/pdf`, A);
-  check('phase-m1: lists/POS/portal show Paid+Pending; overview pending+collections; PDF generated',
+  check('phase-m1: lists/POS/portal show Paid+Pending; overview pending+collections; PDF has totals/QR, no payment summary',
     !!m1Listed && m1Listed.paid === 40000 && m1Listed.pending === 60000
     && m1Listed.paymentSummary.percentPaid === 40
     && !!m1PosListed && m1PosListed.paid === 40000 && m1PosListed.pending === 60000
@@ -1797,7 +1797,12 @@ try {
     && !!m1PortalInv && m1PortalInv.paymentSummary.paidSoFar === 40000
     && m1PortalInv.paymentSummary.pending === 60000
     && m1Pdf.status === 200 && m1Pdf.buf.subarray(0, 4).toString() === '%PDF'
-    && m1Pdf.buf.toString('latin1').includes('Pending balance'),
+    && !m1Pdf.buf.toString('latin1').includes('Pending balance')
+    && !m1Pdf.buf.toString('latin1').includes('Paid so far')
+    && !m1Pdf.buf.toString('latin1').includes('Credit applied')
+    && !m1Pdf.buf.toString('latin1').includes('Paid in full')
+    && m1Pdf.buf.toString('latin1').includes('Total')
+    && /ZATCA QR|Scan to verify/.test(m1Pdf.buf.toString('latin1')),
     `${JSON.stringify(m1Listed?.paymentSummary)}/${JSON.stringify(m1Overview.data.invoiceTotals)}/${m1Pdf.status}`);
   // Drift proof: corrupt denormalized columns; derived summary must not move.
   await lDb.execute({ sql: 'UPDATE invoices SET paid=999999, credited=888888, status=? WHERE id=?', args: ['paid', m1Id] });
@@ -2722,6 +2727,21 @@ try {
     && sPosQistonOffline2.data.results[0].invoice.installmentPlan?.number
       === sPosQistonOffline.data.results[0].invoice.installmentPlan.number,
     JSON.stringify(sPosQistonOffline.data).slice(0, 300));
+  // Invoice print/PDF/receipt carry no payment summary (Abdullah
+  // 2026-12-30); Paid/Pending lives only in invoice detail/history + portal.
+  const printSrc = readFileSync(new URL('../src/CompanySettings.jsx', import.meta.url), 'utf8');
+  const sheetSrc = printSrc.slice(printSrc.indexOf('export function DocumentSheet'), printSrc.indexOf('export function PaymentSummarySection'));
+  const detailSrc = printSrc.slice(printSrc.indexOf('export function PaymentSummarySection'));
+  const receiptSrc = readFileSync(new URL('../src/PhaseA.jsx', import.meta.url), 'utf8');
+  const receiptBlock = receiptSrc.slice(receiptSrc.indexOf('print-area'), receiptSrc.indexOf('ZATCA VAT summary'));
+  check('print-clean: invoice print sheet + POS receipt have no Paid/Pending block; detail history keeps it; receipt keeps UNPAID/pay-by',
+    !/Paid so far|Pending balance|Credit applied|Paid in full|Payment countdown|Payment overdue/.test(sheetSrc)
+    && sheetSrc.includes('doc-zatca') && sheetSrc.includes('doc-total')
+    && !/Paid so far|Pending balance|Credit applied|Paid in full/.test(receiptBlock)
+    && receiptBlock.includes('UNPAID') && receiptBlock.includes('Please pay by')
+    && detailSrc.includes('Paid so far') && detailSrc.includes('Pending balance')
+    && detailSrc.includes('Payment history'),
+    'print audit');
   check('pos-qiston: POS sale modal has explicit Installments (qiston) toggle + preview',
     sUi.includes('Installments (qiston) — split the pending balance')
     && sUi.includes('Number of installments') && sUi.includes('First installment due')

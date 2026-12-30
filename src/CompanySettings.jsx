@@ -357,7 +357,7 @@ export function DocumentSheet({ kind, doc, settings, t, money, date }) {
         <div className="doc-title">
           <span>{kind === 'quote' ? t('Quote') : t('Invoice')}</span>
           <b>{doc.number}</b>
-          <small>{t('Status')}: {doc.status}</small>
+          {kind === 'quote' && <small>{t('Status')}: {doc.status}</small>}
         </div>
       </header>
       <div className="doc-meta">
@@ -395,25 +395,7 @@ export function DocumentSheet({ kind, doc, settings, t, money, date }) {
         {(Number(doc.tax) > 0 || (kind === 'invoice' && settings.zatcaEnabled !== false)) &&
           <span><small>{settings.zatcaEnabled !== false ? `VAT (${(Number(doc.tax_rate_bps || 0) / 100).toFixed(2).replace(/\.00$/, '')}%) / ضريبة القيمة المضافة` : `${settings.taxLabel || 'Tax'} (${(Number(doc.tax_rate_bps || 0) / 100).toFixed(2)}%)`}</small><b>{money(doc.tax, doc.currency)}</b></span>}
         <span className="doc-total"><small>{t('Total')} ({doc.currency})</small><b>{money(doc.total, doc.currency)}</b></span>
-        {kind === 'invoice' && (() => {
-          const paid = Number(doc.paymentSummary?.paidSoFar ?? doc.paid ?? 0);
-          const credited = Number(doc.paymentSummary?.credited ?? doc.credited ?? 0);
-          const pending = Number(doc.paymentSummary?.pending ?? Math.max(0, Number(doc.total) - paid - credited));
-          return <>
-            <span><small>Paid so far</small><b>{money(paid, doc.currency)}</b></span>
-            {credited > 0 && <span><small>Credit applied</small><b>−{money(credited, doc.currency)}</b></span>}
-            {pending > 0
-              ? <span className="doc-pending"><small>Pending balance</small><b>{money(pending, doc.currency)}</b></span>
-              : <span className="doc-paid-full"><small>Paid in full</small><b>{money(0, doc.currency)}</b></span>}
-          </>;
-        })()}
       </div>
-      {(kind === 'invoice' && doc.payment_deadline && Number(doc.total) - Number(doc.paid || 0) - Number(doc.credited || 0) > 0) && (
-        <p className="ops-msg">{new Date(doc.payment_deadline) < new Date()
-          ? `⚠ Payment overdue since ${String(doc.payment_deadline).slice(0, 10)}`
-          : `⏳ Payment countdown ends ${String(doc.payment_deadline).slice(0, 10)}`}
-          {(doc.customer_phone || doc.contact_phone) ? ` · Customer WhatsApp +${String(doc.customer_phone || doc.contact_phone).replace(/[^0-9]/g, '')}` : ' · No WhatsApp number on this invoice'}</p>
-      )}
       {kind === 'invoice' && settings.zatcaEnabled !== false && (
         <div className="doc-zatca" style={{ display: 'flex', gap: 14, alignItems: 'center', marginTop: 14 }}>
           {doc.zatca_qr_image
