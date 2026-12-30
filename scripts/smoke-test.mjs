@@ -1997,6 +1997,12 @@ try {
   check('blank-guard: boot fallback + watchdog in index.html (never empty root)',
     bHtml.includes('boot-fallback') && bHtml.includes('fieldnote-boot-retry') && bHtml.includes('Reset'),
     'index audit');
+  check('preloader: inline 3D orbit before login, min 600ms + 1200ms watchdog, reduced-motion, no Three.js',
+    bHtml.includes('id="fn-pre"') && bHtml.includes('fn-ring') && bHtml.includes('prefers-reduced-motion')
+    && bHtml.includes('__fnPreStart') && bHtml.includes('},1200)')
+    && bMain.includes('600 - (Date.now()') && bMain.includes('fn-done')
+    && !bMain.includes('three') && !bHtml.includes('OrbitalScene'),
+    'preloader audit');
   check('blank-guard: top-level RootErrorBoundary wraps App in main.jsx',
     bMain.includes('RootErrorBoundary') && bMain.includes('<App />'),
     'main audit');

@@ -21,15 +21,40 @@
          blocked on Google Fonts; display=swap keeps text visible meanwhile. -->
     <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,500;0,9..144,600;1,9..144,400;1,9..144,500&family=Manrope:wght@400;500;600;700;800&family=Noto+Naskh+Arabic:wght@400;500;600;700&family=Noto+Nastaliq+Urdu:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" data-fonts />
     <noscript><link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,500;0,9..144,600;1,9..144,400;1,9..144,500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" /></noscript>
+    <style>
+#fn-pre{position:fixed;inset:0;z-index:9999;display:grid;place-items:center;background:radial-gradient(ellipse at 50% 38%,#22382a 0%,#142019 55%,#0d1711 100%);color:#f3f5ec;font-family:system-ui,sans-serif;transition:opacity .35s ease}
+#fn-pre.fn-done{opacity:0;pointer-events:none}
+.fn-pre-in{text-align:center;perspective:700px}
+.fn-orb{position:relative;width:132px;height:132px;margin:0 auto 22px;transform-style:preserve-3d;animation:fn-float 2.6s ease-in-out infinite}
+.fn-core{position:absolute;inset:26px;border-radius:50%;background:radial-gradient(circle at 32% 28%,#e8f3d8 0%,#b9db91 26%,#6f9a5e 55%,#2e4a33 82%,#1a2c20 100%);box-shadow:inset -14px -16px 28px rgba(0,0,0,.45),inset 8px 10px 18px rgba(255,255,255,.35),0 24px 44px rgba(0,0,0,.45)}
+.fn-core:after{content:'';position:absolute;left:18%;top:12%;width:34%;height:22%;border-radius:50%;background:radial-gradient(ellipse,rgba(255,255,255,.85),transparent 70%);transform:rotate(-24deg)}
+.fn-ring{position:absolute;inset:0;border-radius:50%;border:1.5px solid rgba(197,221,169,.55);transform:rotateX(72deg) rotateZ(-18deg);animation:fn-spin 3.2s linear infinite}
+.fn-ring.r2{inset:10px;border-color:rgba(216,178,106,.5);animation-duration:4.6s;animation-direction:reverse}
+.fn-sat{position:absolute;left:50%;top:50%;width:9px;height:9px;margin:-4.5px;border-radius:50%;background:#d8b26a;box-shadow:0 0 10px rgba(216,178,106,.9)}
+.fn-ring .fn-sat{transform:translateX(65px)}
+.fn-ring.r2 .fn-sat{background:#c5dda9;box-shadow:0 0 10px rgba(197,221,169,.9);transform:translateX(-55px)}
+.fn-shadow{width:84px;height:14px;margin:-8px auto 20px;border-radius:50%;background:radial-gradient(ellipse,rgba(0,0,0,.5),transparent 70%);animation:fn-sh 2.6s ease-in-out infinite}
+.fn-word{font-size:27px;font-weight:700;letter-spacing:-1px}
+.fn-word i{font-style:normal;color:#c5dda9}
+.fn-sub{margin-top:5px;font-size:11px;letter-spacing:2.2px;color:#9db09d;text-transform:uppercase}
+.fn-bar{width:148px;height:3px;margin:20px auto 0;border-radius:3px;background:rgba(255,255,255,.14);overflow:hidden}
+.fn-bar i{display:block;height:100%;width:42%;border-radius:3px;background:linear-gradient(90deg,#8fbf74,#e6d29a);animation:fn-shim 1.05s ease-in-out infinite}
+@keyframes fn-spin{to{transform:rotateX(72deg) rotateZ(342deg)}}
+@keyframes fn-float{0%,100%{transform:translateY(0) rotateY(-7deg)}50%{transform:translateY(-9px) rotateY(7deg)}}
+@keyframes fn-sh{0%,100%{transform:scaleX(1);opacity:.75}50%{transform:scaleX(.72);opacity:.45}}
+@keyframes fn-shim{0%{transform:translateX(-110%)}100%{transform:translateX(360%)}}
+@media (prefers-reduced-motion:reduce){.fn-orb,.fn-ring,.fn-shadow,.fn-bar i{animation:none}}
+    </style>
   </head>
   <body>
+    <div id="fn-pre" role="status" aria-label="Loading Fieldnote"><div class="fn-pre-in"><div class="fn-orb" aria-hidden="true"><div class="fn-core"></div><div class="fn-ring"><span class="fn-sat"></span></div><div class="fn-ring r2"><span class="fn-sat"></span></div></div><div class="fn-shadow" aria-hidden="true"></div><div class="fn-word">fieldnote<i>.</i></div><div class="fn-sub">Opening your workspace</div><div class="fn-bar" aria-hidden="true"><i></i></div></div></div>
     <div id="root"><div id="boot-fallback" style="min-height:100vh;display:grid;place-items:center;background:#f6f4ee;color:#202920;font-family:system-ui,sans-serif;text-align:center;padding:24px"><div><div style="font-size:22px;font-weight:700">fieldnote.</div><p id="boot-msg" style="color:#6b7268">Opening your workspace…</p><p id="boot-actions" style="display:none"><button onclick="location.reload()" style="padding:12px 20px;border:0;border-radius:10px;background:#405c3d;color:#fff;font-weight:700">Reload page</button> <button onclick="try{Object.keys(localStorage).filter(k=>k.indexOf('fieldnote')===0&&k.indexOf('fieldnote-offline')!==0).forEach(k=>localStorage.removeItem(k))}catch(e){};location.reload()" style="padding:12px 20px;border:1px solid #c9cec2;border-radius:10px;background:#fff;font-weight:700">Reset &amp; reload</button></p></div></div></div>
     <script>
     // Never-blank watchdog: if the app bundle fails to load/run (stale cached
     // index pointing at a deleted chunk after a deploy, corrupt shell state),
     // the fallback above stays visible and offers recovery instead of a
     // blank cream page. One automatic cache-busting reload for asset errors.
-    (function(){var reloaded=false;try{reloaded=sessionStorage.getItem('fieldnote-boot-retry')==='1'}catch(e){}
+    (function(){window.__fnPreStart=Date.now();setTimeout(function(){var p=document.getElementById('fn-pre');if(p){p.classList.add('fn-done');setTimeout(function(){p.remove()},400)}},1200);var reloaded=false;try{reloaded=sessionStorage.getItem('fieldnote-boot-retry')==='1'}catch(e){}
     window.addEventListener('error',function(ev){var t=ev&&ev.target;if(t&&(t.tagName==='SCRIPT'||t.tagName==='LINK')&&!reloaded){try{sessionStorage.setItem('fieldnote-boot-retry','1')}catch(e){}location.replace(location.pathname+'?v='+Date.now())}},true);
     setTimeout(function(){var f=document.getElementById('boot-fallback');if(f){var m=document.getElementById('boot-msg'),a=document.getElementById('boot-actions');if(m)m.textContent='This is taking longer than usual. Your data is safe — reload to continue.';if(a)a.style.display='block'}},9000);})();
     </script>
