@@ -289,22 +289,28 @@ export function printReceipt(sale, opts) {
 }
 
 // ---- service worker registration + update prompt ----
-// Registers only in production builds on secure contexts. A waiting
-// worker is surfaced via onUpdate(applyUpdate); applyUpdate posts
-// SKIP_WAITING and reloads once the new worker controls the page —
-// activation happens only on that user tap, never automatically.
+// Registers only in production builds on secure contexts. The SW itself
+// skipWaiting+claims on install (stuck-watchdog fix 2026-12-31) so the
+// next navigation always gets the fresh shell; this page is reloaded
+// ONLY when the user taps the update prompt (applyUpdate), never by a
+// bare controllerchange — a counter sale is never interrupted, and the
+// first-install claim no longer causes a pointless reload.
 export function registerServiceWorker(onUpdate) {
   try {
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
     if (!import.meta.env?.PROD) return;
     let reloading = false;
+    let updateApplied = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (reloading) return; reloading = true; window.location.reload();
+      if (!updateApplied || reloading) return;
+      reloading = true; window.location.reload();
     });
-    navigator.serviceWorker.register('/sw.js', { scope: '/' }).then(reg => {
+    // updateViaCache 'none': sw.js is never served from HTTP cache, so a
+    // deploy's new worker is seen on the very next check.
+    navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' }).then(reg => {
       const offer = worker => {
         if (worker && navigator.serviceWorker.controller) {
-          onUpdate?.(() => worker.postMessage({ type: 'SKIP_WAITING' }));
+          onUpdate?.(() => { updateApplied = true; worker.postMessage({ type: 'SKIP_WAITING' }); });
         }
       };
       if (reg.waiting) offer(reg.waiting);
@@ -323,8 +329,14 @@ export function registerServiceWorker(onUpdate) {
           (ready.active || reg.active)?.postMessage({ type: 'CACHE_ASSETS', urls: [...new Set(urls)] });
         } catch { /* noop */ }
       }).catch(() => {});
-      // Check for a new version when the counter comes back online.
+      // Check for a new version now, when the counter comes back
+      // online, and when the tab regains focus (deploys land while a
+      // tab sits open all day).
+      reg.update().catch(() => {});
       window.addEventListener('online', () => reg.update().catch(() => {}));
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') reg.update().catch(() => {});
+      });
     }).catch(() => { /* PWA is progressive enhancement; app works without it */ });
   } catch { /* noop */ }
 }

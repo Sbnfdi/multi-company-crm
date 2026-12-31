@@ -2099,6 +2099,29 @@ try {
   check('blank-guard: top-level RootErrorBoundary wraps App in main.jsx',
     bMain.includes('RootErrorBoundary') && bMain.includes('<App />'),
     'main audit');
+  // Stuck-watchdog fix (2026-12-31): timestamped attempts (not once per
+  // session), timeout-triggered auto recovery, Reset purges SW+caches,
+  // boot success clears counters, SW skipWaiting/claim + nav timeout +
+  // network-first boot files, controllerchange reload only on user tap.
+  const bSw = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
+  const bRecovery = readFileSync(new URL('../src/boot-recovery.js', import.meta.url), 'utf8');
+  const bBoundary = readFileSync(new URL('../src/ErrorBoundary.jsx', import.meta.url), 'utf8');
+  const bOffline = readFileSync(new URL('../src/offline-pos.js', import.meta.url), 'utf8');
+  check('boot-recovery: watchdog auto-recovers (bust then SW/cache purge), reset purges, boot clears attempts',
+    bBootJs.includes('MAX_AUTO = 2') && bBootJs.includes('getRegistrations') && bBootJs.includes('caches.delete')
+    && bBootJs.includes('12000') && bBootJs.includes('navigator.onLine') && bBootJs.includes('fnv')
+    && !bBootJs.includes("location.reload()")
+    && bMain.includes('__fnBooted') && bMain.includes('clearBootAttempts')
+    && bRecovery.includes('purgeAndReload') && bRecovery.includes('10 * 60 * 1000')
+    && bBoundary.includes('purgeAndReload') && bBoundary.includes('readAttempts')
+    && !bBoundary.includes("!== '1'"),
+    'boot recovery audit');
+  check('boot-recovery: SW v3 skipWaiting/claim, nav timeout+shell fallback, boot files network-first, tap-only reload',
+    bSw.includes("SW_VERSION = 'v3'") && bSw.includes('self.skipWaiting()') && bSw.includes('clients.claim')
+    && bSw.includes('NAV_TIMEOUT_MS') && bSw.includes('AbortController')
+    && bOffline.includes("updateViaCache: 'none'") && bOffline.includes('updateApplied')
+    && bOffline.includes('visibilitychange'),
+    'sw audit');
   check('blank-guard: shell cache versioned + shape-validated, storage guarded',
     bCache.includes('SHELL_VERSION') && bCache.includes('validShell') && bCache.includes('storageGet'),
     'cache audit');
@@ -3953,14 +3976,14 @@ try {
   const q7Vercel = readFileSync(new URL('../vercel.json', import.meta.url), 'utf8');
   const q7Ws = readFileSync(new URL('../src/CRMWorkspace.jsx', import.meta.url), 'utf8');
   const q7OfflineSrc = readFileSync(new URL('../src/offline-pos.js', import.meta.url), 'utf8');
-  check('q7 PWA static: manifest+icons, SW network-first index/API-never-cached/no auto skipWaiting, update prompt, offline banner/queue/logout warning UI',
+  check('q7 PWA static: manifest+icons, SW network-first index/API-never-cached/skipWaiting-claim, update prompt, offline banner/queue/logout warning UI',
     q7Manifest.name.includes('Fieldnote') && q7Manifest.display === 'standalone' && q7Manifest.start_url === '/'
     && q7Manifest.icons.length >= 2 && q7Manifest.icons.every(i => i.type === 'image/svg+xml' && i.sizes === 'any' && readFileSync(new URL(`../public${i.src}`, import.meta.url)).length > 100)
     && q7Manifest.icons.some(i => i.purpose === 'any') && q7Manifest.icons.some(i => i.purpose === 'maskable')
     && q7Index.includes('/icons/icon.svg')
     && q7Sw.includes('fieldnote-shell-') && q7Sw.includes("request.mode === 'navigate'")
     && q7Sw.includes("url.pathname.startsWith('/api/')") && q7Sw.includes("request.method !== 'GET'")
-    && q7Sw.includes('NO self.skipWaiting') && q7Sw.includes("'SKIP_WAITING'")
+    && q7Sw.includes('self.skipWaiting()') && q7Sw.includes("'SKIP_WAITING'")
     && q7Sw.includes("url.pathname.startsWith('/assets/')")
     && q7Index.includes('rel="manifest"') && readFileSync(new URL('../public/boot-watchdog.js', import.meta.url), 'utf8').includes('fieldnote-offline')
     && q7Vercel.includes('"/sw.js"') && q7Vercel.includes('application/manifest+json')

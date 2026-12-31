@@ -1,10 +1,147 @@
 // Never-blank watchdog + preloader dismissal. External file (not inline)
 // so the Content-Security-Policy can keep script-src 'self' with no
 // unsafe-inline / hash to maintain. Loaded before the app bundle.
-    // Never-blank watchdog: if the app bundle fails to load/run (stale cached
-    // index pointing at a deleted chunk after a deploy, corrupt shell state),
-    // the fallback above stays visible and offers recovery instead of a
-    // blank cream page. One automatic cache-busting reload for asset errors.
-    (function(){window.__fnPreStart=Date.now();var rb=document.getElementById('boot-reload');if(rb)rb.addEventListener('click',function(){location.reload()});var xb=document.getElementById('boot-reset');if(xb)xb.addEventListener('click',function(){try{Object.keys(localStorage).filter(function(k){return k.indexOf('fieldnote')===0&&k.indexOf('fieldnote-offline')!==0}).forEach(function(k){localStorage.removeItem(k)})}catch(e){}location.reload()});setTimeout(function(){var p=document.getElementById('fn-pre');if(p){p.classList.add('fn-done');setTimeout(function(){p.remove()},400)}},1200);var reloaded=false;try{reloaded=sessionStorage.getItem('fieldnote-boot-retry')==='1'}catch(e){}
-    window.addEventListener('error',function(ev){var t=ev&&ev.target;if(t&&(t.tagName==='SCRIPT'||t.tagName==='LINK')&&!reloaded){try{sessionStorage.setItem('fieldnote-boot-retry','1')}catch(e){}location.replace(location.pathname+'?v='+Date.now())}},true);
-    setTimeout(function(){var f=document.getElementById('boot-fallback');if(f){var m=document.getElementById('boot-msg'),a=document.getElementById('boot-actions');if(m)m.textContent='This is taking longer than usual. Your data is safe — reload to continue.';if(a)a.style.display='block'}},9000);})();
+//
+// Boot recovery (2026-12-31 stuck-watchdog fix): the old version only
+// auto-reloaded ONCE per tab session on an asset error, and its Reset
+// button cleared localStorage but left the service worker + Cache
+// Storage untouched — so a stale shell survived every reload/reset and
+// the user sat on this screen forever. Now:
+// - Attempts are timestamped: up to 2 automatic recoveries per incident
+//   (10-minute window), then the buttons show. A successful boot clears
+//   the counter (main.jsx), so the next deploy gets fresh attempts.
+// - Recovery 1: cache-busting reload (fresh index, bypasses HTTP cache).
+// - Recovery 2 (and Reset button): full purge — unregister service
+//   workers, delete fieldnote-* caches, clear boot flags — then a
+//   cache-busting reload. Login token is kept on auto-recovery; Reset
+//   also clears fieldnote localStorage (offline queue keys preserved).
+// - The 12s timeout itself triggers recovery: if the fallback is still
+//   in the DOM, React never mounted (bundle failed/hung), which no slow
+//   API can cause — App renders its shell before any fetch resolves.
+// - Offline: never purge (the cached shell is the offline POS) and
+//   never auto-reload; just show the buttons.
+(function () {
+  window.__fnPreStart = Date.now();
+  var KEY = 'fieldnote-boot-retry';
+  var WINDOW_MS = 10 * 60 * 1000;
+  var MAX_AUTO = 2;
+  var recovering = false;
+
+  function readAttempts() {
+    try {
+      var raw = sessionStorage.getItem(KEY);
+      if (!raw) return { n: 0, t: 0 };
+      if (raw === '1') return { n: 1, t: Date.now() }; // legacy flag
+      var parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed.n !== 'number') return { n: 0, t: 0 };
+      if (Date.now() - (parsed.t || 0) > WINDOW_MS) return { n: 0, t: 0 };
+      return parsed;
+    } catch (e) { return { n: 0, t: 0 }; }
+  }
+  function writeAttempts(n) {
+    try { sessionStorage.setItem(KEY, JSON.stringify({ n: n, t: Date.now() })); } catch (e) {}
+  }
+  function bustUrl() {
+    try {
+      var url = new URL(location.href);
+      url.searchParams.set('fnv', String(Date.now()));
+      return url.pathname + url.search + url.hash;
+    } catch (e) { return location.pathname + '?fnv=' + Date.now(); }
+  }
+  function withTimeout(promise, ms) {
+    return Promise.race([
+      Promise.resolve(promise).catch(function () {}),
+      new Promise(function (resolve) { setTimeout(resolve, ms); })
+    ]);
+  }
+  function purge() {
+    var jobs = [];
+    try {
+      if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
+        jobs.push(navigator.serviceWorker.getRegistrations().then(function (regs) {
+          return Promise.all(regs.map(function (r) { return r.unregister().catch(function () {}); }));
+        }));
+      }
+    } catch (e) {}
+    try {
+      if (window.caches && caches.keys) {
+        jobs.push(caches.keys().then(function (keys) {
+          return Promise.all(keys.filter(function (k) { return k.indexOf('fieldnote-') === 0; })
+            .map(function (k) { return caches.delete(k).catch(function () {}); }));
+        }));
+      }
+    } catch (e) {}
+    return withTimeout(Promise.all(jobs), 3000);
+  }
+  function recover(fullPurge) {
+    if (recovering) return;
+    recovering = true;
+    if (fullPurge) {
+      purge().then(function () { location.replace(bustUrl()); });
+    } else {
+      location.replace(bustUrl());
+    }
+  }
+  function autoRecover() {
+    if (recovering || !navigator.onLine) return false;
+    var attempts = readAttempts();
+    if (attempts.n >= MAX_AUTO) return false;
+    writeAttempts(attempts.n + 1);
+    // First try a plain cache-bust; if that already failed once, the
+    // service worker / cache storage itself is the problem — purge it.
+    recover(attempts.n >= 1);
+    return true;
+  }
+  function showButtons() {
+    var f = document.getElementById('boot-fallback');
+    if (!f) return;
+    var m = document.getElementById('boot-msg');
+    var a = document.getElementById('boot-actions');
+    if (m) m.textContent = 'This is taking longer than usual. Your data is safe — reload to continue.';
+    if (a) a.style.display = 'block';
+  }
+
+  var rb = document.getElementById('boot-reload');
+  if (rb) rb.addEventListener('click', function () { recover(false); });
+  var xb = document.getElementById('boot-reset');
+  if (xb) xb.addEventListener('click', function () {
+    try {
+      Object.keys(localStorage)
+        .filter(function (k) { return k.indexOf('fieldnote') === 0 && k.indexOf('fieldnote-offline') !== 0; })
+        .forEach(function (k) { localStorage.removeItem(k); });
+    } catch (e) {}
+    try { sessionStorage.removeItem(KEY); sessionStorage.removeItem('fieldnote-chunk-retry'); } catch (e) {}
+    recover(true);
+  });
+
+  // Preloader force-remove: never blocks the app even if bundle is slow.
+  setTimeout(function () {
+    var p = document.getElementById('fn-pre');
+    if (p) { p.classList.add('fn-done'); setTimeout(function () { p.remove(); }, 400); }
+  },1200);
+
+  // Asset load failure (stale index -> deleted chunk after a deploy).
+  window.addEventListener('error', function (ev) {
+    var t = ev && ev.target;
+    if (t && (t.tagName === 'SCRIPT' || t.tagName === 'LINK')) {
+      if (!autoRecover()) showButtons();
+    }
+  }, true);
+  // Bundle executed but threw before mounting, or a dynamic import died.
+  function onEarlyError() {
+    if (document.getElementById('boot-fallback') && !window.__fnBooted) {
+      setTimeout(function () {
+        if (document.getElementById('boot-fallback') && !autoRecover()) showButtons();
+      }, 1500);
+    }
+  }
+  window.addEventListener('error', onEarlyError);
+  window.addEventListener('unhandledrejection', onEarlyError);
+
+  // Hung bundle (no error event at all): if React still has not mounted
+  // after 12s, recover automatically instead of waiting for a tap.
+  setTimeout(function () {
+    if (!document.getElementById('boot-fallback') || window.__fnBooted) return;
+    if (!autoRecover()) showButtons();
+  }, 12000);
+})();

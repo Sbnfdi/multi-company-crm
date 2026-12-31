@@ -1,37 +1,51 @@
 /* Fieldnote service worker (Phase Q7 offline POS PWA).
  *
- * Safety rules (blank-page lesson, 2026-12-29):
+ * Safety rules (blank-page lesson 2026-12-29, stuck-watchdog 2026-12-31):
  * - Versioned cache; bump SW_VERSION on every release that changes the
  *   shell so old caches are dropped on activate.
- * - Navigations are NETWORK-FIRST: online users always get the fresh
- *   index.html (never a stale shell pointing at deleted chunks). The
- *   last good index is kept only as an offline fallback shell.
+ * - skipWaiting + clients.claim: a new SW takes over immediately. This
+ *   does NOT reload open pages (the page only reloads on controllerchange
+ *   when the user tapped the update prompt — see offline-pos.js), so a
+ *   counter sale is never interrupted; the next navigation simply gets
+ *   the fresh shell. The old wait-for-tap policy stranded users on a
+ *   stale shell whose chunks a deploy had deleted.
+ * - Navigations are NETWORK-FIRST with a 5s timeout: online users always
+ *   get the fresh index.html (never a stale shell pointing at deleted
+ *   chunks); on network failure/timeout/5xx the last good index is the
+ *   offline fallback shell. A hung navigation fetch must never hang boot.
  * - /api/ is NEVER cached and non-GET requests are never intercepted:
  *   no stale data, no replayed writes. Offline sales queue in
  *   IndexedDB (app code), not in the service worker.
  * - Only hashed build assets (/assets/*, immutable by name) are
- *   cache-first, plus the manifest/icons. That pair (shell + its hashed
- *   assets) is always self-consistent.
- * - No skipWaiting on install: a new version waits until the user taps
- *   "Refresh" in the update prompt, so a counter sale is never
- *   interrupted mid-entry by a reload.
+ *   cache-first. Boot files (boot-watchdog.js, boot.css) and the
+ *   manifest/icons are NETWORK-FIRST with cache fallback — cache-first
+ *   boot files meant watchdog fixes never reached stuck users.
  */
-const SW_VERSION = 'v2';
+const SW_VERSION = 'v3';
 const SHELL_CACHE = `fieldnote-shell-${SW_VERSION}`;
 const ASSET_CACHE = `fieldnote-assets-${SW_VERSION}`;
 const SHELL_KEY = '/__fieldnote_shell__';
 const PRECACHE = ['/manifest.webmanifest', '/icons/icon.svg', '/boot.css', '/boot-watchdog.js'];
+const NAV_TIMEOUT_MS = 5000;
+
+function fetchWithTimeout(request, ms) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  return fetch(request, { signal: controller.signal })
+    .finally(() => clearTimeout(timer));
+}
 
 self.addEventListener('install', event => {
-  // Deliberately NO self.skipWaiting() here — see header.
   event.waitUntil((async () => {
+    // Take over immediately; open pages are not force-reloaded.
+    await self.skipWaiting();
     try {
       const assets = await caches.open(ASSET_CACHE);
       await assets.addAll(PRECACHE).catch(() => {});
       // Precache the app shell + the hashed assets this index points at,
       // so the very first offline reload already works. Online
       // navigations stay network-first; this copy is fallback-only.
-      const index = await fetch('/', { cache: 'no-store' });
+      const index = await fetchWithTimeout(new Request('/', { cache: 'no-store' }), NAV_TIMEOUT_MS);
       if (index.ok) {
         const html = await index.clone().text();
         const shell = await caches.open(SHELL_CACHE);
@@ -54,7 +68,6 @@ self.addEventListener('activate', event => {
 });
 
 self.addEventListener('message', event => {
-  // Only the in-app update prompt (user tap) may activate a waiting SW.
   if (event.data && event.data.type === 'SKIP_WAITING') self.skipWaiting();
   if (event.data && event.data.type === 'CACHE_ASSETS' && Array.isArray(event.data.urls)) {
     // The page reports the hashed chunks it actually loaded (incl. lazy
@@ -82,15 +95,19 @@ self.addEventListener('fetch', event => {
   if (url.pathname.startsWith('/api/')) return; // API: network only, never cached
 
   if (request.mode === 'navigate') {
-    // Network-first index; cache a copy as the offline shell fallback.
+    // Network-first index (5s cap); cache a copy as offline fallback.
+    // Deploy-window 5xx / hung fetch falls back to the last good shell
+    // instead of an error page or an endless boot.
     event.respondWith((async () => {
       try {
-        const fresh = await fetch(request);
+        const fresh = await fetchWithTimeout(request, NAV_TIMEOUT_MS);
         if (fresh.ok) {
           const copy = fresh.clone();
           caches.open(SHELL_CACHE).then(cache => cache.put(SHELL_KEY, copy)).catch(() => {});
+          return fresh;
         }
-        return fresh;
+        const shell = await caches.match(SHELL_KEY);
+        return shell || fresh;
       } catch {
         const shell = await caches.match(SHELL_KEY);
         if (shell) return shell;
@@ -116,15 +133,22 @@ self.addEventListener('fetch', event => {
   }
 
   if (PRECACHE.includes(url.pathname)) {
+    // Boot files / manifest / icons: network-first so fixes land
+    // immediately, cache only as offline fallback.
     event.respondWith((async () => {
-      const cached = await caches.match(request);
-      if (cached) return cached;
-      const fresh = await fetch(request);
-      if (fresh.ok) {
-        const copy = fresh.clone();
-        caches.open(ASSET_CACHE).then(cache => cache.put(request, copy)).catch(() => {});
+      try {
+        const fresh = await fetchWithTimeout(request, NAV_TIMEOUT_MS);
+        if (fresh.ok) {
+          const copy = fresh.clone();
+          caches.open(ASSET_CACHE).then(cache => cache.put(request, copy)).catch(() => {});
+          return fresh;
+        }
+        throw new Error('boot file ' + fresh.status);
+      } catch {
+        const cached = await caches.match(request);
+        if (cached) return cached;
+        return fetch(request);
       }
-      return fresh;
     })());
   }
   // Everything else: default network behaviour.

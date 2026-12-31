@@ -1,4 +1,5 @@
 import { Component, lazy } from 'react';
+import { readAttempts, writeAttempts, bustUrl, purgeAndReload, clearBootAttempts } from './boot-recovery.js';
 
 // Phase J1: a render error or a failed lazy chunk must never white-screen the
 // whole app (the Inventory blank-screen bug). Each view is wrapped in this
@@ -21,7 +22,7 @@ export class ViewErrorBoundary extends Component {
         : 'The rest of your workspace is fine and your data is safe. Try again, or pick another module from the menu.'}</p>
       <div className="view-error-actions">
         {!chunkFailed && <button type="button" className="primary-action" onClick={this.reset}>Try again</button>}
-        <button type="button" className={chunkFailed ? 'primary-action' : 'small-link'} onClick={() => window.location.reload()}>Reload page</button>
+        <button type="button" className={chunkFailed ? 'primary-action' : 'small-link'} onClick={() => window.location.replace(bustUrl())}>Reload page</button>
         {this.props.onSignOut && <button type="button" className="small-link" onClick={this.props.onSignOut}>Sign out</button>}
       </div>
     </section>;
@@ -39,13 +40,21 @@ export function lazyWithRetry(loader) {
       try { return await loader(); }
       catch (e) { lastError = e; if (attempt < 2) await new Promise(r => setTimeout(r, 350 * (attempt + 1))); }
     }
-    // Stale chunk after a deploy: one automatic cache-busting reload
-    // (guarded so it can never loop), then the boundary takes over.
+    // Stale chunk after a deploy: up to 2 automatic recoveries per
+    // 10-minute incident window (timestamped, cleared on boot — a tab
+    // open across several deploys recovers from each; the old
+    // once-per-session flag stranded users on the watchdog screen).
+    // First a cache-busting reload; if that already failed, purge the
+    // service worker + caches, which is where the stale shell lives.
     try {
-      if (sessionStorage.getItem('fieldnote-chunk-retry') !== '1') {
-        sessionStorage.setItem('fieldnote-chunk-retry', '1');
-        window.location.replace(window.location.pathname + '?v=' + Date.now());
-        return new Promise(() => {});
+      if (navigator.onLine) {
+        const attempts = readAttempts('fieldnote-chunk-retry');
+        if (attempts.n < 2) {
+          writeAttempts('fieldnote-chunk-retry', attempts.n + 1);
+          if (attempts.n >= 1) { purgeAndReload(); }
+          else window.location.replace(bustUrl());
+          return new Promise(() => {});
+        }
       }
     } catch { /* storage unavailable: fall through to boundary */ }
     throw lastError;
@@ -61,8 +70,15 @@ export class RootErrorBoundary extends Component {
   static getDerivedStateFromError(error) { return { error }; }
   componentDidCatch(error) { console.error('[fieldnote] root error:', error); }
   resetApp = () => {
-    try { Object.keys(localStorage).filter(k => k.startsWith('fieldnote')).forEach(k => localStorage.removeItem(k)); } catch { /* noop */ }
-    window.location.replace(window.location.pathname + '?v=' + Date.now());
+    // Full reset: localStorage (offline queue preserved) + SW/cache
+    // purge. Clearing storage alone left the stale shell in place.
+    try {
+      Object.keys(localStorage)
+        .filter(k => k.startsWith('fieldnote') && !k.startsWith('fieldnote-offline'))
+        .forEach(k => localStorage.removeItem(k));
+    } catch { /* noop */ }
+    clearBootAttempts();
+    purgeAndReload();
   };
   render() {
     if (!this.state.error) return this.props.children;
@@ -72,7 +88,7 @@ export class RootErrorBoundary extends Component {
         <h1 style={{ fontSize: 20 }}>Something went wrong opening the app</h1>
         <p style={{ color: '#6b7268' }}>Your data is safe. Reload to continue; if it keeps happening, reset the app data on this device and sign in again.</p>
         <p>
-          <button type="button" onClick={() => window.location.reload()} style={{ padding: '16px 24px', border: 0, borderRadius: 10, background: '#405c3d', color: '#fff', fontWeight: 700, marginRight: 8 }}>Reload page</button>
+          <button type="button" onClick={() => window.location.replace(bustUrl())} style={{ padding: '16px 24px', border: 0, borderRadius: 10, background: '#405c3d', color: '#fff', fontWeight: 700, marginRight: 8 }}>Reload page</button>
           <button type="button" onClick={this.resetApp} style={{ padding: '16px 24px', border: '1px solid #c9cec2', borderRadius: 10, background: '#fff', fontWeight: 700 }}>Reset &amp; reload</button>
         </p>
       </div>
