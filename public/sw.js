@@ -16,11 +16,11 @@
  *   "Refresh" in the update prompt, so a counter sale is never
  *   interrupted mid-entry by a reload.
  */
-const SW_VERSION = 'v1';
+const SW_VERSION = 'v2';
 const SHELL_CACHE = `fieldnote-shell-${SW_VERSION}`;
 const ASSET_CACHE = `fieldnote-assets-${SW_VERSION}`;
 const SHELL_KEY = '/__fieldnote_shell__';
-const PRECACHE = ['/manifest.webmanifest', '/icons/icon.svg'];
+const PRECACHE = ['/manifest.webmanifest', '/icons/icon.svg', '/boot.css', '/boot-watchdog.js'];
 
 self.addEventListener('install', event => {
   // Deliberately NO self.skipWaiting() here — see header.
@@ -69,9 +69,9 @@ const OFFLINE_HTML = '<!doctype html><html lang="en"><head><meta charset="utf-8"
   '<meta name="viewport" content="width=device-width, initial-scale=1"><title>Fieldnote</title></head>' +
   '<body style="min-height:100vh;display:grid;place-items:center;background:#f6f4ee;color:#202920;font-family:system-ui,sans-serif;text-align:center;padding:24px">' +
   '<div><div style="font-size:22px;font-weight:700">fieldnote.</div>' +
-  '<p style="color:#6b7268">You are offline and this device has not loaded Fieldnote yet. ' +
+  '<p style="color:#4c554a">You are offline and this device has not loaded Fieldnote yet. ' +
   'Connect to the internet once, sign in, and open Point of sale — after that, counter sales work offline.</p>' +
-  '<p><button onclick="location.reload()" style="padding:12px 20px;border:0;border-radius:10px;background:#405c3d;color:#fff;font-weight:700">Try again</button></p>' +
+  '<p><a href="/" style="display:inline-block;padding:12px 20px;border-radius:10px;background:#405c3d;color:#fff;font-weight:700;text-decoration:none">Try again</a></p>' +
   '</div></body></html>';
 
 self.addEventListener('fetch', event => {

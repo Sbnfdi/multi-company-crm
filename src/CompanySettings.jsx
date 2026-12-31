@@ -41,7 +41,7 @@ function ModuleToggles({ req, canEdit, onModules }) {
   const onCount = modules.filter(m => m.enabled).length;
   return <div>
     <p className="settings-card-note">Turn on only what your company uses ({onCount} of {modules.length} on). Disabled modules disappear from navigation and their API is blocked. Settings always stays available.</p>
-    {msg && <p className="ops-msg">{msg}</p>}
+    {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
     <div className="module-toggle-grid">
       {modules.map(m => <label key={m.key} className={`module-toggle${m.enabled ? ' is-on' : ''}`}>
         <span className="module-toggle-label">{m.label}</span>
@@ -331,7 +331,7 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
             {checkRow(!!form.pricesIncludeVat, e => set('pricesIncludeVat', e.target.checked),
               'Prices already include VAT (extract VAT from totals)')}
           </div>
-          <p className="ops-msg">Every new invoice (manual, POS, contract, rental, quote conversion) automatically adds VAT and prints the ZATCA QR code. VAT collected is tracked as payable in the ledger (account 2100) and in the VAT summary — it is not sent to ZATCA automatically; your company files and pays it through the ZATCA portal. Until Phase 2 onboarding below is complete this is ZATCA Phase 1 (QR generation) and invoices are not sent to ZATCA; after the production CSID is active, Phase 2 Fatoora clearance (B2B) / reporting (B2C) applies. Turn this off only if the company is not Saudi VAT-registered.</p>
+          <p className="ops-msg" role="status" aria-live="polite">Every new invoice (manual, POS, contract, rental, quote conversion) automatically adds VAT and prints the ZATCA QR code. VAT collected is tracked as payable in the ledger (account 2100) and in the VAT summary — it is not sent to ZATCA automatically; your company files and pays it through the ZATCA portal. Until Phase 2 onboarding below is complete this is ZATCA Phase 1 (QR generation) and invoices are not sent to ZATCA; after the production CSID is active, Phase 2 Fatoora clearance (B2B) / reporting (B2C) applies. Turn this off only if the company is not Saudi VAT-registered.</p>
         </>}
         <label className="work-field"><span>Default tax rate % (when ZATCA VAT is off)</span>
           <input type="number" min="0" max="100" step="0.01" value={Number(form.taxRateBps || 0) / 100}
@@ -386,7 +386,7 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
                 onChange={e => set('paymentRepeatMax', Math.max(0, Number(e.target.value || 0)))} />
             </label>
           </div>
-          <p className="ops-msg">The countdown starts when the invoice is issued (or on its due date if that is later). Each invoice saves the customer WhatsApp number entered on it, so the automatic reminder goes to that same number. When time runs out unpaid, the team gets an inbox alert; if WhatsApp is connected in Integrations and the invoice has a number, the customer is messaged automatically. Changing these settings affects new invoices — use the button below to re-apply to existing unpaid invoices.</p>
+          <p className="ops-msg" role="status" aria-live="polite">The countdown starts when the invoice is issued (or on its due date if that is later). Each invoice saves the customer WhatsApp number entered on it, so the automatic reminder goes to that same number. When time runs out unpaid, the team gets an inbox alert; if WhatsApp is connected in Integrations and the invoice has a number, the customer is messaged automatically. Changing these settings affects new invoices — use the button below to re-apply to existing unpaid invoices.</p>
           {canEdit && <button type="button" className="row-action settings-inline-action" onClick={async () => {
             try { const d = await req('/api/payment-reminders/recalc', { method: 'POST', body: '{}' }); setSaved(true); setError(''); await alertDialog({ title: 'Countdown re-applied', message: `Countdown re-applied to ${d.updated} unpaid invoice(s).` }); }
             catch (e) { setError(e.message || 'Could not re-apply the countdown.'); }
@@ -417,7 +417,7 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
       content: formCard(<>
         {checkRow(form.expiredStockBlocked !== false, e => set('expiredStockBlocked', e.target.checked),
           'Block expired batch stock from sale (recommended)')}
-        <p className="ops-msg">Products can be tracked by serial number (one unique serial per unit, chosen at sale) or by batch/lot with an expiry date (sold FEFO — earliest expiry first). Expiry alerts appear on the dashboard and in Inventory at 30 days, 7 days and when expired. With blocking on, expired batches cannot be sold on invoices or POS; turn it off only if you deliberately sell short-dated/expired goods. Expired stock can still be adjusted out (write-off) either way.</p>
+        <p className="ops-msg" role="status" aria-live="polite">Products can be tracked by serial number (one unique serial per unit, chosen at sale) or by batch/lot with an expiry date (sold FEFO — earliest expiry first). Expiry alerts appear on the dashboard and in Inventory at 30 days, 7 days and when expired. With blocking on, expired batches cannot be sold on invoices or POS; turn it off only if you deliberately sell short-dated/expired goods. Expired stock can still be adjusted out (write-off) either way.</p>
       </>),
     },
     {
@@ -723,7 +723,7 @@ export function PaymentSummarySection({ doc, money, req, canPay, onChanged, user
               <input value={form.note} onChange={e => setForm({ ...form, note: e.target.value })} placeholder="Optional note" />
             </label>
           </div>
-          {msg && <p className="ops-msg">{msg}</p>}
+          {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
           <button className="primary-action" disabled={busy}>{busy ? 'Recording…' : 'Record payment'}</button>
         </form>
       )}
@@ -757,8 +757,8 @@ export function PaymentSummarySection({ doc, money, req, canPay, onChanged, user
             }}>Delete invoice</button>)}
         </div>
       )}
-      {current.status === 'void' && <p className="ops-msg">This invoice is void. Stock and journal entries were reversed; it no longer counts in totals.</p>}
-      {msg && !(canPay && req && sum.pending > 0) && <p className="ops-msg">{msg}</p>}
+      {current.status === 'void' && <p className="ops-msg" role="status" aria-live="polite">This invoice is void. Stock and journal entries were reversed; it no longer counts in totals.</p>}
+      {msg && !(canPay && req && sum.pending > 0) && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
       {req && <InvoicePaymentLinkPanel doc={current} req={req} money={money} />}
     </section>
   );
@@ -799,13 +799,13 @@ export function DocumentPreview({ kind, doc, settings, t, money, date, onClose, 
   if (!current) return null;
   return (
     <div className="modal-scrim doc-scrim" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="doc-modal">
+      <div className="doc-modal" role="dialog" aria-modal="true" aria-label="Document preview" onKeyDown={e => { if (e.key === 'Escape') onClose(); }}>
         <div className="doc-modal-actions">
           <button className="primary-action" onClick={() => window.print()}><Printer size={15} />{t('Print')}</button>
           {token && current.id && <button className="quiet-action" onClick={() => downloadAuthed(token, `/api/${kind === 'quote' ? 'quotes' : 'invoices'}/${current.id}/pdf`, `${current.number}.pdf`)}><Download size={15} />PDF</button>}
           <button className="quiet-action" onClick={onClose}><X size={15} />{t('Close')}</button>
         </div>
-        {current._loading && <p className="ops-msg" role="status">Loading full {kind} details…</p>}
+        {current._loading && <p className="ops-msg" role="status" aria-live="polite">Loading full {kind} details…</p>}
         {current._error && <p className="form-error">Could not load full details: {current._error}</p>}
         <div className="print-area">
           <DocumentSheet kind={kind} doc={current} settings={settings} t={t} money={money} date={date} />

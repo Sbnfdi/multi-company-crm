@@ -14,12 +14,18 @@ export { MODULES, moduleEnabled };
 const cents = n => Math.round(Number((Number(n) * 100).toFixed(6))); // 2dp money, float-safe
 const today = () => new Date().toISOString().slice(0, 10);
 const addDays = (dateStr, days) => { const d = new Date(`${dateStr}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10); };
-function addCycle(dateStr, cycle) {
-  const d = new Date(`${dateStr}T00:00:00Z`);
-  if (cycle === 'monthly') d.setUTCMonth(d.getUTCMonth() + 1);
-  else if (cycle === 'quarterly') d.setUTCMonth(d.getUTCMonth() + 3);
-  else d.setUTCFullYear(d.getUTCFullYear() + 1);
-  return d.toISOString().slice(0, 10);
+function addCycle(dateStr, cycle, anchorDay = null) {
+  // Month-end anchor clamp: 31 Jan monthly -> 28/29 Feb -> 31 Mar (the
+  // anchor day is preserved, clamped to each month's length), never
+  // overflowing into the next month (31 Jan + 1 month != 3 Mar).
+  const months = cycle === 'monthly' ? 1 : cycle === 'quarterly' ? 3 : 12;
+  const [y, m] = dateStr.split('-').map(Number);
+  const anchor = anchorDay || Number(dateStr.slice(8, 10));
+  const total = (y * 12 + (m - 1)) + months;
+  const ny = Math.floor(total / 12), nm = (total % 12) + 1;
+  const lastDay = new Date(Date.UTC(ny, nm, 0)).getUTCDate();
+  const day = Math.min(anchor, lastDay);
+  return `${ny}-${String(nm).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 const merge = (tpl, vars) => String(tpl || '').replace(/\{\{\s*(\w+)\s*\}\}/g, (_, k) => vars[k] ?? '');
 
@@ -31,7 +37,7 @@ export function registerPhaseB(app, H) {
   const guard = key => async (req, res, next) => {
     try { if (await moduleEnabled(req.identity.companyId, key)) return next();
       return res.status(403).json({ error: 'This module is turned off for your company. An admin can enable it in Settings.' });
-    } catch { next(); }
+    } catch (e) { console.error('module guard failed', e); return res.status(503).json({ error: 'Access check failed. Please try again in a moment.' }); }
   };
   const writers = permit('owner', 'admin', 'manager', 'sales', 'member');
   const managers = permit('owner', 'admin', 'manager');
@@ -147,6 +153,7 @@ export function registerPhaseB(app, H) {
       // Catch up every elapsed period, but each period bills at most once:
       // contract_billing_runs has UNIQUE(company,contract,period).
       let periodStart = c.next_billing_date, guardCount = 0;
+      const anchorDay = Number(String(c.next_billing_date).slice(8, 10)) || null;
       while (periodStart <= asOf && guardCount++ < 60) {
         const period = `${periodStart}:${c.cycle}`;
         const claim = await db.execute({ sql: 'INSERT OR IGNORE INTO contract_billing_runs(id,company_id,contract_id,period) VALUES(?,?,?,?)',
@@ -168,7 +175,7 @@ export function registerPhaseB(app, H) {
             body: `Hello ${c.contact_name || 'customer'}, invoice ${invoice.number} for your ${c.cycle} contract "${c.title}" is ready.`,
             kind: 'contract_invoice', referenceId: invoice.id, contactId: c.contact_id, dedupeKey: `contract:${c.id}:${period}` });
         }
-        periodStart = addCycle(periodStart, c.cycle);
+        periodStart = addCycle(periodStart, c.cycle, anchorDay);
       }
       await db.execute({ sql: 'UPDATE contracts SET next_billing_date=?,last_billed_period=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=?',
         args: [periodStart, c.next_billing_date, c.id, req.identity.companyId] });
@@ -375,11 +382,20 @@ export function registerPhaseB(app, H) {
       note: 'Messages are queued as pending_provider until an email/SMS/WhatsApp provider is connected.' });
   }));
   app.post('/api/campaigns/:id/cancel', auth, guard('campaigns'), managers, wrap(async (req, res) => {
-    const scope = branchClause(req.identity);
-    const r = await db.execute({ sql: `UPDATE campaigns SET status='cancelled' WHERE id=? AND company_id=?${scope.sql}`,
-      args: [req.params.id, req.identity.companyId, ...scope.args] });
-    if (!r.rowsAffected) return res.status(404).json({ error: 'Campaign not found.' });
-    res.json({ ok: true });
+    const scope = branchClause(req.identity, 'c.');
+    const cur = (await db.execute({ sql: `SELECT * FROM campaigns c WHERE c.id=? AND c.company_id=?${scope.sql}`,
+      args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
+    if (!cur) return res.status(404).json({ error: 'Campaign not found.' });
+    if (cur.status === 'cancelled') return res.json({ ok: true, status: 'cancelled' });
+    // Once queued/sent it cannot be un-sent by cancelling the record.
+    const sent = Number((await db.execute({ sql: "SELECT COUNT(*) AS n FROM delivery_queue WHERE company_id=? AND campaign_id=? AND status='sent'",
+      args: [req.identity.companyId, cur.id] })).rows[0].n);
+    if (cur.status === 'queued' || cur.sent_at || sent > 0)
+      return res.status(409).json({ error: 'This campaign has already been queued/sent and cannot be cancelled.' });
+    await db.execute({ sql: `UPDATE campaigns SET status='cancelled' WHERE id=? AND company_id=? AND status='draft'`,
+      args: [cur.id, req.identity.companyId] });
+    await audit(req.identity, 'campaign_cancelled', 'campaigns', cur.id, '');
+    res.json({ ok: true, status: 'cancelled' });
   }));
 
   // ---------- Module 9: follow-up automation ----------
@@ -655,15 +671,19 @@ export function registerPhaseB(app, H) {
     const id = randomUUID();
     await db.execute({ sql: 'INSERT INTO ticket_replies(id,company_id,ticket_id,author_id,visibility,body) VALUES(?,?,?,?,?,?)',
       args: [id, req.identity.companyId, ticket.id, req.identity.sub, p.data.visibility, p.data.body] });
-    await db.execute({ sql: 'UPDATE helpdesk_tickets SET updated_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=?',
+    // A reply on a resolved/closed ticket reopens it — otherwise the
+    // conversation continues on a ticket nobody is watching.
+    const reopened = ['resolved', 'closed'].includes(ticket.status);
+    await db.execute({ sql: `UPDATE helpdesk_tickets SET updated_at=CURRENT_TIMESTAMP${reopened ? ",status='open',resolved_at=NULL" : ''} WHERE id=? AND company_id=?`,
       args: [ticket.id, req.identity.companyId] });
+    if (reopened) await audit(req.identity, 'ticket_reopened', 'helpdesk_tickets', ticket.id, `reply on ${ticket.status} ticket`);
     if (p.data.visibility === 'public' && ticket.contact_id) {
       const c = await db.execute({ sql: 'SELECT email FROM contacts WHERE id=? AND company_id=?', args: [ticket.contact_id, req.identity.companyId] });
       if (c.rows[0]?.email) await queueDelivery(req.identity, { channel: 'email', recipient: c.rows[0].email,
         subject: `Re: ${ticket.subject} (${ticket.number})`, body: p.data.body, kind: 'ticket_reply',
         referenceId: ticket.id, contactId: ticket.contact_id, dedupeKey: `ticket-reply:${id}` });
     }
-    res.status(201).json({ reply: { id, body: p.data.body, visibility: p.data.visibility } });
+    res.status(201).json({ reply: { id, body: p.data.body, visibility: p.data.visibility }, ticketStatus: reopened ? 'open' : ticket.status, reopened });
   }));
   app.patch('/api/helpdesk/tickets/:id', auth, guard('helpdesk'), writers, wrap(async (req, res) => {
     const ticket = await loadTicket(req);

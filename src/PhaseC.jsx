@@ -34,7 +34,7 @@ function useMembers(req) {
   return members;
 }
 const MemberSelect = ({ members, value, onChange, placeholder = 'No linked account' }) =>
-  <select value={value || ''} onChange={e => onChange(e.target.value)}>
+  <select value={value || ''} onChange={e => onChange(e.target.value)} aria-label={placeholder}>
     <option value="">{placeholder}</option>
     {(members || []).map(m => <option key={m.id} value={m.id}>{m.name} ({m.role})</option>)}
   </select>;
@@ -57,34 +57,34 @@ export function Employees({ req, money, refresh, t = x => x, user = {} }) {
     setLeave(lr.leaveRequests || []); setSummary(att.summary || []); setExpiryAlerts(ex.alerts || []); setLoaded(true);
   }, [req]);
   useEffect(() => { load(); }, [load]);
-  const empSelect = (key = 'employeeId') => <select value={form[key] || ''} onChange={e => set(key, e.target.value)}>
+  const empSelect = (key = 'employeeId') => <select value={form[key] || ''} onChange={e => set(key, e.target.value)} aria-label="Choose employee">
     <option value="">Choose employee…</option>{employees.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}</select>;
   return <div className="ops-grid">
-    {msg && <p className="ops-msg">{msg}</p>}
+    {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
     <HrExpiryBanner alerts={expiryAlerts} />
     <Section title={t('Employees')} sub="Directory with Saudi HR details: employee code, Iqama/passport/contract expiry (90/30/7-day alerts), nationality and housing allowance. ID numbers are masked in this list; HR/admin see full numbers in Details.">
       <div className="ops-form">
-        <input placeholder="Full name" value={form.name || ''} onChange={e => set('name', e.target.value)} />
-        <input placeholder="Email" value={form.email || ''} onChange={e => set('email', e.target.value)} />
-        <input placeholder="Phone (+966 5x xxx xxxx)" value={form.phone || ''} onChange={e => set('phone', e.target.value)} />
-        <input placeholder="IBAN (for WPS salary file)" value={form.iban || ''} onChange={e => set('iban', e.target.value)} />
-        <input placeholder="Department" value={form.department || ''} onChange={e => set('department', e.target.value)} />
-        <input placeholder="Designation" value={form.designation || ''} onChange={e => set('designation', e.target.value)} />
-        <input type="number" placeholder="Basic salary" value={form.salary || ''} onChange={e => set('salary', e.target.value)} />
-        <input type="number" placeholder="Housing allowance" value={form.housing || ''} onChange={e => set('housing', e.target.value)} />
-        <input placeholder="Employee code (blank = auto)" value={form.employeeCode || ''} onChange={e => set('employeeCode', e.target.value)} />
+        <input placeholder="Full name" aria-label="Full name" value={form.name || ''} onChange={e => set('name', e.target.value)} />
+        <input placeholder="Email" aria-label="Email" value={form.email || ''} onChange={e => set('email', e.target.value)} />
+        <input placeholder="Phone (+966 5x xxx xxxx)" aria-label="Phone (+966 5x xxx xxxx)" value={form.phone || ''} onChange={e => set('phone', e.target.value)} />
+        <input placeholder="IBAN (for WPS salary file)" aria-label="IBAN (for WPS salary file)" value={form.iban || ''} onChange={e => set('iban', e.target.value)} />
+        <input placeholder="Department" aria-label="Department" value={form.department || ''} onChange={e => set('department', e.target.value)} />
+        <input placeholder="Designation" aria-label="Designation" value={form.designation || ''} onChange={e => set('designation', e.target.value)} />
+        <input type="number" placeholder="Basic salary" aria-label="Basic salary" value={form.salary || ''} onChange={e => set('salary', e.target.value)} />
+        <input type="number" placeholder="Housing allowance" aria-label="Housing allowance" value={form.housing || ''} onChange={e => set('housing', e.target.value)} />
+        <input placeholder="Employee code (blank = auto)" aria-label="Employee code (blank = auto)" value={form.employeeCode || ''} onChange={e => set('employeeCode', e.target.value)} />
         <select value={form.nationalityType || 'non_saudi'} onChange={e => set('nationalityType', e.target.value)}>
           <option value="non_saudi">Non-Saudi (GOSI employer 2% default)</option>
           <option value="saudi">Saudi (GOSI 9.75%/11.75% default)</option></select>
-        <input placeholder="Nationality" value={form.nationality || ''} onChange={e => set('nationality', e.target.value)} />
+        <input placeholder="Nationality" aria-label="Nationality" value={form.nationality || ''} onChange={e => set('nationality', e.target.value)} />
         <MemberSelect members={members} value={form.userId} onChange={v => set('userId', v)} />
-        <select value={form.shiftId || ''} onChange={e => set('shiftId', e.target.value)}>
+        <select value={form.shiftId || ''} onChange={e => set('shiftId', e.target.value)} aria-label="No shift">
           <option value="">No shift</option>{shifts.map(s => <option key={s.id} value={s.id}>{s.name} {s.starts_at}–{s.ends_at}</option>)}</select>
       </div>
       <div className="ops-form">
-        <input placeholder="Iqama number" value={form.iqamaNumber || ''} onChange={e => set('iqamaNumber', e.target.value)} />
+        <input placeholder="Iqama number" aria-label="Iqama number" value={form.iqamaNumber || ''} onChange={e => set('iqamaNumber', e.target.value)} />
         <label>Iqama expiry <input type="date" value={form.iqamaExpiry || ''} onChange={e => set('iqamaExpiry', e.target.value)} /></label>
-        <input placeholder="Passport number" value={form.passportNumber || ''} onChange={e => set('passportNumber', e.target.value)} />
+        <input placeholder="Passport number" aria-label="Passport number" value={form.passportNumber || ''} onChange={e => set('passportNumber', e.target.value)} />
         <label>Passport expiry <input type="date" value={form.passportExpiry || ''} onChange={e => set('passportExpiry', e.target.value)} /></label>
         <label>Contract start <input type="date" value={form.contractStart || ''} onChange={e => set('contractStart', e.target.value)} /></label>
         <label>Contract end <input type="date" value={form.contractEnd || ''} onChange={e => set('contractEnd', e.target.value)} /></label>
@@ -101,7 +101,7 @@ export function Employees({ req, money, refresh, t = x => x, user = {} }) {
         }).then(r => `Employee added (${r.employee.employeeCode}).`), load, ['name','email','phone','iban','department','designation','salary','housing','employeeCode','nationality','iqamaNumber','passportNumber'])}>{t('Add employee')}</button>
       </div>
       <div className="ops-form">
-        <input placeholder="Shift name (e.g. Morning)" value={form.shiftName || ''} onChange={e => set('shiftName', e.target.value)} />
+        <input placeholder="Shift name (e.g. Morning)" aria-label="Shift name (e.g. Morning)" value={form.shiftName || ''} onChange={e => set('shiftName', e.target.value)} />
         <input type="time" value={form.shiftStart || '09:00'} onChange={e => set('shiftStart', e.target.value)} />
         <input type="time" value={form.shiftEnd || '17:00'} onChange={e => set('shiftEnd', e.target.value)} />
         <button className="row-action" onClick={() => act('Add shift', () => post('/api/hr/shifts',
@@ -121,7 +121,7 @@ export function Employees({ req, money, refresh, t = x => x, user = {} }) {
               role: suggestedRole(e.designation), employeeId: e.id, branchIds: e.branch_id ? [e.branch_id] : [] }),
           }).then(d => { setSlip(d.credentialSlip); return `Login created: @${d.member.username} (${d.member.role}). Temporary password shown once.`; }), load)}>
             Create login</button>)}</span>} />)}
-      {detail && <div className="ops-msg">
+      {detail && <div className="ops-msg" role="status" aria-live="polite">
         <b>{detail.name}</b> · {detail.employee_code || 'no code'} · {detail.nationality_type === 'saudi' ? 'Saudi' : 'Non-Saudi'}
         {' '}· Iqama {detail.iqama_number || '—'}{detail.iqama_expiry ? ` (exp ${detail.iqama_expiry})` : ''}
         {' '}· Passport {detail.passport_number || '—'}{detail.passport_expiry ? ` (exp ${detail.passport_expiry})` : ''}
@@ -150,11 +150,11 @@ export function Employees({ req, money, refresh, t = x => x, user = {} }) {
     </Section>
     <Section title={t('Leave requests')} sub="Requests with manager approval; approved leave marks attendance.">
       <div className="ops-form">{empSelect('leaveEmployeeId')}
-        <select value={form.leaveTypeId || ''} onChange={e => set('leaveTypeId', e.target.value)}>
+        <select value={form.leaveTypeId || ''} onChange={e => set('leaveTypeId', e.target.value)} aria-label="Leave type">
           <option value="">Leave type…</option>{leaveTypes.map(x => <option key={x.id} value={x.id}>{x.name}{Number(x.paid) ? '' : ' (unpaid)'}</option>)}</select>
         <input type="date" value={form.leaveFrom || today()} onChange={e => set('leaveFrom', e.target.value)} />
         <input type="date" value={form.leaveTo || today()} onChange={e => set('leaveTo', e.target.value)} />
-        <input placeholder="Reason" value={form.leaveReason || ''} onChange={e => set('leaveReason', e.target.value)} />
+        <input placeholder="Reason" aria-label="Reason" value={form.leaveReason || ''} onChange={e => set('leaveReason', e.target.value)} />
         <button className="primary-action" onClick={() => act('Request leave', () => post('/api/hr/leave-requests', {
           employeeId: form.leaveEmployeeId, leaveTypeId: form.leaveTypeId || null,
           startsOn: form.leaveFrom || today(), endsOn: form.leaveTo || today(), reason: form.leaveReason,
@@ -188,7 +188,7 @@ export function Payroll({ req, money, token, refresh, t = x => x }) {
   }, [req]);
   useEffect(() => { load(); }, [load]);
   return <div className="ops-grid">
-    {msg && <p className="ops-msg">{msg}</p>}
+    {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
     <Section title={t('Payroll')} sub="Monthly run: basic + housing + allowances + overtime + approved commission, less attendance deduction, GOSI employee share and other deductions. Employer GOSI is a separate company cost. Rates in Settings → Saudi HR & payroll (configurable defaults, not legal advice). Post, then pay.">
       <div className="ops-form">
         <input type="month" value={form.month || today().slice(0, 7)} onChange={e => set('month', e.target.value)} />
@@ -203,15 +203,15 @@ export function Payroll({ req, money, token, refresh, t = x => x }) {
       </div>
       {employees.filter(e => e.status !== 'left').map(e => <div className="ops-form" key={e.id}>
         <span style={{ minWidth: 160 }}><b>{e.name}</b> <small>{e.employee_code || ''} · {e.nationality_type === 'saudi' ? 'Saudi' : 'Non-Saudi'}</small></span>
-        <input type="number" min="0" placeholder="Overtime hours" value={adj[e.id]?.overtimeHours || ''}
+        <input type="number" min="0" placeholder="Overtime hours" aria-label="Overtime hours" value={adj[e.id]?.overtimeHours || ''}
           onChange={ev => setAdjField(e.id, 'overtimeHours', ev.target.value)} />
-        <input placeholder="Allowance label" value={adj[e.id]?.allowanceLabel || ''}
+        <input placeholder="Allowance label" aria-label="Allowance label" value={adj[e.id]?.allowanceLabel || ''}
           onChange={ev => setAdjField(e.id, 'allowanceLabel', ev.target.value)} />
-        <input type="number" min="0" placeholder="Allowance amount" value={adj[e.id]?.allowanceAmount || ''}
+        <input type="number" min="0" placeholder="Allowance amount" aria-label="Allowance amount" value={adj[e.id]?.allowanceAmount || ''}
           onChange={ev => setAdjField(e.id, 'allowanceAmount', ev.target.value)} />
-        <input placeholder="Deduction label" value={adj[e.id]?.deductionLabel || ''}
+        <input placeholder="Deduction label" aria-label="Deduction label" value={adj[e.id]?.deductionLabel || ''}
           onChange={ev => setAdjField(e.id, 'deductionLabel', ev.target.value)} />
-        <input type="number" min="0" placeholder="Deduction amount" value={adj[e.id]?.deductionAmount || ''}
+        <input type="number" min="0" placeholder="Deduction amount" aria-label="Deduction amount" value={adj[e.id]?.deductionAmount || ''}
           onChange={ev => setAdjField(e.id, 'deductionAmount', ev.target.value)} />
       </div>)}
       {runs.map(r => <Row key={r.id} main={`Payroll ${r.month}`}
@@ -227,7 +227,7 @@ export function Payroll({ req, money, token, refresh, t = x => x }) {
           {r.status === 'draft' && <button className="row-action" onClick={() => act('Post payroll', () => post(`/api/payroll/runs/${r.id}/post`).then(() => 'Payroll posted to the ledger.'), load)}>Post</button>}
           {r.status === 'posted' && <button className="row-action" onClick={() => act('Pay payroll', () => post(`/api/payroll/runs/${r.id}/pay`).then(() => 'Payroll paid.'), load)}>Pay</button>}
         </span>} />)}
-      {detail?.payslips?.length > 0 && <p className="ops-msg">Payslips for {detail.run.month} — net pay on the right, PDF per employee.</p>}
+      {detail?.payslips?.length > 0 && <p className="ops-msg" role="status" aria-live="polite">Payslips for {detail.run.month} — net pay on the right, PDF per employee.</p>}
       {detail?.payslips?.map(p => <Row key={p.id} main={p.employee_name}
         sub={`Basic ${money(p.basic || 0)} · Housing ${money(p.housing || 0)} · Allowances ${money(p.allowances || 0)} · Overtime ${money(p.overtime || 0)} (${p.overtime_hours || 0}h) · Commission ${money(p.commission || 0)} · Gross ${money(p.gross)} · Attendance deduction −${money(p.deductions)} · GOSI employee −${money(p.gosi_employee || 0)} · Other deductions −${money(p.other_deductions || 0)} · Reimbursements ${money(p.reimbursements)} · Employer GOSI cost ${money(p.gosi_employer || 0)} (not deducted)`}
         value={money(p.net)}
@@ -235,16 +235,16 @@ export function Payroll({ req, money, token, refresh, t = x => x }) {
     </Section>
     <Section title={t('Hiring')} sub="Job openings and applicant pipeline.">
       <div className="ops-form">
-        <input placeholder="Job title" value={form.jobTitle || ''} onChange={e => set('jobTitle', e.target.value)} />
-        <input placeholder="Department" value={form.jobDept || ''} onChange={e => set('jobDept', e.target.value)} />
+        <input placeholder="Job title" aria-label="Job title" value={form.jobTitle || ''} onChange={e => set('jobTitle', e.target.value)} />
+        <input placeholder="Department" aria-label="Department" value={form.jobDept || ''} onChange={e => set('jobDept', e.target.value)} />
         <button className="primary-action" onClick={() => act('Add opening', () => post('/api/payroll/openings',
           { title: form.jobTitle, department: form.jobDept }).then(() => 'Opening added.'), load)}>Add opening</button>
       </div>
       <div className="ops-form">
-        <select value={form.openingId || ''} onChange={e => set('openingId', e.target.value)}>
+        <select value={form.openingId || ''} onChange={e => set('openingId', e.target.value)} aria-label="Choose opening">
           <option value="">Choose opening…</option>{openings.map(o => <option key={o.id} value={o.id}>{o.title}</option>)}</select>
-        <input placeholder="Applicant name" value={form.applicantName || ''} onChange={e => set('applicantName', e.target.value)} />
-        <input placeholder="Email" value={form.applicantEmail || ''} onChange={e => set('applicantEmail', e.target.value)} />
+        <input placeholder="Applicant name" aria-label="Applicant name" value={form.applicantName || ''} onChange={e => set('applicantName', e.target.value)} />
+        <input placeholder="Email" aria-label="Email" value={form.applicantEmail || ''} onChange={e => set('applicantEmail', e.target.value)} />
         <button className="row-action" onClick={() => act('Add applicant', () => post('/api/payroll/applicants',
           { openingId: form.openingId, name: form.applicantName, email: form.applicantEmail }).then(() => 'Applicant added.'), load)}>Add applicant</button>
       </div>
@@ -255,12 +255,12 @@ export function Payroll({ req, money, token, refresh, t = x => x }) {
     </Section>
     <Section title={t('Performance reviews')} sub="Periodic rating and notes per employee.">
       <div className="ops-form">
-        <select value={form.reviewEmployeeId || ''} onChange={e => set('reviewEmployeeId', e.target.value)}>
+        <select value={form.reviewEmployeeId || ''} onChange={e => set('reviewEmployeeId', e.target.value)} aria-label="Choose employee">
           <option value="">Choose employee…</option>{employees.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}</select>
-        <input placeholder="Period (e.g. 2026-Q4)" value={form.period || ''} onChange={e => set('period', e.target.value)} />
+        <input placeholder="Period (e.g. 2026-Q4)" aria-label="Period (e.g. 2026-Q4)" value={form.period || ''} onChange={e => set('period', e.target.value)} />
         <select value={form.rating || '3'} onChange={e => set('rating', e.target.value)}>
           {[1, 2, 3, 4, 5].map(n => <option key={n} value={n}>{n} / 5</option>)}</select>
-        <input placeholder="Notes" value={form.reviewNotes || ''} onChange={e => set('reviewNotes', e.target.value)} />
+        <input placeholder="Notes" aria-label="Notes" value={form.reviewNotes || ''} onChange={e => set('reviewNotes', e.target.value)} />
         <button className="primary-action" onClick={() => act('Add review', () => post('/api/payroll/reviews', {
           employeeId: form.reviewEmployeeId, period: form.period, rating: Number(form.rating || 3), notes: form.reviewNotes,
         }).then(() => 'Review saved.'), load)}>Add review</button>
@@ -292,18 +292,18 @@ export function Documents({ req, token, refresh, t = x => x }) {
     reader.readAsDataURL(file);
   }
   return <div className="ops-grid">
-    {msg && <p className="ops-msg">{msg}</p>}
+    {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
     <Section title={t('Documents')} sub="Company folders and files (PDF/image/text up to 512 KB) or links.">
       <div className="ops-form">
-        <input placeholder="New folder name" value={form.folderName || ''} onChange={e => set('folderName', e.target.value)} />
+        <input placeholder="New folder name" aria-label="New folder name" value={form.folderName || ''} onChange={e => set('folderName', e.target.value)} />
         <button className="row-action" onClick={() => act('Add folder', () => post('/api/documents/folders', { name: form.folderName }).then(() => 'Folder added.'), load)}>Add folder</button>
       </div>
       <div className="ops-form">
-        <input placeholder="Document name" value={form.docName || ''} onChange={e => set('docName', e.target.value)} />
-        <select value={form.folderId || ''} onChange={e => set('folderId', e.target.value)}>
+        <input placeholder="Document name" aria-label="Document name" value={form.docName || ''} onChange={e => set('docName', e.target.value)} />
+        <select value={form.folderId || ''} onChange={e => set('folderId', e.target.value)} aria-label="No folder">
           <option value="">No folder</option>{folders.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}</select>
-        <input type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv" onChange={pickFile} />
-        <input placeholder="…or paste a link" value={form.docUrl || ''} onChange={e => set('docUrl', e.target.value)} />
+        <input type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv" onChange={pickFile} aria-label="Choose a file to upload" />
+        <input placeholder="…or paste a link" aria-label="or paste a link" value={form.docUrl || ''} onChange={e => set('docUrl', e.target.value)} />
         <button className="primary-action" onClick={() => act('Add document', () => post('/api/documents', {
           name: form.docName, folderId: form.folderId || null,
           ...(form.dataUrl ? { dataUrl: form.dataUrl } : { url: form.docUrl }),
@@ -314,17 +314,19 @@ export function Documents({ req, token, refresh, t = x => x }) {
         actions={<span>
           {d.kind === 'file'
             ? <button className="row-action" onClick={() => downloadAuthed(token, `/api/documents/${d.id}/download`, d.name)}>Download</button>
-            : <a className="row-action" href={d.url} target="_blank" rel="noreferrer">Open</a>}
+            : /^https?:\/\//i.test(d.url || '')
+              ? <a className="row-action" href={d.url} target="_blank" rel="noreferrer">Open</a>
+              : <span className="row-action" aria-disabled="true" title="Link blocked: only http(s) links can be opened">Link blocked</span>}
           <button className="row-action" onClick={() => act('Delete document', () => req(`/api/documents/${d.id}`, { method: 'DELETE' }).then(() => 'Document deleted.'), load)}>Delete</button>
         </span>} />)}
     </Section>
     <Section title={t('E-signatures')} sub="Send a document for signing with a secure expiring link.">
       <div className="ops-form">
-        <input placeholder="Title (e.g. Service agreement)" value={form.signTitle || ''} onChange={e => set('signTitle', e.target.value)} />
-        <select value={form.signDocId || ''} onChange={e => set('signDocId', e.target.value)}>
+        <input placeholder="Title (e.g. Service agreement)" aria-label="Title (e.g. Service agreement)" value={form.signTitle || ''} onChange={e => set('signTitle', e.target.value)} />
+        <select value={form.signDocId || ''} onChange={e => set('signDocId', e.target.value)} aria-label="No document attached">
           <option value="">No document attached</option>{docs.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}</select>
-        <input placeholder="Signer name" value={form.signerName || ''} onChange={e => set('signerName', e.target.value)} />
-        <input placeholder="Signer email" value={form.signerEmail || ''} onChange={e => set('signerEmail', e.target.value)} />
+        <input placeholder="Signer name" aria-label="Signer name" value={form.signerName || ''} onChange={e => set('signerName', e.target.value)} />
+        <input placeholder="Signer email" aria-label="Signer email" value={form.signerEmail || ''} onChange={e => set('signerEmail', e.target.value)} />
         <button className="primary-action" onClick={() => act('Request signature', async () => {
           const r = await post('/api/signatures', { title: form.signTitle, documentId: form.signDocId || null, signerName: form.signerName, signerEmail: form.signerEmail });
           const url = window.location.origin + r.signUrl;
@@ -337,14 +339,14 @@ export function Documents({ req, token, refresh, t = x => x }) {
     </Section>
     <Section title={t('Company wiki')} sub="Searchable SOPs and guides. Markdown-lite: # headings, - lists, **bold**.">
       <div className="ops-form">
-        <input placeholder="Search wiki…" value={form.wikiQ || ''} onChange={e => set('wikiQ', e.target.value)} />
+        <input placeholder="Search wiki…" aria-label="Search wiki" value={form.wikiQ || ''} onChange={e => set('wikiQ', e.target.value)} />
         <button className="row-action" onClick={() => act('Search', async () => {
           const d = await req(`/api/wiki?q=${encodeURIComponent(form.wikiQ || '')}`); setPages(d.pages || []); return `${(d.pages || []).length} page(s).`;
         })}>Search</button>
       </div>
       <div className="ops-form">
-        <input placeholder="Page title" value={form.wikiTitle || ''} onChange={e => set('wikiTitle', e.target.value)} />
-        <textarea placeholder="Page content…" rows={4} value={form.wikiBody || ''} onChange={e => set('wikiBody', e.target.value)} />
+        <input placeholder="Page title" aria-label="Page title" value={form.wikiTitle || ''} onChange={e => set('wikiTitle', e.target.value)} />
+        <textarea placeholder="Page content…" aria-label="Page content" rows={4} value={form.wikiBody || ''} onChange={e => set('wikiBody', e.target.value)} />
         <button className="primary-action" onClick={() => act('Save page', () => post('/api/wiki', { title: form.wikiTitle, body: form.wikiBody }).then(() => 'Wiki page saved.'), load)}>Save page</button>
       </div>
       {pages.map(p => <Row key={p.id} main={p.title} sub={p.excerpt}
@@ -383,12 +385,12 @@ export function Approvals({ req, money, user, refresh, t = x => x, hidePermissio
   useEffect(() => { load(); }, [load]);
   const canEditRules = ['owner', 'admin'].includes(user.role);
   return <div className="ops-grid">
-    {msg && <p className="ops-msg">{msg}</p>}
+    {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
     <Section title={t('Approval rules')} sub="Above the threshold, the action pauses until an approver decides. Amounts are in your currency; discount is a percent.">
       {RULE_ENTITIES.map(([entity, text]) => <div className="ops-form" key={entity}>
         <label><input type="checkbox" disabled={!canEditRules} checked={!!form[`on-${entity}`]}
           onChange={e => set(`on-${entity}`, e.target.checked)} /> {text}</label>
-        <input type="number" disabled={!canEditRules} placeholder="Threshold" value={form[`thr-${entity}`] ?? ''}
+        <input type="number" disabled={!canEditRules} placeholder="Threshold" aria-label="Threshold" value={form[`thr-${entity}`] ?? ''}
           onChange={e => { set(`thr-${entity}`, e.target.value); if (e.target.value !== '' && Number(e.target.value) >= 0) set(`on-${entity}`, true); }} />
         {rules.some(r => r.entity === entity && Number(r.enabled) === 1) && <span>Saved and active</span>}
         <select disabled={!canEditRules} value={form[`role-${entity}`] || 'manager'} onChange={e => set(`role-${entity}`, e.target.value)}>
@@ -422,7 +424,7 @@ export function PermissionsMatrix({ req, canEdit, t = x => x }) {
     m.role === role && m.moduleKey === moduleKey ? { ...m, [field]: !m[field], ...(field === 'view' && m.view ? { edit: false } : {}), ...(field === 'edit' && !m.edit ? { view: true } : {}) } : m));
   const sees = rows.filter(m => m.view).map(m => label(m.moduleKey));
   return <Section title={t('Role permissions')} sub="Each employee sees only the modules their role needs. Pick a role, tick View/Edit per module — changes apply on their next refresh. Owners/admins always see everything; Settings, team and integrations stay owner/admin-only.">
-    {msg && <p className="ops-msg">{msg}</p>}
+    {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
     <div className="ops-form">
       <label>Role <select value={role} onChange={e => setRole(e.target.value)}>
         {roles.map(r => <option key={r} value={r}>{label(r)}</option>)}</select></label>
@@ -491,7 +493,7 @@ export function Integrations({ req, refresh, t = x => x }) {
     <button className="row-action" onClick={() => clear(channel)}>{t('Remove saved keys')}</button>
   </>;
   return <div className="ops-grid">
-    {msg && <p className="ops-msg">{msg}</p>}
+    {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
     <Section title={t('Integrations')}
       sub="Connect your own WhatsApp number, email address and SMS sender. Only owners/admins can change these. Keys are encrypted, shown only as ••••last4, and a blank key field keeps the saved value.">
       <Row main={t('Your WhatsApp number')} sub={cred ? sourceLabel(cred.whatsapp.source) : ''} />
@@ -501,8 +503,8 @@ export function Integrations({ req, refresh, t = x => x }) {
         {' '}<code>{`${typeof window !== 'undefined' ? window.location.origin : ''}/api/webhooks/whatsapp`}</code>. The app secret (optional) lets us verify
         incoming messages really came from Meta. Customers replying to your number land in your Inbox.</p>
       <div className="ops-form">
-        <input placeholder="WhatsApp number (+92…)" value={form.whatsappNumber || ''} onChange={e => set('whatsappNumber', e.target.value)} />
-        <input placeholder="WhatsApp phone number ID (Meta)" value={form.whatsappPhoneNumberId || ''} onChange={e => set('whatsappPhoneNumberId', e.target.value)} />
+        <input placeholder="WhatsApp number (+92…)" aria-label="WhatsApp number (+92)" value={form.whatsappNumber || ''} onChange={e => set('whatsappNumber', e.target.value)} />
+        <input placeholder="WhatsApp phone number ID (Meta)" aria-label="WhatsApp phone number ID (Meta)" value={form.whatsappPhoneNumberId || ''} onChange={e => set('whatsappPhoneNumberId', e.target.value)} />
         {secretField('whatsappAccessToken', cred?.whatsapp.accessToken, 'WhatsApp access token')}
         {secretField('whatsappVerifyToken', cred?.whatsapp.verifyToken, 'Webhook verify token (you choose it)')}
         {secretField('whatsappAppSecret', cred?.whatsapp.appSecret, 'App secret (optional)')}
@@ -514,9 +516,9 @@ export function Integrations({ req, refresh, t = x => x }) {
         company domain with them first (SPF/DKIM records in your DNS — the provider shows you exactly what to add),
         then paste the provider API URL and API key here. Invoices and reminders then send from your own address.</p>
       <div className="ops-form">
-        <input placeholder="Email from address (billing@yourcompany.com)" value={form.emailFrom || ''} onChange={e => set('emailFrom', e.target.value)} />
-        <input placeholder="Email from name (your company)" value={form.emailFromName || ''} onChange={e => set('emailFromName', e.target.value)} />
-        <input placeholder="Provider API URL (https://…)" value={form.emailApiUrl || ''} onChange={e => set('emailApiUrl', e.target.value)} />
+        <input placeholder="Email from address (billing@yourcompany.com)" aria-label="Email from address (billing@yourcompany.com)" value={form.emailFrom || ''} onChange={e => set('emailFrom', e.target.value)} />
+        <input placeholder="Email from name (your company)" aria-label="Email from name (your company)" value={form.emailFromName || ''} onChange={e => set('emailFromName', e.target.value)} />
+        <input placeholder="Provider API URL (https://…)" aria-label="Provider API URL (https://)" value={form.emailApiUrl || ''} onChange={e => set('emailApiUrl', e.target.value)} />
         {secretField('emailApiKey', cred?.email.apiKey, 'Email provider API key')}
         {channelActions('email')}
       </div>
@@ -526,8 +528,8 @@ export function Integrations({ req, refresh, t = x => x }) {
         provider (and your telecom regulator where required), then paste the provider API URL, API key and the
         approved sender ID here. Messages then show your company name/number, billed to your provider account.</p>
       <div className="ops-form">
-        <input placeholder="SMS sender ID / number" value={form.smsSender || ''} onChange={e => set('smsSender', e.target.value)} />
-        <input placeholder="Provider API URL (https://…)" value={form.smsApiUrl || ''} onChange={e => set('smsApiUrl', e.target.value)} />
+        <input placeholder="SMS sender ID / number" aria-label="SMS sender ID / number" value={form.smsSender || ''} onChange={e => set('smsSender', e.target.value)} />
+        <input placeholder="Provider API URL (https://…)" aria-label="Provider API URL (https://)" value={form.smsApiUrl || ''} onChange={e => set('smsApiUrl', e.target.value)} />
         {secretField('smsApiKey', cred?.sms.apiKey, 'SMS provider API key')}
         {channelActions('sms')}
       </div>
@@ -568,7 +570,7 @@ export function PortalPublic({ token }) {
       {portal.logoDataUrl && <img src={portal.logoDataUrl} alt="" className="public-logo" />}
       <div><h1>{portal.companyName}</h1><p>Customer portal · {portal.customerName}</p></div>
     </header>
-    {msg && <p className="ops-msg">{msg}</p>}
+    {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
     <Section title="Your invoices" sub="Pay online (full or part) or download a PDF copy of any invoice.">
       {data.invoices.map(i => <div key={i.id}>
         <Row main={`${i.number} · ${label(i.status)}`}
@@ -591,8 +593,8 @@ export function PortalPublic({ token }) {
       {data.bookings.map(b => <Row key={b.id} main={b.resource_name} sub={`${String(b.start_at).slice(0, 10)} → ${String(b.end_at).slice(0, 10)} · ${label(b.status)}`} />)}
       {data.tickets.map(tk => <Row key={tk.id} main={`${tk.number} · ${tk.subject}`} sub={`${label(tk.priority)} · ${label(tk.status)}`} />)}
       <div className="ops-form">
-        <input placeholder="New support ticket subject" value={form.subject || ''} onChange={e => setForm({ ...form, subject: e.target.value })} />
-        <input placeholder="Details" value={form.description || ''} onChange={e => setForm({ ...form, description: e.target.value })} />
+        <input placeholder="New support ticket subject" aria-label="New support ticket subject" value={form.subject || ''} onChange={e => setForm({ ...form, subject: e.target.value })} />
+        <input placeholder="Details" aria-label="Details" value={form.description || ''} onChange={e => setForm({ ...form, description: e.target.value })} />
         <button className="primary-action" onClick={async () => {
           try { const r = await publicFetch(`/api/portal/${encodeURIComponent(token)}/tickets`,
             { method: 'POST', body: JSON.stringify(form) }); setMsg(`Ticket ${r.ticket.number} created.`); load(); }
@@ -626,7 +628,7 @@ export function SignPublic({ token }) {
   return <main className="public-shell">
     <header className="public-head"><div><h1>{info.title}</h1>
       <p>{info.company_name}{info.document_name ? ` · ${info.document_name}` : ''} · expires {String(info.expires_at).slice(0, 10)}</p></div></header>
-    {msg && <p className="ops-msg">{msg}</p>}
+    {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
     {info.status === 'signed'
       ? <p>This document was signed by <b>{info.signed_name}</b>{info.signed_at ? ` at ${new Date(info.signed_at).toLocaleString()}` : ''}.</p>
       : info.status !== 'pending'
@@ -635,7 +637,7 @@ export function SignPublic({ token }) {
             <h2>Sign here</h2>
             <p>Type your full name and draw your signature. This records your name, signature image and timestamp.</p>
             <div className="ops-form">
-              <input placeholder="Your full name" value={name} onChange={e => setName(e.target.value)} />
+              <input placeholder="Your full name" aria-label="Your full name" value={name} onChange={e => setName(e.target.value)} />
             </div>
             <canvas ref={canvasRef} width={640} height={200} className="sign-canvas"
               onMouseDown={e => { drawing.current = true; const ctx = canvasRef.current.getContext('2d'); const [x, y] = pos(e); ctx.beginPath(); ctx.moveTo(x, y); }}

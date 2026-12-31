@@ -82,9 +82,10 @@ export function Operations({ req, data, money, token, user, refresh }) {
   const invoices = data.invoices || [], products = data.products || [], pos = data.purchaseOrders || [], expenses = data.expenses || [];
   const month = new Date().toISOString().slice(0, 7);
   const [checklist, setChecklist] = useState(null);
+  const cnIdemRef = useRef(''); // one idempotency key per credit-note attempt; a double-click/retry replays, never double-credits
   const [receipt, setReceipt] = useState(null);
   return <div className="ops-grid">
-    {msg && <p className="ops-msg">{msg}</p>}
+    {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
     <Section title="Notifications" sub="Assignments, follow-ups due and approval requests for you.">
       {(state.notifications?.notifications || []).slice(0, 8).map(n => <Row key={n.id} main={n.title} sub={n.body || n.kind}
         actions={!n.read_at && <button className="row-action" onClick={() => act('Mark read', () => post(`/api/notifications/${n.id}/read`))}>Mark read</button>} />)}
@@ -94,10 +95,10 @@ export function Operations({ req, data, money, token, user, refresh }) {
       <div className="ops-form">
         <select value={form.assignKind || 'contacts'} onChange={e => set('assignKind', e.target.value)}>
           <option value="contacts">Contact</option><option value="opportunities">Opportunity</option><option value="follow-ups">Follow-up</option></select>
-        <select value={form.assignId || ''} onChange={e => set('assignId', e.target.value)}><option value="">Choose record…</option>
+        <select value={form.assignId || ''} onChange={e => set('assignId', e.target.value)} aria-label="Choose record"><option value="">Choose record…</option>
           {((form.assignKind === 'opportunities' ? data.opportunities : form.assignKind === 'follow-ups' ? data.followUps : data.contacts) || [])
             .map(x => <option key={x.id} value={x.id}>{x.name || x.title}</option>)}</select>
-        <select value={form.assignTo || ''} onChange={e => set('assignTo', e.target.value)}><option value="">Choose member…</option>
+        <select value={form.assignTo || ''} onChange={e => set('assignTo', e.target.value)} aria-label="Choose member"><option value="">Choose member…</option>
           {(state.members?.members || []).map(m => <option key={m.id} value={m.id}>{m.name} ({m.role})</option>)}</select>
         <button className="primary-action" onClick={() => act('Assignment', () => req(`/api/${form.assignKind || 'contacts'}/${form.assignId}/assign`, { method: 'PATCH', body: JSON.stringify({ assignedTo: form.assignTo || null }) }))}>Assign</button>
       </div>
@@ -106,16 +107,17 @@ export function Operations({ req, data, money, token, user, refresh }) {
       <div className="ops-form">
         <select value={form.cnInvoice || ''} onChange={e => { const inv = invoices.find(i => i.id === e.target.value);
           const pending = inv ? Math.max(0, Number(inv.total) - Number(inv.paid || 0) - Number(inv.credited || 0)) : 0;
-          setForm(f => ({ ...f, cnInvoice: e.target.value, cnAmount: pending ? (pending / 100).toFixed(2) : f.cnAmount })); }}><option value="">Choose invoice…</option>
+          setForm(f => ({ ...f, cnInvoice: e.target.value, cnAmount: pending ? (pending / 100).toFixed(2) : f.cnAmount })); }} aria-label="Choose invoice"><option value="">Choose invoice…</option>
           {invoices.filter(i => i.status !== 'void').map(i => <option key={i.id} value={i.id}>{i.number} · total {money(i.total)} · pending {money(Math.max(0, Number(i.total) - Number(i.paid || 0) - Number(i.credited || 0)))}</option>)}</select>
-        <input type="number" min="0" step="0.01" placeholder="Credit amount" value={form.cnAmount || ''} onChange={e => set('cnAmount', e.target.value)} />
-        <input placeholder="Reason" value={form.cnReason || ''} onChange={e => set('cnReason', e.target.value)} />
-        <input placeholder="Returned serials (serial products, optional)" value={form.cnSerials || ''} onChange={e => set('cnSerials', e.target.value)} />
+        <input type="number" min="0" step="0.01" placeholder="Credit amount" aria-label="Credit amount" value={form.cnAmount || ''} onChange={e => set('cnAmount', e.target.value)} />
+        <input placeholder="Reason" aria-label="Reason" value={form.cnReason || ''} onChange={e => set('cnReason', e.target.value)} />
+        <input placeholder="Returned serials (serial products, optional)" aria-label="Returned serials (serial products, optional)" value={form.cnSerials || ''} onChange={e => set('cnSerials', e.target.value)} />
         <button className="primary-action" disabled={!form.cnInvoice || !(Number(form.cnAmount) > 0)} onClick={async () => {
           if (!form.cnInvoice) { setMsg('Choose an invoice first.'); return; }
           if (!(Number(form.cnAmount) > 0)) { setMsg('Enter a credit amount above zero.'); return; }
-          const r = await act('Credit note', () => post(`/api/invoices/${form.cnInvoice}/credit-notes`, { amount: Number(form.cnAmount), reason: form.cnReason || '', apply: true, restock: true, ...(form.cnSerials?.trim() ? { serialNumbers: form.cnSerials } : {}) }));
-          if (r) { setForm(f => ({ ...f, cnAmount: '', cnReason: '', cnSerials: '' })); setMsg(`Credit note issued and applied: ${money(Math.round(Number(form.cnAmount) * 100))}.`); }
+          if (!cnIdemRef.current) cnIdemRef.current = 'cn-' + (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2));
+          const r = await act('Credit note', () => post(`/api/invoices/${form.cnInvoice}/credit-notes`, { amount: Number(form.cnAmount), reason: form.cnReason || '', apply: true, restock: true, idempotencyKey: cnIdemRef.current, ...(form.cnSerials?.trim() ? { serialNumbers: form.cnSerials } : {}) }));
+          if (r) { cnIdemRef.current = ''; setForm(f => ({ ...f, cnAmount: '', cnReason: '', cnSerials: '' })); setMsg(`Credit note issued and applied: ${money(Math.round(Number(form.cnAmount) * 100))}.`); }
         }}>Issue & apply (restock)</button>
       </div>
       {(state.creditNotes?.creditNotes || []).slice(0, 5).map(c => <Row key={c.id} main={`${c.number} · ${c.invoice_number}`} sub={`${c.status} · ${c.reason || ''}`} value={money(c.amount)} />)}
@@ -126,15 +128,15 @@ export function Operations({ req, data, money, token, user, refresh }) {
     <Section title="POS drawer, refunds & receipts" sub="Open/close the cash drawer with reconciliation, refund a sale, print a receipt.">
       {state.drawer?.session
         ? <div className="ops-form"><span>Drawer open · float {money(state.drawer.session.opening_cash)}</span>
-            <input type="number" min="0" step="0.01" placeholder="Counted cash" value={form.counted || ''} onChange={e => set('counted', e.target.value)} />
+            <input type="number" min="0" step="0.01" placeholder="Counted cash" aria-label="Counted cash" value={form.counted || ''} onChange={e => set('counted', e.target.value)} />
             <button className="primary-action" onClick={() => act('Drawer close', async () => { const r = await post(`/api/pos/drawer/${state.drawer.session.id}/close`, { countedCash: Number(form.counted) }); setMsg(`Drawer closed · expected ${money(r.session.expectedCash)} · variance ${money(r.session.variance)}`); })}>Close & reconcile</button></div>
-        : <div className="ops-form"><input type="number" min="0" step="0.01" placeholder="Opening float" value={form.float || ''} onChange={e => set('float', e.target.value)} />
+        : <div className="ops-form"><input type="number" min="0" step="0.01" placeholder="Opening float" aria-label="Opening float" value={form.float || ''} onChange={e => set('float', e.target.value)} />
             <button className="primary-action" onClick={() => act('Drawer open', () => post('/api/pos/drawer/open', { openingCash: Number(form.float || 0) }))}>Open drawer</button></div>}
       <div className="ops-form">
-        <select value={form.refundInvoice || ''} onChange={e => set('refundInvoice', e.target.value)}><option value="">Choose sale…</option>
+        <select value={form.refundInvoice || ''} onChange={e => set('refundInvoice', e.target.value)} aria-label="Choose sale"><option value="">Choose sale…</option>
           {invoices.map(i => <option key={i.id} value={i.id}>{i.number} · paid {money(i.paid)}</option>)}</select>
-        <input type="number" min="0" step="0.01" placeholder="Refund amount" value={form.refundAmount || ''} onChange={e => set('refundAmount', e.target.value)} />
-        <input placeholder="Returned serials (optional)" value={form.refundSerials || ''} onChange={e => set('refundSerials', e.target.value)} />
+        <input type="number" min="0" step="0.01" placeholder="Refund amount" aria-label="Refund amount" value={form.refundAmount || ''} onChange={e => set('refundAmount', e.target.value)} />
+        <input placeholder="Returned serials (optional)" aria-label="Returned serials (optional)" value={form.refundSerials || ''} onChange={e => set('refundSerials', e.target.value)} />
         <button className="primary-action" onClick={() => act('Refund', () => post('/api/pos/refunds', { invoiceId: form.refundInvoice, amount: Number(form.refundAmount), method: 'cash', restock: true, ...(form.refundSerials?.trim() ? { serialNumbers: form.refundSerials } : {}) }))}>Refund cash (restock)</button>
         <button className="row-action" onClick={() => act('Receipt', async () => { const r = await req(`/api/pos/sales/${form.refundInvoice}/receipt`); setReceipt(r.receipt); setMsg(`Receipt ${r.receipt.invoice.number}: total ${money(r.receipt.invoice.total)} incl. VAT ${money(r.receipt.invoice.tax)}`); })}><Printer size={13} /> Receipt</button>
       </div>
@@ -177,11 +179,11 @@ export function Operations({ req, data, money, token, user, refresh }) {
     </Section>
     <Section title="Stock reservations, returns & low stock" sub="Reserve stock for a quote/order, restock customer returns, watch reorder points.">
       <div className="ops-form">
-        <select value={form.resProduct || ''} onChange={e => set('resProduct', e.target.value)}><option value="">Choose product…</option>
+        <select value={form.resProduct || ''} onChange={e => set('resProduct', e.target.value)} aria-label="Choose product"><option value="">Choose product…</option>
           {products.map(p => <option key={p.id} value={p.id}>{p.name} · on hand {p.on_hand ?? ''}{p.tracking_mode && p.tracking_mode !== 'none' ? ` · ${p.tracking_mode}` : ''}</option>)}</select>
-        <input type="number" min="0" step="1" placeholder="Quantity" value={form.resQty || ''} onChange={e => set('resQty', e.target.value)} />
-        <input placeholder="Returned serials (serial products)" value={form.returnSerials || ''} onChange={e => set('returnSerials', e.target.value)} />
-        <input placeholder="Batch code (batch products)" value={form.returnBatch || ''} onChange={e => set('returnBatch', e.target.value)} />
+        <input type="number" min="0" step="1" placeholder="Quantity" aria-label="Quantity" value={form.resQty || ''} onChange={e => set('resQty', e.target.value)} />
+        <input placeholder="Returned serials (serial products)" aria-label="Returned serials (serial products)" value={form.returnSerials || ''} onChange={e => set('returnSerials', e.target.value)} />
+        <input placeholder="Batch code (batch products)" aria-label="Batch code (batch products)" value={form.returnBatch || ''} onChange={e => set('returnBatch', e.target.value)} />
         <input type="date" aria-label="Batch expiry date" value={form.returnExpiry || ''} onChange={e => set('returnExpiry', e.target.value)} />
         <button className="primary-action" onClick={() => act('Reservation', () => post('/api/inventory/reservations', { productId: form.resProduct, quantity: Number(form.resQty), referenceType: 'manual' }))}>Reserve</button>
         <button className="row-action" onClick={() => act('Customer return', () => post('/api/inventory/returns', { productId: form.resProduct, quantity: Number(form.resQty),
@@ -204,7 +206,7 @@ export function Operations({ req, data, money, token, user, refresh }) {
     </Section>
     <Section title="Expense receipts" sub="Attach a receipt photo (PNG/JPEG/WebP, 512 KB) to an expense claim.">
       <div className="ops-form">
-        <select value={form.expId || ''} onChange={e => set('expId', e.target.value)}><option value="">Choose expense…</option>
+        <select value={form.expId || ''} onChange={e => set('expId', e.target.value)} aria-label="Choose expense"><option value="">Choose expense…</option>
           {expenses.map(e => <option key={e.id} value={e.id}>{e.category} · {money(e.amount)} · {e.status}{e.policy_flag ? ' · policy flag' : ''}</option>)}</select>
         <input type="file" accept="image/png,image/jpeg,image/webp" onChange={async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return;
           if (!form.expId) { setMsg('Choose an expense first, then attach its receipt.'); return; }
@@ -221,7 +223,7 @@ export function Operations({ req, data, money, token, user, refresh }) {
             const r = await act('Receipt upload', () => post(`/api/expenses/${form.expId}/receipt`, { receiptDataUrl: dataUrl }));
             if (r) setMsg('Receipt attached to the expense.');
           } catch { setMsg('Could not read that image. Please choose another receipt photo.'); }
-        }} />
+        }} aria-label="Choose a file to upload" />
       </div>
     </Section>
     <Section title="Reports, audit & period close" sub="CSV exports, the immutable audit log, and the month-end checklist.">

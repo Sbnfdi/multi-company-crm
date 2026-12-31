@@ -163,7 +163,7 @@ export default function TrackingPanel({ req, products, canManage, onChanged }) {
           </div>
         </div>
       )}
-      {note && <p className="ops-msg">{note}</p>}
+      {note && <p className="ops-msg" role="status" aria-live="polite">{note}</p>}
     </section>
   );
 }

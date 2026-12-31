@@ -115,7 +115,7 @@ export default function RecurringInvoices({ req, contacts, products, money, date
 
   const lineTotal = Math.round(Number(form.quantity || 0) * Number(form.unitPrice || 0) * 100);
   return <div className="ops-grid recurring-panel">
-    {msg && <p className="ops-msg">{msg}</p>}
+    {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
     {canEdit && <section className="panel ops-panel">
       <div className="panel-heading"><div>
         <h2>{sourceInvoice ? `Make ${sourceInvoice.number} recurring` : editing ? `Edit ${editing.number}` : 'New recurring schedule'}</h2>

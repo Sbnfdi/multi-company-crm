@@ -54,9 +54,9 @@ export function CsvAttendanceImport({ req, onDone }) {
         return `Imported ${d.imported} punch(es), ${d.duplicates} duplicate(s) skipped, ${d.errors} error(s).`;
       })}>Import punches</button>
     </div>
-    {preview?.errors?.length > 0 && <p className="ops-msg">
+    {preview?.errors?.length > 0 && <p className="ops-msg" role="status" aria-live="polite">
       Row errors: {preview.errors.slice(0, 8).map(e => `row ${e.row}: ${e.error}`).join(' · ')}</p>}
-    {msg && <p className="ops-msg">{msg}</p>}
+    {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
   </div>;
 }
 
@@ -86,7 +86,7 @@ export function HrSaudiSettings({ req, user }) {
     <div className="panel-heading"><div><h2>Saudi HR &amp; payroll (GOSI)</h2>
       <p>Configurable defaults, not legal advice — confirm the current GOSI rates and wage cap for
         your company before running payroll. GOSI applies to basic + housing, capped.</p></div></div>
-    {msg && <p className="ops-msg">{msg}</p>}
+    {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
     <div className="ops-form">
       {num('GOSI Saudi — employee %', pct(form.gosiSaudiEmployeeBps), v => setPct('gosiSaudiEmployeeBps', v))}
       {num('GOSI Saudi — employer %', pct(form.gosiSaudiEmployerBps), v => setPct('gosiSaudiEmployerBps', v))}
@@ -104,7 +104,7 @@ export function HrSaudiSettings({ req, user }) {
     <p className="ops-empty">Devices POST punches to <code>/api/biometric/punches</code> with header
       <code> x-api-key</code> and body <code>{'{"punches":[{"employeeCode":"EMP-0001","timestamp":"2026-12-01T08:00:00Z","direction":"in"}]}'}</code>.
       Keys are stored hashed and shown once.</p>
-    {newKey && <p className="ops-msg">New key (copy now, shown once): <code>{newKey}</code></p>}
+    {newKey && <p className="ops-msg" role="status" aria-live="polite">New key (copy now, shown once): <code>{newKey}</code></p>}
     {canEdit && <div className="ops-form">
       <input placeholder="Device name (e.g. Main gate)" value={keyName} onChange={e => setKeyName(e.target.value)} />
       <button className="row-action" onClick={() => act('Generate key', async () => {

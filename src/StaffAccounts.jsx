@@ -26,7 +26,7 @@ export function CredentialSlip({ slip, onClose }) {
   };
   return (
     <div className="modal-scrim credential-scrim" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="doc-modal credential-modal" role="dialog" aria-modal="true" aria-label="Staff login credentials">
+      <div className="doc-modal credential-modal" role="dialog" aria-modal="true" aria-label="Staff login credentials" onKeyDown={e => { if (e.key === 'Escape') onClose(); }}>
         <div className="doc-modal-actions credential-actions">
           <button className="primary-action" onClick={() => window.print()}><Printer size={15} />Print slip</button>
           <button className="quiet-action" onClick={onClose}><X size={15} />Close</button>
@@ -115,7 +115,7 @@ export default function TeamManagement({ req, user, t = x => x }) {
         <h2>{t('Team & staff logins')}</h2>
         <p>Create a username + temporary password for each staff member. They sign in with only their role&apos;s access and must set their own password on first sign-in. Email is optional.</p>
       </div></div>
-      {msg && <p className="ops-msg">{msg}</p>}
+      {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
       <div className="ops-form">
         <select value={form.employeeId} onChange={e => pickEmployee(e.target.value)} aria-label="Link employee">
           <option value="">New person (no employee record)</option>

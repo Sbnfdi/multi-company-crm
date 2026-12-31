@@ -54,15 +54,15 @@ export function PaymentGatewaySettings({ req, user }) {
         Keys are encrypted, shown masked, and editable by owner/admin only. Customers then pay from the
         customer portal, a shareable invoice payment link, or the storefront checkout.
         {data.available ? '' : ' Until a gateway is ready, customers see a clear “online payment is not set up yet” state.'}</p></div></div>
-    {msg && <p className="ops-msg">{msg}</p>}
+    {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
     {GATEWAY_UI.map(({ gateway, label, hint, fields }) => {
       const s = data.gateways[gateway];
       return <div key={gateway} style={{ marginTop: 14 }}>
         <h3>{label} — {s.ready ? `ready · ${modeBadge(s.mode)}` : s.configured && !s.enabled ? `keys saved, not enabled · ${modeBadge(s.mode)}`
           : `not set up${s.missing.length ? ` (missing: ${s.missing.join(', ')})` : ''}`}</h3>
         <p className="ops-empty">{hint}</p>
-        {s.modeMismatch && <p className="ops-msg">Publishable and secret keys are from different modes (test vs live) — checkout is blocked until they match.</p>}
-        {s.needsReentry && <p className="ops-msg">Saved keys could not be decrypted (encryption key changed?). Re-enter them below.</p>}
+        {s.modeMismatch && <p className="ops-msg" role="status" aria-live="polite">Publishable and secret keys are from different modes (test vs live) — checkout is blocked until they match.</p>}
+        {s.needsReentry && <p className="ops-msg" role="status" aria-live="polite">Saved keys could not be decrypted (encryption key changed?). Re-enter them below.</p>}
         <p className="ops-empty">Webhook URL for {label}: <code>{s.webhookUrl}</code>{' '}
           <button className="row-action" onClick={() => navigator.clipboard?.writeText(s.webhookUrl)}>Copy webhook URL</button></p>
         <div className="ops-form">
@@ -130,7 +130,7 @@ export function PayNowBox({ onlinePayments, pending, currency, onPay }) {
       {busy ? 'Opening secure checkout…' : `Pay now via ${gateways.find(g => g.gateway === (gateway || gateways[0]?.gateway))?.label || 'gateway'}`}
     </button>
     {gateways.some(g => g.mode === 'test') && <small>Test mode — use the gateway&rsquo;s test card; no real money moves.</small>}
-    {error && <p className="ops-msg">{error}</p>}
+    {error && <p className="ops-msg" role="status" aria-live="polite">{error}</p>}
   </div>;
 }
 
@@ -171,11 +171,11 @@ export function InvoicePaymentLinkPanel({ doc, req, money }) {
       <button className="row-action" disabled={busy} onClick={() => create(false)}>Create payment link</button>
       <button className="primary-action" disabled={busy} onClick={() => create(true)}>Create + send on WhatsApp</button>
     </div>
-    {result && <p className="ops-msg">Payment link: <code>{result.payUrl}</code>{' '}
+    {result && <p className="ops-msg" role="status" aria-live="polite">Payment link: <code>{result.payUrl}</code>{' '}
       <button className="row-action" onClick={() => navigator.clipboard?.writeText(result.payUrl)}>Copy link</button>
       {result.whatsapp?.waMeUrl && <> <a className="row-action" href={result.whatsapp.waMeUrl} target="_blank" rel="noreferrer">Open in WhatsApp</a></>}
     </p>}
-    {msg && <p className="ops-msg">{msg}</p>}
+    {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
     {links.map(l => <div className="record-row" key={l.id}>
       <span className="record-main"><b>Link · {l.status}</b>
         <small>{l.amount === null ? 'full pending' : money(l.amount, doc.currency)} · expires {String(l.expiresAt).slice(0, 10)}
@@ -212,7 +212,7 @@ export function PayLinkPublic({ token }) {
         ? <PayNowBox onlinePayments={data.onlinePayments} pending={invoice.pending} currency={invoice.currency}
             onPay={async body => (await publicFetch(`/api/pay/${encodeURIComponent(token)}/checkout`,
               { method: 'POST', body: JSON.stringify(body) })).checkout} />
-        : <p className="ops-msg">This invoice is paid in full. Thank you!</p>}
+        : <p className="ops-msg" role="status" aria-live="polite">This invoice is paid in full. Thank you!</p>}
     </section>
   </main>;
 }

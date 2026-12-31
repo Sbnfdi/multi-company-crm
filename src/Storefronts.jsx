@@ -114,7 +114,7 @@ export function StorefrontManager({ req, data, money, refresh, t = x => x, user 
   }
 
   return <div className="ops-grid sf-manager">
-    {msg && <p className="ops-msg">{msg}</p>}
+    {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
     <Section title={t('Storefronts')} sub="Each storefront is your company's public website with its own separate link. Add one for the main company, and more for branches or campaigns. Order requests become leads in this workspace; with Moyasar/Stripe keys in Settings → Online payments, customers can also pay online at checkout.">
       {loaded && !canManage && <p className="ops-empty">You can view storefronts and order requests. Only the owner or an admin can add or edit a storefront.</p>}
       {!loaded && <div className="list-skeleton" aria-label="Loading storefronts"><i /><i /></div>}
@@ -503,7 +503,7 @@ export function StorefrontPublic({ slug }) {
         const p = products.find(x => x.id === id);
         return p && <li key={id}>{p.name}{p.packSize ? ` (${p.packSize})` : ''} × {q}</li>;
       })}</ul>}
-      {msg && <p className="ops-msg">{msg}</p>}
+      {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
       <form className="sf-order-form" onSubmit={e => { e.preventDefault(); order(); }}>
         <input required placeholder="Your name / business name" value={form.name || ''} onChange={e => setForm({ ...form, name: e.target.value })} />
         <input required placeholder="Phone / WhatsApp" value={form.phone || ''} onChange={e => setForm({ ...form, phone: e.target.value })} />

@@ -64,7 +64,7 @@ export function BarcodeLabelModal({ products, companyName, money, onClose }) {
 
   return (
     <div className="modal-scrim label-scrim" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="work-modal label-modal" role="dialog" aria-modal="true" aria-label="Print barcode labels">
+      <div className="work-modal label-modal" role="dialog" aria-modal="true" aria-label="Print barcode labels" onKeyDown={e => { if (e.key === 'Escape') onClose(); }}>
         <div className="modal-heading">
           <div><span className="section-overline">BARCODE LABELS</span><h2>Print labels</h2></div>
           <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={16} /></button>

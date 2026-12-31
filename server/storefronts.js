@@ -11,6 +11,7 @@ import { db } from './db.js';
 import { notifyRoles, audit, validImage } from './phase-a.js';
 import { moduleEnabled, permissionFor } from './permissions.js';
 import { gatewayPublicState, createCheckout, invoiceForPayment } from './online-payments.js';
+import { validPhone } from './phase-l.js';
 
 export const RESERVED_SLUGS = new Set(['api', 'admin', 'login', 'logout', 'signup', 'register', 'store', 'stores',
   'portal', 'sign', 'settings', 'dashboard', 'app', 'www', 'fieldnote', 'support', 'help', 'about', 'pricing',
@@ -100,12 +101,12 @@ export function registerStorefronts(app, H) {
   const guard = async (req, res, next) => {
     try { if (await moduleEnabled(req.identity.companyId, 'storefront')) return next();
       return res.status(403).json({ error: 'This module is turned off for your company. An admin can enable it in Settings.' });
-    } catch { next(); } };
+    } catch (e) { console.error('access guard failed', e); return res.status(503).json({ error: 'Access check failed. Please try again in a moment.' }); } };
   const perm = action => async (req, res, next) => {
     try { const p = await permissionFor(req.identity.companyId, req.identity.role, 'storefront');
       if (p[action]) return next();
       return res.status(403).json({ error: `Your role does not have ${action} permission for this module.` });
-    } catch { next(); } };
+    } catch (e) { console.error('access guard failed', e); return res.status(503).json({ error: 'Access check failed. Please try again in a moment.' }); } };
   // Adding/editing/deleting a storefront website is an owner/admin action;
   // other roles see it only as far as the permission matrix allows.
   const adminOnly = (req, res, next) => ['owner', 'admin'].includes(req.identity.role)
@@ -447,7 +448,7 @@ export function registerStorefronts(app, H) {
   const orderHits = new Map();
   app.post('/api/store/:slug/order', wrap(async (req, res) => {
     const d = parse(z.object({ name: z.string().trim().min(2).max(140),
-      email: z.string().trim().max(254).optional(), phone: z.string().trim().max(40).optional(),
+      email: z.union([z.string().trim().email('Enter a valid email address.').max(254), z.literal('')]).optional(), phone: z.string().trim().max(40).optional(),
       whatsapp: z.string().trim().max(40).optional(), city: z.string().trim().max(120).optional(),
       address: z.string().trim().max(500).optional(), note: z.string().trim().max(1000).optional(),
       website: z.string().max(200).optional(), // honeypot: humans never fill this
@@ -456,26 +457,54 @@ export function registerStorefronts(app, H) {
       // company has no gateway set up. Default stays order request.
       paymentMethod: z.enum(['request', 'online']).default('request'),
       gateway: z.enum(['moyasar', 'stripe']).optional(),
-      items: z.array(z.object({ productId: z.string().uuid(), quantity: z.number().positive().max(10000) })).min(1).max(50) }),
+      items: z.array(z.object({ productId: z.string().uuid(), quantity: z.number().positive().max(1000, 'Quantity per item cannot exceed 1000. Contact the store for bulk orders.') })).min(1).max(50) }),
       req.body, res);
     if (!d) return;
     if (d.website) return res.status(201).json({ ok: true, orderId: null, total: null,
       message: 'Order request received. The team will confirm availability and pricing with you.' });
     const key = `${req.ip || 'local'}:${req.params.slug}`, now = Date.now();
+    if (orderHits.size > 5000) for (const [k, v] of orderHits) {
+      const live = v.filter(t => now - t < 60000);
+      if (live.length) orderHits.set(k, live); else orderHits.delete(k);
+    }
     const hits = (orderHits.get(key) || []).filter(t => now - t < 60000);
-    if (hits.length >= 10) return res.status(429).json({ error: 'Too many order requests. Please wait a minute and try again.' });
+    res.set('RateLimit-Limit', '10');
+    res.set('RateLimit-Remaining', String(Math.max(0, 10 - hits.length - 1)));
+    if (hits.length >= 10) { res.set('Retry-After', '60'); return res.status(429).json({ error: 'Too many order requests. Please wait a minute and try again.' }); }
     hits.push(now); orderHits.set(key, hits);
     const { row } = await resolveSlug(String(req.params.slug || '').toLowerCase());
     if (!row || Number(row.enabled) !== 1 || !await moduleEnabled(row.company_id, 'storefront'))
       return res.status(404).json({ error: 'Store not found.' });
     const phone = d.whatsapp || d.phone || '';
+    // The store must be able to reach the buyer: a valid phone/WhatsApp
+    // number or a valid email is required (email format checked above).
+    if (!validPhone(phone) && !d.email)
+      return res.status(400).json({ error: 'Add a valid phone/WhatsApp number or a valid email so the store can contact you about this order.' });
+    if (phone && !validPhone(phone) && !d.email)
+      return res.status(400).json({ error: 'That phone/WhatsApp number does not look valid. Check it, or add a valid email.' });
+    // Aggregate duplicate items before the stock cap.
+    const aggregated = new Map();
+    for (const item of d.items) aggregated.set(item.productId, (aggregated.get(item.productId) || 0) + item.quantity);
+    const items = [...aggregated].map(([productId, quantity]) => ({ productId, quantity }));
+    if (items.some(i => i.quantity > 1000))
+      return res.status(400).json({ error: 'Quantity per item cannot exceed 1000. Contact the store for bulk orders.' });
     const lines = []; let total = 0;
-    for (const item of d.items) {
-      const p = (await db.execute({ sql: `SELECT p.id,p.name,p.sale_price,p.pack_size FROM products p
+    for (const item of items) {
+      const stockSql = row.branch_id
+        ? `COALESCE((SELECT SUM(sm.quantity) FROM stock_movements sm JOIN warehouses w ON w.id=sm.warehouse_id
+            WHERE sm.company_id=p.company_id AND sm.product_id=p.id AND w.branch_id=?),0)`
+        : `COALESCE((SELECT SUM(sm.quantity) FROM stock_movements sm WHERE sm.company_id=p.company_id AND sm.product_id=p.id),0)`;
+      const p = (await db.execute({ sql: `SELECT p.id,p.name,p.sale_price,p.pack_size,${stockSql} AS stock FROM products p
         ${row.product_mode === 'selected' ? 'JOIN storefront_products sp ON sp.storefront_id=? AND sp.product_id=p.id' : ''}
         WHERE p.id=? AND p.company_id=? AND p.is_active=1`,
-        args: row.product_mode === 'selected' ? [row.id, item.productId, row.company_id] : [item.productId, row.company_id] })).rows[0];
+        args: [...(row.branch_id ? [row.branch_id] : []),
+          ...(row.product_mode === 'selected' ? [row.id, item.productId, row.company_id] : [item.productId, row.company_id])] })).rows[0];
       if (!p) return res.status(400).json({ error: 'One of the selected products is no longer available.' });
+      const available = Math.max(0, Number(p.stock || 0));
+      if (item.quantity > available)
+        return res.status(409).json({ error: available > 0
+          ? `Only ${available} of ${p.name} available. Reduce the quantity and try again.`
+          : `${p.name} is out of stock right now.` });
       const lineTotal = Math.round(Number(p.sale_price) * item.quantity);
       total += lineTotal;
       lines.push({ productId: p.id, name: p.name, packSize: p.pack_size || '', quantity: item.quantity,

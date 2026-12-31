@@ -27,6 +27,24 @@ const today = () => new Date().toISOString().slice(0, 10);
 const sha256 = s => createHash('sha256').update(String(s)).digest('hex');
 const newToken = () => randomBytes(32).toString('base64url');
 const daysBetween = (a, b) => Math.round((new Date(`${b}T00:00:00Z`) - new Date(`${a}T00:00:00Z`)) / 86400000) + 1;
+// IBAN format + mod-97 check digit (any country; spaces/case normalized).
+export function validIban(raw) {
+  const v = String(raw || '').replace(/\s+/g, '').toUpperCase();
+  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(v) || v.length < 15 || v.length > 34) return false;
+  const rearranged = v.slice(4) + v.slice(0, 4);
+  let rem = 0;
+  for (const ch of rearranged) {
+    const digits = /\d/.test(ch) ? ch : String(ch.charCodeAt(0) - 55);
+    for (const d of digits) rem = (rem * 10 + Number(d)) % 97;
+  }
+  return rem === 1;
+}
+const emailOrEmpty = z.union([z.string().trim().email('Enter a valid email address.').max(254), z.literal('')]).optional();
+const ibanOrEmpty = z.string().trim().max(40).refine(v => !v || validIban(v), 'Enter a valid IBAN (check the country code and digits).').optional();
+const httpUrl = z.string().trim().max(1000).refine(v => {
+  try { const u = new URL(v); return u.protocol === 'http:' || u.protocol === 'https:'; } catch { return false; }
+}, 'Link must start with http:// or https://.');
+export const isHttpUrl = v => { try { const u = new URL(String(v || '')); return u.protocol === 'http:' || u.protocol === 'https:'; } catch { return false; } };
 
 // ---------- granular permissions (Module 26) ----------
 export const PHASE_C_MODULES = ['hr', 'payroll', 'documents', 'storefront', 'approvals', 'integrations'];
@@ -63,14 +81,14 @@ export function registerPhaseC(app, H) {
   const guard = key => async (req, res, next) => {
     try { if (await moduleEnabled(req.identity.companyId, key)) return next();
       return res.status(403).json({ error: 'This module is turned off for your company. An admin can enable it in Settings.' });
-    } catch { next(); }
+    } catch (e) { console.error('module guard failed', e); return res.status(503).json({ error: 'Access check failed. Please try again in a moment.' }); }
   };
   const perm = (moduleKey, action) => async (req, res, next) => {
     try {
       const p = await permissionFor(req.identity.companyId, req.identity.role, moduleKey);
       if (p[action]) return next();
       return res.status(403).json({ error: `Your role does not have ${action} permission for this module.` });
-    } catch { next(); }
+    } catch (e) { console.error('permission guard failed', e); return res.status(503).json({ error: 'Access check failed. Please try again in a moment.' }); }
   };
   const managers = permit('owner', 'admin', 'manager');
   const parse = (schema, body, res) => { const p = schema.safeParse(body); if (!p.success) { res.status(400).json({ error: p.error.issues[0]?.message || 'Check the details.' }); return null; } return p.data; };
@@ -90,6 +108,38 @@ export function registerPhaseC(app, H) {
       args: [randomUUID(), companyId, channel, recipient || '', subject, body, kind, referenceId, contactId, dedupeKey, createdBy] });
     return r.rowsAffected > 0;
   };
+
+  // Leave overlap + balance: no two pending/approved requests may overlap
+  // for one employee, and a leave type with days_per_year > 0 caps the
+  // approved+pending days falling in each calendar year (0 = no cap, e.g.
+  // unpaid leave). Checked on create and again on approval.
+  const overlapDaysInYear = (startsOn, endsOn, year) => {
+    const from = startsOn > `${year}-01-01` ? startsOn : `${year}-01-01`;
+    const to = endsOn < `${year}-12-31` ? endsOn : `${year}-12-31`;
+    return to < from ? 0 : daysBetween(from, to);
+  };
+  async function leaveConflict(companyId, employeeId, startsOn, endsOn, { excludeId = null, statuses = ['pending', 'approved'] } = {}) {
+    const r = await db.execute({ sql: `SELECT id,starts_on,ends_on,status FROM leave_requests
+      WHERE company_id=? AND employee_id=? AND status IN (${statuses.map(() => '?').join(',')})
+        AND starts_on<=? AND ends_on>=?${excludeId ? ' AND id!=?' : ''} LIMIT 1`,
+      args: [companyId, employeeId, ...statuses, endsOn, startsOn, ...(excludeId ? [excludeId] : [])] });
+    return r.rows[0] || null;
+  }
+  async function leaveBalanceError(companyId, employeeId, leaveType, startsOn, endsOn, { excludeId = null } = {}) {
+    if (!leaveType || !(Number(leaveType.days_per_year) > 0)) return null;
+    const cap = Number(leaveType.days_per_year);
+    const existing = await db.execute({ sql: `SELECT starts_on,ends_on FROM leave_requests
+      WHERE company_id=? AND employee_id=? AND leave_type_id=? AND status IN ('pending','approved')${excludeId ? ' AND id!=?' : ''}`,
+      args: [companyId, employeeId, leaveType.id, ...(excludeId ? [excludeId] : [])] });
+    for (let year = Number(startsOn.slice(0, 4)); year <= Number(endsOn.slice(0, 4)); year++) {
+      const requested = overlapDaysInYear(startsOn, endsOn, year);
+      if (!requested) continue;
+      const used = existing.rows.reduce((n, r) => n + overlapDaysInYear(r.starts_on, r.ends_on, year), 0);
+      if (used + requested > cap)
+        return `Not enough ${leaveType.name} balance in ${year}: ${cap} day(s) per year, ${used} already requested/approved, this adds ${requested}.`;
+    }
+    return null;
+  }
 
   // ================= Module 22: employees, attendance, leave =================
   // Phase 3: duplicate-employee prevention by identity fields.
@@ -122,7 +172,7 @@ export function registerPhaseC(app, H) {
       documents: JSON.parse(x.documents_json || '[]'), loginUsername: x.login_username || '', loginStatus: !x.user_id ? 'none' : (Number(x.login_active) === 1 ? 'active' : 'deactivated') })) });
   }));
   app.post('/api/hr/employees', auth, guard('hr'), perm('hr', 'edit'), wrap(async (req, res) => {
-    const d = parse(z.object({ name: z.string().trim().min(2).max(140), email: z.string().trim().max(254).optional(),
+    const d = parse(z.object({ name: z.string().trim().min(2).max(140), email: emailOrEmpty,
       phone: z.string().trim().max(40).optional(), department: z.string().trim().max(100).optional(),
       designation: z.string().trim().max(100).optional(), userId: z.string().uuid().nullable().optional(),
       shiftId: z.string().uuid().nullable().optional(), monthlySalary: z.number().nonnegative().max(1e9).default(0),
@@ -132,9 +182,9 @@ export function registerPhaseC(app, H) {
       passportNumber: z.string().trim().max(40).optional(), passportExpiry: z.string().date().nullable().optional(),
       contractStart: z.string().date().nullable().optional(), contractEnd: z.string().date().nullable().optional(),
       nationalityType: z.enum(['saudi', 'non_saudi']).default('non_saudi'),
-      nationality: z.string().trim().max(80).optional(), iban: z.string().trim().max(40).optional(),
+      nationality: z.string().trim().max(80).optional(), iban: ibanOrEmpty,
       joinedOn: z.string().date().nullable().optional(),
-      documents: z.array(z.object({ name: z.string().trim().min(1).max(160), url: z.string().trim().max(500).optional() })).max(30).optional() }), req.body, res);
+      documents: z.array(z.object({ name: z.string().trim().min(1).max(160), url: httpUrl.optional() })).max(30).optional() }), req.body, res);
     if (!d) return;
     if (!await memberOk(req.identity.companyId, d.userId)) return res.status(400).json({ error: 'Linked user is not a member of this workspace.' });
     if (d.shiftId) { const s = await db.execute({ sql: 'SELECT id FROM shifts WHERE id=? AND company_id=?', args: [d.shiftId, req.identity.companyId] }); if (!s.rows.length) return res.status(400).json({ error: 'Shift not found.' }); }
@@ -177,7 +227,7 @@ export function registerPhaseC(app, H) {
       passportNumber: z.string().trim().max(40).optional(), passportExpiry: z.string().date().nullable().optional(),
       contractStart: z.string().date().nullable().optional(), contractEnd: z.string().date().nullable().optional(),
       nationalityType: z.enum(['saudi', 'non_saudi']).optional(), nationality: z.string().trim().max(80).optional(),
-      iban: z.string().trim().max(40).optional(),
+      iban: ibanOrEmpty,
       shiftId: z.string().uuid().nullable().optional(), userId: z.string().uuid().nullable().optional() }), req.body, res);
     if (!d) return;
     const scope = branchClause(req.identity);
@@ -232,8 +282,10 @@ export function registerPhaseC(app, H) {
     res.json({ shifts: r.rows });
   }));
   app.post('/api/hr/shifts', auth, guard('hr'), perm('hr', 'edit'), wrap(async (req, res) => {
-    const d = parse(z.object({ name: z.string().trim().min(2).max(80), startsAt: z.string().regex(/^\d{2}:\d{2}$/).default('09:00'), endsAt: z.string().regex(/^\d{2}:\d{2}$/).default('17:00') }), req.body, res);
+    const timeOfDay = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use a valid 24-hour time (HH:MM).');
+    const d = parse(z.object({ name: z.string().trim().min(2).max(80), startsAt: timeOfDay.default('09:00'), endsAt: timeOfDay.default('17:00') }), req.body, res);
     if (!d) return;
+    if (d.startsAt === d.endsAt) return res.status(400).json({ error: 'Shift start and end cannot be the same time.' });
     const id = randomUUID();
     await db.execute({ sql: 'INSERT INTO shifts(id,company_id,branch_id,name,starts_at,ends_at) VALUES(?,?,?,?,?,?)',
       args: [id, req.identity.companyId, req.identity.branchId || null, d.name, d.startsAt, d.endsAt] });
@@ -244,12 +296,17 @@ export function registerPhaseC(app, H) {
     const r = await db.execute({ sql: `SELECT * FROM employees WHERE id=? AND company_id=?${scope.sql}`, args: [id, req.identity.companyId, ...scope.args] });
     return r.rows[0] || null;
   }
+  const attendanceBlock = (emp, date) => emp.status === 'left'
+    ? 'This employee has left — attendance cannot be recorded for them.'
+    : date > today() ? 'Attendance cannot be recorded for a future date.' : null;
   app.post('/api/hr/attendance/check-in', auth, guard('hr'), perm('hr', 'edit'), wrap(async (req, res) => {
     const d = parse(z.object({ employeeId: z.string().uuid(), date: z.string().date().optional() }), req.body, res);
     if (!d) return;
     const emp = await employeeScoped(req, d.employeeId);
     if (!emp) return res.status(404).json({ error: 'Employee not found.' });
     const date = d.date || today(), now = new Date().toISOString();
+    const blocked = attendanceBlock(emp, date);
+    if (blocked) return res.status(400).json({ error: blocked });
     await db.execute({ sql: `INSERT INTO attendance(id,company_id,branch_id,employee_id,work_date,check_in,status) VALUES(?,?,?,?,?,?,'present')
       ON CONFLICT(company_id,employee_id,work_date) DO UPDATE SET check_in=COALESCE(attendance.check_in,excluded.check_in),status='present'`,
       args: [randomUUID(), req.identity.companyId, emp.branch_id, emp.id, date, now] });
@@ -261,6 +318,8 @@ export function registerPhaseC(app, H) {
     const emp = await employeeScoped(req, d.employeeId);
     if (!emp) return res.status(404).json({ error: 'Employee not found.' });
     const date = d.date || today(), now = new Date().toISOString();
+    const blocked = attendanceBlock(emp, date);
+    if (blocked) return res.status(400).json({ error: blocked });
     const r = await db.execute({ sql: 'UPDATE attendance SET check_out=? WHERE company_id=? AND employee_id=? AND work_date=? AND check_in IS NOT NULL',
       args: [now, req.identity.companyId, emp.id, date] });
     if (!r.rowsAffected) return res.status(409).json({ error: 'No check-in found for that day.' });
@@ -271,6 +330,8 @@ export function registerPhaseC(app, H) {
     if (!d) return;
     const emp = await employeeScoped(req, d.employeeId);
     if (!emp) return res.status(404).json({ error: 'Employee not found.' });
+    const blocked = attendanceBlock(emp, d.date);
+    if (blocked) return res.status(400).json({ error: blocked });
     await db.execute({ sql: `INSERT INTO attendance(id,company_id,branch_id,employee_id,work_date,status,note) VALUES(?,?,?,?,?,?,?)
       ON CONFLICT(company_id,employee_id,work_date) DO UPDATE SET status=excluded.status,note=excluded.note`,
       args: [randomUUID(), req.identity.companyId, emp.branch_id, emp.id, d.date, d.status, d.note || ''] });
@@ -320,7 +381,13 @@ export function registerPhaseC(app, H) {
     if (d.endsOn < d.startsOn) return res.status(400).json({ error: 'End date must be on or after the start date.' });
     const emp = await employeeScoped(req, d.employeeId);
     if (!emp) return res.status(404).json({ error: 'Employee not found.' });
-    if (d.leaveTypeId) { const t = await db.execute({ sql: 'SELECT id FROM leave_types WHERE id=? AND company_id=?', args: [d.leaveTypeId, req.identity.companyId] }); if (!t.rows.length) return res.status(400).json({ error: 'Leave type not found.' }); }
+    if (emp.status === 'left') return res.status(400).json({ error: 'This employee has left — leave cannot be requested for them.' });
+    let leaveType = null;
+    if (d.leaveTypeId) { leaveType = (await db.execute({ sql: 'SELECT * FROM leave_types WHERE id=? AND company_id=?', args: [d.leaveTypeId, req.identity.companyId] })).rows[0]; if (!leaveType) return res.status(400).json({ error: 'Leave type not found.' }); }
+    const clash = await leaveConflict(req.identity.companyId, emp.id, d.startsOn, d.endsOn);
+    if (clash) return res.status(409).json({ error: `This overlaps an existing ${clash.status} leave request (${clash.starts_on} to ${clash.ends_on}).` });
+    const balanceError = await leaveBalanceError(req.identity.companyId, emp.id, leaveType, d.startsOn, d.endsOn);
+    if (balanceError) return res.status(409).json({ error: balanceError });
     const id = randomUUID(), days = daysBetween(d.startsOn, d.endsOn);
     await db.execute({ sql: `INSERT INTO leave_requests(id,company_id,branch_id,employee_id,leave_type_id,starts_on,ends_on,days,reason) VALUES(?,?,?,?,?,?,?,?,?)`,
       args: [id, req.identity.companyId, emp.branch_id, emp.id, d.leaveTypeId || null, d.startsOn, d.endsOn, days, d.reason || ''] });
@@ -334,6 +401,18 @@ export function registerPhaseC(app, H) {
     const scope = branchClause(req.identity);
     const lr = (await db.execute({ sql: `SELECT * FROM leave_requests WHERE id=? AND company_id=? AND status='pending'${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
     if (!lr) return res.status(404).json({ error: 'Pending leave request not found.' });
+    if (d.decision === 'approved') {
+      const empRow = await employeeScoped(req, lr.employee_id);
+      if (empRow?.status === 'left') return res.status(400).json({ error: 'This employee has left — their leave cannot be approved.' });
+      const clash = await leaveConflict(req.identity.companyId, lr.employee_id, lr.starts_on, lr.ends_on,
+        { excludeId: lr.id, statuses: ['approved'] });
+      if (clash) return res.status(409).json({ error: `This overlaps approved leave (${clash.starts_on} to ${clash.ends_on}).` });
+      const leaveType = lr.leave_type_id
+        ? (await db.execute({ sql: 'SELECT * FROM leave_types WHERE id=? AND company_id=?', args: [lr.leave_type_id, req.identity.companyId] })).rows[0] : null;
+      const balanceError = await leaveBalanceError(req.identity.companyId, lr.employee_id, leaveType,
+        lr.starts_on, lr.ends_on, { excludeId: lr.id });
+      if (balanceError) return res.status(409).json({ error: balanceError });
+    }
     await db.execute({ sql: 'UPDATE leave_requests SET status=?,decided_by=?,decided_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=? AND status=\'pending\'',
       args: [d.decision, req.identity.sub, lr.id, req.identity.companyId] });
     if (d.decision === 'approved') { // mark attendance as leave for each day (bounded)
@@ -382,7 +461,7 @@ export function registerPhaseC(app, H) {
   }));
   app.post('/api/payroll/applicants', auth, guard('payroll'), perm('payroll', 'edit'), wrap(async (req, res) => {
     const d = parse(z.object({ openingId: z.string().uuid(), name: z.string().trim().min(2).max(140),
-      email: z.string().trim().max(254).optional(), phone: z.string().trim().max(40).optional(), notes: z.string().trim().max(2000).optional() }), req.body, res);
+      email: emailOrEmpty, phone: z.string().trim().max(40).optional(), notes: z.string().trim().max(2000).optional() }), req.body, res);
     if (!d) return;
     const o = await db.execute({ sql: 'SELECT id,branch_id FROM job_openings WHERE id=? AND company_id=?', args: [d.openingId, req.identity.companyId] });
     if (!o.rows.length) return res.status(404).json({ error: 'Job opening not found.' });
@@ -412,6 +491,9 @@ export function registerPhaseC(app, H) {
     if (!d) return;
     const emp = await employeeScoped(req, d.employeeId);
     if (!emp) return res.status(404).json({ error: 'Employee not found.' });
+    const dupReview = await db.execute({ sql: 'SELECT id FROM performance_reviews WHERE company_id=? AND employee_id=? AND lower(trim(period))=lower(trim(?)) LIMIT 1',
+      args: [req.identity.companyId, emp.id, d.period] });
+    if (dupReview.rows.length) return res.status(409).json({ error: `A review for ${emp.name} in period ${d.period} already exists.` });
     const id = randomUUID();
     await db.execute({ sql: 'INSERT INTO performance_reviews(id,company_id,branch_id,employee_id,period,rating,notes,reviewer_id) VALUES(?,?,?,?,?,?,?,?)',
       args: [id, req.identity.companyId, emp.branch_id, emp.id, d.period, d.rating, d.notes || '', req.identity.sub] });
@@ -457,7 +539,7 @@ export function registerPhaseC(app, H) {
   }));
   app.post('/api/payroll/runs', auth, guard('payroll'), perm('payroll', 'edit'), wrap(async (req, res) => {
     const lineInput = z.object({ label: z.string().trim().min(1).max(120), amount: z.number().nonnegative().max(1e9) });
-    const d = parse(z.object({ month: z.string().regex(/^\d{4}-\d{2}$/),
+    const d = parse(z.object({ month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Payroll month must be YYYY-MM with month 01-12.'),
       adjustments: z.array(z.object({ employeeId: z.string().uuid(),
         overtimeHours: z.number().min(0).max(744).default(0),
         allowances: z.array(lineInput).max(30).default([]),
@@ -480,22 +562,32 @@ export function registerPhaseC(app, H) {
     let totalGosiEmployee = 0, totalGosiEmployer = 0, totalAllowances = 0, totalOvertime = 0;
     const slipOps = [], commissionPayoutIds = [];
     for (const emp of emps.rows) {
-      const att = await db.execute({ sql: `SELECT status,COUNT(*) AS n FROM attendance WHERE company_id=? AND employee_id=? AND substr(work_date,1,7)=? GROUP BY status`,
+      const att = await db.execute({ sql: `SELECT work_date,status FROM attendance WHERE company_id=? AND employee_id=? AND substr(work_date,1,7)=?`,
         args: [req.identity.companyId, emp.id, d.month] });
-      const by = Object.fromEntries(att.rows.map(x => [x.status, Number(x.n)]));
+      const by = {};
+      for (const x of att.rows) by[x.status] = (by[x.status] || 0) + 1;
       const unpaidLeave = await db.execute({ sql: `SELECT l.starts_on,l.ends_on FROM leave_requests l LEFT JOIN leave_types t ON t.id=l.leave_type_id
         WHERE l.company_id=? AND l.employee_id=? AND l.status='approved' AND COALESCE(t.paid,1)=0 AND l.starts_on<=? AND l.ends_on>=?`,
         args: [req.identity.companyId, emp.id, monthEnd, monthStart] });
-      let unpaidDays = 0;
+      // Dedupe by calendar date: overlapping unpaid-leave requests, and a
+      // day marked absent that is also unpaid leave, deduct ONCE.
+      const unpaidDates = new Set();
       for (const l of unpaidLeave.rows) {
         const from = l.starts_on < monthStart ? monthStart : l.starts_on;
         const to = l.ends_on > monthEnd ? monthEnd : l.ends_on;
-        unpaidDays += Math.max(0, daysBetween(from, to));
+        for (let day = from; day <= to;) {
+          unpaidDates.add(day);
+          const next = new Date(`${day}T00:00:00Z`); next.setUTCDate(next.getUTCDate() + 1);
+          day = next.toISOString().slice(0, 10);
+        }
       }
-      // Attendance 'leave' rows for unpaid leave would double count; the
-      // leave-request overlap above is authoritative, so only absent/half
-      // attendance counts here.
-      const absentDays = (by.absent || 0) + (by.half_day || 0) / 2;
+      const unpaidDays = unpaidDates.size;
+      let absentDays = 0;
+      for (const x of att.rows) {
+        if (unpaidDates.has(x.work_date)) continue; // already deducted as unpaid leave
+        if (x.status === 'absent') absentDays += 1;
+        else if (x.status === 'half_day') absentDays += 0.5;
+      }
       const deductionDays = Math.min(daysInMonth, absentDays + unpaidDays);
       const basic = Number(emp.monthly_salary), housing = Number(emp.housing_allowance || 0);
       const adj = adjByEmployee.get(emp.id) || { overtimeHours: 0, allowances: [], deductions: [] };
@@ -518,6 +610,7 @@ export function registerPhaseC(app, H) {
       if (commissionEntry) commissionPayoutIds.push(...commissionEntry.payoutIds);
       const gross = basic + housing + allowances + overtime.amount + commission;
       const net = gross - deductions - otherDeductions - gosi.employee + reimbursements;
+      if (net < 0) return res.status(400).json({ error: `Payroll for ${emp.name} would be negative (${(net / 100).toFixed(2)}): deductions exceed pay. Reduce the deduction lines for this employee and run again.` });
       totalGross += gross; totalDed += deductions; totalNet += net; totalCommission += commission;
       totalGosiEmployee += gosi.employee; totalGosiEmployer += gosi.employer;
       totalAllowances += allowances; totalOvertime += overtime.amount;
@@ -544,6 +637,9 @@ export function registerPhaseC(app, H) {
     const run = (await db.execute({ sql: 'SELECT * FROM payroll_runs WHERE id=? AND company_id=?', args: [req.params.id, req.identity.companyId] })).rows[0];
     if (!run) return res.status(404).json({ error: 'Payroll run not found.' });
     if (run.status !== 'draft') return res.status(409).json({ error: `Payroll run is already ${run.status}.` });
+    const negSlip = (await db.execute({ sql: 'SELECT COUNT(*) AS n FROM payslips WHERE payroll_run_id=? AND company_id=? AND net<0', args: [run.id, req.identity.companyId] })).rows[0];
+    if (Number(run.total_net) < 0 || Number(negSlip.n) > 0)
+      return res.status(409).json({ error: 'This payroll run has a negative net pay and cannot be posted. Fix the deductions first.' });
     const gate = await approvalGate(req.identity, { entity: 'payroll', referenceId: run.id, amount: Number(run.total_net) });
     if (gate.blocked) return res.status(409).json({ error: `Payroll total is above the approval threshold (${gate.threshold}). Approval requested from ${gate.approverRole}.`, approvalRequestId: gate.requestId });
     const slips = await db.execute({ sql: 'SELECT * FROM payslips WHERE payroll_run_id=? AND company_id=?', args: [run.id, req.identity.companyId] });
@@ -578,6 +674,7 @@ export function registerPhaseC(app, H) {
     const run = (await db.execute({ sql: 'SELECT * FROM payroll_runs WHERE id=? AND company_id=?', args: [req.params.id, req.identity.companyId] })).rows[0];
     if (!run) return res.status(404).json({ error: 'Payroll run not found.' });
     if (run.status !== 'posted') return res.status(409).json({ error: 'Post the payroll run before paying it.' });
+    if (Number(run.total_net) < 0) return res.status(409).json({ error: 'This payroll run has a negative net pay and cannot be paid.' });
     let journalId = null;
     if (Number(run.total_net) > 0) journalId = await postJournal(req.identity, {
       description: `Payroll payment ${run.month}`, sourceType: 'payroll_payment', sourceId: run.id,
@@ -645,11 +742,11 @@ export function registerPhaseC(app, H) {
       FROM documents d LEFT JOIN document_folders f ON f.id=d.folder_id
       WHERE d.company_id=?${scope.sql}${q ? ' AND d.name LIKE ?' : ''} ORDER BY d.created_at DESC LIMIT 300`,
       args: [req.identity.companyId, ...scope.args, ...(q ? [`%${q}%`] : [])] });
-    res.json({ documents: r.rows });
+    res.json({ documents: r.rows.map(d => ({ ...d, url: d.kind === 'link' && !isHttpUrl(d.url) ? '' : d.url })) });
   }));
   app.post('/api/documents', auth, guard('documents'), perm('documents', 'edit'), wrap(async (req, res) => {
     const d = parse(z.object({ name: z.string().trim().min(2).max(200), folderId: z.string().uuid().nullable().optional(),
-      dataUrl: z.string().max(760000).optional(), url: z.string().trim().url().max(1000).optional() }), req.body, res);
+      dataUrl: z.string().max(760000).optional(), url: httpUrl.optional() }), req.body, res);
     if (!d) return;
     if (!d.dataUrl && !d.url) return res.status(400).json({ error: 'Upload a file (PDF/image/text up to 512 KB) or add a link.' });
     if (d.folderId) { const f = await db.execute({ sql: 'SELECT id FROM document_folders WHERE id=? AND company_id=?', args: [d.folderId, req.identity.companyId] }); if (!f.rows.length) return res.status(400).json({ error: 'Folder not found.' }); }
@@ -665,7 +762,10 @@ export function registerPhaseC(app, H) {
     const scope = branchClause(req.identity);
     const doc = (await db.execute({ sql: `SELECT * FROM documents WHERE id=? AND company_id=?${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
     if (!doc) return res.status(404).json({ error: 'Document not found.' });
-    if (doc.kind === 'link') return res.json({ url: doc.url });
+    if (doc.kind === 'link') {
+      if (!isHttpUrl(doc.url)) return res.status(400).json({ error: 'This document link is not an http(s) link and cannot be opened.' });
+      return res.json({ url: doc.url });
+    }
     const buf = Buffer.from(String(doc.data_url).split(',')[1] || '', 'base64');
     res.set({ 'Content-Type': doc.mime_type || 'application/octet-stream',
       'Content-Disposition': `attachment; filename="${doc.name.replaceAll('"', '')}"` }).send(buf);
@@ -990,6 +1090,10 @@ export function registerPhaseC(app, H) {
   const credRateLimit = max => (req, res, next) => {
     const k = `${req.identity.companyId}:${req.identity.sub}:${req.path}`;
     const now = Date.now();
+    if (credHits.size > 5000) for (const [key, v] of credHits) {
+      const live = v.filter(t => now - t < 60000);
+      if (live.length) credHits.set(key, live); else credHits.delete(key);
+    }
     const arr = (credHits.get(k) || []).filter(t => now - t < 60000);
     arr.push(now); credHits.set(k, arr);
     if (arr.length > max) return res.status(429).json({ error: 'Too many credential changes. Please wait a minute and try again.' });
@@ -1138,6 +1242,19 @@ export function registerPhaseC(app, H) {
   }
   const scrub = (text, secret) => String(text || '').split(secret || '\0').join('[redacted]').slice(0, 500);
   async function sendViaProvider(companyId, row) {
+    // Auth tokens are sealed in the queue body (phase-a issueToken); decrypt
+    // in memory only, for this send. A body that cannot be unsealed fails
+    // closed instead of emailing ciphertext.
+    if (typeof row.body === 'string' && row.body.includes('[[enc:')) {
+      let unsealed = row.body, failed = false;
+      unsealed = unsealed.replace(/\[\[enc:([^\]]+)\]\]/g, (_, sealed) => {
+        const plain = decryptSecret('auth-delivery', row.kind, sealed);
+        if (!plain) { failed = true; return ''; }
+        return plain;
+      });
+      if (failed) return { failed: true, error: 'Sealed message could not be decrypted (encryption key changed?). Ask the user to request a new link.' };
+      row = { ...row, body: unsealed };
+    }
     const cfg = { company_id: companyId, ...(await integrationRow(companyId)) };
     const cred = resolveChannel(cfg, row.channel);
     if (cred.pending) return cred;
@@ -1181,7 +1298,7 @@ export function registerPhaseC(app, H) {
       try { outcome = await sendViaProvider(row.company_id, row); }
       catch (e) { outcome = { failed: true, error: String(e.message || e).slice(0, 300) }; }
       if (outcome.sent) {
-        await db.execute({ sql: "UPDATE delivery_queue SET status='sent',attempts=attempts+1,sent_at=CURRENT_TIMESTAMP,provider_message_id=?,last_error='' WHERE id=?",
+        await db.execute({ sql: "UPDATE delivery_queue SET status='sent',attempts=attempts+1,sent_at=CURRENT_TIMESTAMP,provider_message_id=?,last_error='',body=CASE WHEN kind IN ('password_reset','email_verify') THEN '[auth token sent — body redacted]' ELSE body END WHERE id=?",
           args: [outcome.providerMessageId || '', row.id] });
         result.sent++; result.outcomes[row.id] = { status: 'sent', providerMessageId: outcome.providerMessageId || '' };
       } else if (outcome.pending) {
@@ -1189,7 +1306,7 @@ export function registerPhaseC(app, H) {
         result.pending++; result.reasons[row.channel] = outcome.reason;
         result.outcomes[row.id] = { status: 'pending_provider', error: outcome.reason };
       } else {
-        await db.execute({ sql: "UPDATE delivery_queue SET status='failed',attempts=attempts+1,last_error=? WHERE id=?",
+        await db.execute({ sql: "UPDATE delivery_queue SET status='failed',attempts=attempts+1,last_error=?,body=CASE WHEN kind IN ('password_reset','email_verify') THEN '[auth token delivery failed — body redacted]' ELSE body END WHERE id=?",
           args: [String(outcome.error || 'Send failed').slice(0, 500), row.id] });
         result.failed++; result.outcomes[row.id] = { status: 'failed', error: outcome.error || 'Send failed' };
       }
@@ -1295,6 +1412,13 @@ export function registerPhaseC(app, H) {
       }
     }
     if (process.env.WHATSAPP_APP_SECRET) secrets.push(process.env.WHATSAPP_APP_SECRET);
+    // Fail closed: a message for a KNOWN company number is only accepted
+    // with a verifiable signature. No app secret configured (company or
+    // env) means reject, never accept unsigned. Unknown numbers keep the
+    // 200-ignore behaviour (nothing is stored, no tenant is guessed).
+    const knownOwners = [...owners.values()].filter(Boolean);
+    if (knownOwners.length && !secrets.length)
+      return res.status(403).json({ error: 'WhatsApp webhook is not configured with an app secret for this company.' });
     if (secrets.length) {
       const sig = String(req.headers['x-hub-signature-256'] || '');
       const raw = req.rawBody?.length ? req.rawBody : Buffer.from(JSON.stringify(req.body || {}));
@@ -1308,6 +1432,13 @@ export function registerPhaseC(app, H) {
       if (!owner) continue; // unknown number: ignore, never guess a tenant
       const companyId = owner.company_id;
       for (const msg of value.messages || []) {
+        // Dedupe by WhatsApp message id: Meta retries deliveries, and a
+        // replay must not duplicate the inbox message/contact/thread.
+        if (msg.id) {
+          const claim = await db.execute({ sql: 'INSERT OR IGNORE INTO whatsapp_message_dedupe(company_id,message_id) VALUES(?,?)',
+            args: [companyId, String(msg.id)] });
+          if (!claim.rowsAffected) continue;
+        }
         const from = String(msg.from || '');
         const body = msg.text?.body || `[${msg.type || 'message'}]`;
         let contact = (await db.execute({ sql: `SELECT id FROM contacts WHERE company_id=? AND replace(replace(replace(phone,' ',''),'-',''),'+','') LIKE ? LIMIT 1`,

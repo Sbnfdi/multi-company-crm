@@ -621,4 +621,18 @@ async function runSchemaMigrations() {
   // figure; with no discount/delivery/input VAT it is also the subtotal).
   await db.execute('UPDATE purchase_orders SET subtotal=total WHERE subtotal=0 AND total>0');
   await db.execute('UPDATE supplier_bills SET subtotal=total WHERE subtotal=0 AND total>0');
+
+  // Full-test bug fixes: credit-note idempotency (unique per company+invoice
+  // when a key is supplied), WhatsApp message dedupe ledger, and one
+  // performance review per employee+period. Additive/idempotent; the review
+  // index is guarded so legacy duplicates cannot crash startup (the API
+  // still rejects new duplicates).
+  const bugfixColumns=[['credit_notes','idempotency_key','TEXT']];
+  for (const [table,name,type] of bugfixColumns){const info=new Set((await db.execute(`PRAGMA table_info(${table})`)).rows.map(r=>r.name));if(!info.has(name))await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);}
+  await db.batch([
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_credit_notes_idempotency ON credit_notes(company_id,invoice_id,idempotency_key) WHERE idempotency_key IS NOT NULL`,
+    `CREATE TABLE IF NOT EXISTS whatsapp_message_dedupe (company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, message_id TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(company_id,message_id))`,
+  ], 'write');
+  try { await db.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_reviews_employee_period ON performance_reviews(company_id,employee_id,lower(trim(period)))`); }
+  catch { console.error('performance_reviews: duplicate employee+period rows exist; unique index skipped'); }
 }

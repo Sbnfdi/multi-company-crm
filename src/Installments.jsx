@@ -85,7 +85,7 @@ export function InstallmentPlanPanel({ req, money, date, invoice, canEdit, canMa
     finally { setBusy(false); }
   }
 
-  if (!data) return <section className="payment-summary installment-panel"><p className="ops-msg">Loading installments…</p></section>;
+  if (!data) return <section className="payment-summary installment-panel"><p className="ops-msg" role="status" aria-live="polite">Loading installments…</p></section>;
   const plan = data.plan;
   const pending = data.invoice?.pending ?? 0;
   const downCents = Math.round(Number(form.downPayment || 0) * 100);
@@ -111,7 +111,7 @@ export function InstallmentPlanPanel({ req, money, date, invoice, canEdit, canMa
           {plan.status === 'active' ? `${money(plan.scheduleRemaining, plan.currency)} remaining` : plan.status}
         </span>}
       </div>
-      {msg && <p className="ops-msg">{msg}</p>}
+      {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
 
       {!plan && pending > 0 && canEdit && !showCreate && (
         <button type="button" className="primary-action" onClick={() => setShowCreate(true)}>
@@ -366,7 +366,7 @@ export default function InstallmentsReport({ req, money, date, onView }) {
   const summary = data?.summary;
   return (
     <div className="installment-report">
-      {msg && <p className="ops-msg">{msg}</p>}
+      {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
       <div className="stats-grid installment-stats">
         <section className="panel stat-card"><small>ACTIVE PLANS</small><b>{summary ? summary.activePlans : '…'}</b>
           <p>{summary ? `${money(summary.outstanding)} outstanding on qists` : ''}</p></section>

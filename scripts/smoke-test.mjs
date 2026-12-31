@@ -513,6 +513,17 @@ try {
   check('email verification confirmed', verifyConfirm.status === 200 && verifyConfirm.data.verified, JSON.stringify(verifyConfirm));
   const resetReq = await req('/api/auth/password-reset/request', { method: 'POST', body: { email: `owner-a-${stamp}@example.test` } });
   check('password reset token issued (queued delivery)', resetReq.status === 200 && !!resetReq.data.token, JSON.stringify(resetReq).slice(0, 150));
+  // Bugfix D: the queued reset email must not hold the raw token at rest.
+  const { createClient: resetCreateClient } = await import('@libsql/client');
+  const resetDb = resetCreateClient({ url: `file:${join(dir, 'smoke.db')}` });
+  const resetQueueRow = (await resetDb.execute({ sql: `SELECT body FROM delivery_queue
+    WHERE kind='password_reset' AND recipient=? ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+    args: [`owner-a-${stamp}@example.test`] })).rows[0];
+  check('bugfix D: reset token sealed in delivery queue, never plaintext',
+    !!resetQueueRow && !String(resetQueueRow.body).includes(resetReq.data.token)
+    && String(resetQueueRow.body).includes('[[enc:'),
+    String(resetQueueRow?.body || '').slice(0, 60));
+  resetDb.close();
   const resetConfirm = await req('/api/auth/password-reset/confirm', { method: 'POST', body: { token: resetReq.data.token, password: 'smoke-password-2' } });
   check('password reset confirmed', resetConfirm.status === 200, JSON.stringify(resetConfirm));
   const relogin = await req('/api/auth/login', { method: 'POST', body: { email: `owner-a-${stamp}@example.test`, password: 'smoke-password-2' } });
@@ -827,12 +838,28 @@ try {
   check('webhook: WhatsApp verification challenge', webhookVerify.status === 200 && (await webhookVerify.text()) === 'challenge-123', webhookVerify.status);
   const webhookBad = await fetch(`${base}/api/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=wrong&hub.challenge=x`);
   check('webhook: wrong verify token rejected', webhookBad.status === 403, webhookBad.status);
-  const webhookMsg = await req('/api/webhooks/whatsapp', { method: 'POST', body: { entry: [{ changes: [{ value: {
+  const webhookPayloadEarly = { entry: [{ changes: [{ value: {
     metadata: { phone_number_id: '1234567890', display_phone_number: '+923001234567' },
     contacts: [{ wa_id: '923009999999', profile: { name: 'WhatsApp Buyer' } }],
     messages: [{ id: `wamid.${stamp}`, from: '923009999999', type: 'text', text: { body: 'Assalamualaikum, price please' } }],
-  } }] }] } });
-  check('webhook: incoming WhatsApp message received', webhookMsg.status === 200 && webhookMsg.data.received === 1, JSON.stringify(webhookMsg));
+  } }] }] };
+  // Fail closed: known company, no app secret configured anywhere yet.
+  const webhookNoSecret = await req('/api/webhooks/whatsapp', { method: 'POST', body: webhookPayloadEarly });
+  check('webhook: fail closed when no app secret configured (403, not accepted)',
+    webhookNoSecret.status === 403, JSON.stringify(webhookNoSecret));
+  await req('/api/integrations', { method: 'PUT', token: A, body: { whatsappAppSecret: 'appsecret-early-7777' } });
+  const { createHmac: hmacEarly } = await import('node:crypto');
+  const earlyRaw = JSON.stringify(webhookPayloadEarly);
+  const earlySig = 'sha256=' + hmacEarly('sha256', 'appsecret-early-7777').update(earlyRaw).digest('hex');
+  const webhookMsgRes = await fetch(`${base}/api/webhooks/whatsapp`, { method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-hub-signature-256': earlySig }, body: earlyRaw });
+  const webhookMsg = { status: webhookMsgRes.status, data: await webhookMsgRes.json().catch(() => ({})) };
+  check('webhook: signed incoming WhatsApp message received', webhookMsg.status === 200 && webhookMsg.data.received === 1, JSON.stringify(webhookMsg));
+  const webhookReplayRes = await fetch(`${base}/api/webhooks/whatsapp`, { method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-hub-signature-256': earlySig }, body: earlyRaw });
+  const webhookReplay = await webhookReplayRes.json().catch(() => ({}));
+  check('webhook: replayed message id deduplicated (received 0)',
+    webhookReplayRes.status === 200 && webhookReplay.received === 0, JSON.stringify(webhookReplay));
   const inboxAfterWa = await req('/api/inbox', { token: A });
   check('webhook: message landed in shared inbox', inboxAfterWa.data.threads.some(t => t.channel === 'whatsapp'), JSON.stringify(inboxAfterWa.data.threads.map(t => t.channel)));
   const cronBad = await fetch(`${base}/api/jobs/run`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-cron-secret': 'wrong' }, body: '{}' });
@@ -845,7 +872,7 @@ try {
 
   // --- Phase D: per-company WhatsApp/email/SMS credentials ---
   const SECRET_A = { wa: 'wa-token-alpha-AAAA', verify: 'verify-alpha-5555', app: 'appsecret-alpha-6666', email: 'email-key-alpha-1111', sms: 'sms-key-alpha-3333' };
-  const SECRET_B = { wa: 'wa-token-beta-BBBB', email: 'email-key-beta-2222', sms: 'sms-key-beta-4444' };
+  const SECRET_B = { wa: 'wa-token-beta-BBBB', app: 'appsecret-beta-8888', email: 'email-key-beta-2222', sms: 'sms-key-beta-4444' };
   const saveA = await req('/api/integrations', { method: 'PUT', token: A, body: {
     whatsappAccessToken: SECRET_A.wa, whatsappVerifyToken: SECRET_A.verify, whatsappAppSecret: SECRET_A.app,
     emailApiUrl: `${mockBase}/email-a`, emailApiKey: SECRET_A.email,
@@ -854,7 +881,7 @@ try {
     && saveA.data.credentials.whatsapp.source === 'company' && saveA.data.credentials.email.source === 'company',
     JSON.stringify(saveA.data).slice(0, 300));
   const saveB = await req('/api/integrations', { method: 'PUT', token: B, body: {
-    whatsappNumber: '+923009876543', whatsappPhoneNumberId: '9876543210', whatsappAccessToken: SECRET_B.wa,
+    whatsappNumber: '+923009876543', whatsappPhoneNumberId: '9876543210', whatsappAccessToken: SECRET_B.wa, whatsappAppSecret: SECRET_B.app,
     emailFrom: 'billing@beta.example', emailApiUrl: `${mockBase}/email-b`, emailApiKey: SECRET_B.email,
     smsSender: 'BETA', smsApiUrl: `${mockBase}/sms-b`, smsApiKey: SECRET_B.sms } });
   check('phase-d: company B saves different credentials', saveB.status === 200, JSON.stringify(saveB).slice(0, 200));
@@ -936,11 +963,20 @@ try {
   check('phase-d: webhook verification accepts a company verify token',
     verifyA.status === 200 && (await verifyA.text()) === 'chal-a', verifyA.status);
   const aInboxBefore = (await req('/api/inbox', { token: A })).data.threads.length;
-  const webhookB = await req('/api/webhooks/whatsapp', { method: 'POST', body: { entry: [{ changes: [{ value: {
+  const { createHmac: hmacB } = await import('node:crypto');
+  const webhookBRaw = JSON.stringify({ entry: [{ changes: [{ value: {
     metadata: { phone_number_id: '9876543210', display_phone_number: '+923009876543' },
     contacts: [{ wa_id: '923003333333', profile: { name: 'Beta Buyer' } }],
     messages: [{ id: `wamid.b-${stamp}`, from: '923003333333', type: 'text', text: { body: 'Beta ke liye message' } }],
-  } }] }] } });
+  } }] }] });
+  const webhookBUnsigned = await fetch(`${base}/api/webhooks/whatsapp`, { method: 'POST',
+    headers: { 'Content-Type': 'application/json' }, body: webhookBRaw });
+  check('webhook: unsigned message to company with secret rejected', webhookBUnsigned.status === 403, webhookBUnsigned.status);
+  const webhookBRes = await fetch(`${base}/api/webhooks/whatsapp`, { method: 'POST',
+    headers: { 'Content-Type': 'application/json',
+      'x-hub-signature-256': 'sha256=' + hmacB('sha256', SECRET_B.app).update(webhookBRaw).digest('hex') },
+    body: webhookBRaw });
+  const webhookB = { status: webhookBRes.status, data: await webhookBRes.json().catch(() => ({})) };
   const bInbox = await req('/api/inbox', { token: B });
   const aInboxAfter = (await req('/api/inbox', { token: A })).data.threads.length;
   check('phase-d: webhook routes by phone_number_id to the owning company only',
@@ -2032,12 +2068,16 @@ try {
   const bMain = readFileSync(new URL('../src/main.jsx', import.meta.url), 'utf8');
   const bCache = readFileSync(new URL('../src/cache.js', import.meta.url), 'utf8');
   const bVercel = readFileSync(new URL('../vercel.json', import.meta.url), 'utf8');
-  check('blank-guard: boot fallback + watchdog in index.html (never empty root)',
-    bHtml.includes('boot-fallback') && bHtml.includes('fieldnote-boot-retry') && bHtml.includes('Reset'),
+  const bBootJs = readFileSync(new URL('../public/boot-watchdog.js', import.meta.url), 'utf8');
+  const bBootCss = readFileSync(new URL('../public/boot.css', import.meta.url), 'utf8');
+  check('blank-guard: boot fallback + watchdog externalized (CSP script-src self, never empty root)',
+    bHtml.includes('boot-fallback') && bHtml.includes('/boot-watchdog.js') && bHtml.includes('/boot.css')
+    && !bHtml.includes('<style') && !bHtml.includes('onclick')
+    && bBootJs.includes('fieldnote-boot-retry') && bHtml.includes('Reset'),
     'index audit');
-  check('preloader: inline 3D orbit before login, min 600ms + 1200ms watchdog, reduced-motion, no Three.js',
-    bHtml.includes('id="fn-pre"') && bHtml.includes('fn-ring') && bHtml.includes('prefers-reduced-motion')
-    && bHtml.includes('__fnPreStart') && bHtml.includes('},1200)')
+  check('preloader: external 3D orbit before login, min 600ms + 1200ms watchdog, reduced-motion, no Three.js',
+    bHtml.includes('id="fn-pre"') && bBootCss.includes('fn-ring') && bBootCss.includes('prefers-reduced-motion')
+    && bBootJs.includes('__fnPreStart') && bBootJs.includes('},1200)')
     && bMain.includes('600 - (Date.now()') && bMain.includes('fn-done')
     && !bMain.includes('three') && !bHtml.includes('OrbitalScene'),
     'preloader audit');
@@ -3922,7 +3962,7 @@ try {
     && q7Sw.includes("url.pathname.startsWith('/api/')") && q7Sw.includes("request.method !== 'GET'")
     && q7Sw.includes('NO self.skipWaiting') && q7Sw.includes("'SKIP_WAITING'")
     && q7Sw.includes("url.pathname.startsWith('/assets/')")
-    && q7Index.includes('rel="manifest"') && q7Index.includes('fieldnote-offline')
+    && q7Index.includes('rel="manifest"') && readFileSync(new URL('../public/boot-watchdog.js', import.meta.url), 'utf8').includes('fieldnote-offline')
     && q7Vercel.includes('"/sw.js"') && q7Vercel.includes('application/manifest+json')
     && q7Ws.includes("You're offline") && q7Ws.includes('Sync now') && q7Ws.includes('Offline queue')
     && q7Ws.includes('have not synced yet. Signing out deletes them')
@@ -4796,6 +4836,228 @@ try {
   const p3Run = await req('/api/payroll/runs', { method: 'POST', token: P3, body: { month: '2026-12' } });
   const p3Wps = await req(`/api/payroll/runs/${p3Run.data.run.id}/wps.csv`, { token: P3 });
   check('phase3: WPS CSV with IBAN', p3Run.status === 201 && p3Wps.status === 200 && String(p3Wps.data.raw || '').includes('SA0380000000608010167519'), JSON.stringify(p3Wps).slice(0, 200));
+
+
+  // --- Full-test bug fixes (A-D) regressions ---
+  const bfWs = await req('/api/workspaces', { method: 'POST', token: A, body: { companyName: 'Bugfix Co' } });
+  const BF = bfWs.data.token, bfCompany = bfWs.data.user.companyId;
+  const bfContact = await req('/api/contacts', { method: 'POST', token: BF, body: { name: 'Bugfix Buyer', email: 'bf-buyer@example.test', phone: '+923001111222', stage: 'customer', tags: 'bfvip' } });
+  const bfProduct = await req('/api/inventory/products', { method: 'POST', token: BF, body: { name: 'Bugfix Widget', sku: `BF-${stamp}`, costPrice: 5, salePrice: 10, openingQuantity: 5 } });
+  const bfProductId = bfProduct.data.product.id;
+  // B: invalid EAN-13 check digit rejected on create + patch; valid accepted.
+  const bfBadEan = await req('/api/inventory/products', { method: 'POST', token: BF, body: { name: 'Bad EAN', barcode: '4006381333932', salePrice: 1 } });
+  const bfGoodEan = await req('/api/inventory/products', { method: 'POST', token: BF, body: { name: 'Good EAN', barcode: '4006381333931', salePrice: 1 } });
+  const bfPatchEan = await req(`/api/inventory/products/${bfProductId}`, { method: 'PATCH', token: BF, body: { barcode: '4006381333932' } });
+  check('bugfix B: invalid EAN-13 check digit rejected (create+patch), valid accepted',
+    bfBadEan.status === 400 && bfGoodEan.status === 201 && bfPatchEan.status === 400,
+    JSON.stringify([bfBadEan.status, bfGoodEan.status, bfPatchEan.status, bfBadEan.data]));
+  // A: credit-note idempotency replay.
+  const bfInvoice = await req('/api/invoices', { method: 'POST', token: BF, body: { contactId: bfContact.data.contact.id, lines: [{ description: 'Bugfix service', quantity: 1, unitPrice: 100, taxRateBps: 0 }] } });
+  const bfCnBody = { amount: 10, reason: 'Idempotency probe', apply: true, idempotencyKey: `cn-smoke-${stamp}` };
+  const bfCn1 = await req(`/api/invoices/${bfInvoice.data.invoice.id}/credit-notes`, { method: 'POST', token: BF, body: bfCnBody });
+  const bfCn2 = await req(`/api/invoices/${bfInvoice.data.invoice.id}/credit-notes`, { method: 'POST', token: BF, body: bfCnBody });
+  const bfCnList = await req('/api/credit-notes', { token: BF });
+  check('bugfix A: credit-note idempotency key replays original, credited once',
+    bfCn1.status === 201 && bfCn2.status === 200 && bfCn2.data.creditNote.duplicate === true
+    && bfCn2.data.creditNote.id === bfCn1.data.creditNote.id
+    && bfCn2.data.creditNote.number === bfCn1.data.creditNote.number
+    && bfCn2.data.creditNote.invoiceBalance === bfCn1.data.creditNote.invoiceBalance
+    && bfCnList.data.creditNotes.length === 1,
+    JSON.stringify([bfCn1.data, bfCn2.data, bfCnList.data.creditNotes?.length]).slice(0, 300));
+  // B: duplicate GRN lines aggregate; 6+6 over-receives, 4+4 succeeds.
+  const bfSupplier = await req('/api/suppliers', { method: 'POST', token: BF, body: { name: 'Bugfix Supplies' } });
+  const bfPo = await req('/api/purchase-orders', { method: 'POST', token: BF, body: { supplierId: bfSupplier.data.supplier.id, lines: [{ productId: bfProductId, quantity: 10, unitCost: 5 }] } });
+  await req(`/api/purchase-orders/${bfPo.data.purchaseOrder.id}/order`, { method: 'POST', token: BF, body: {} });
+  const bfPoList = await req('/api/purchase-orders', { token: BF });
+  const bfLineId = bfPoList.data.purchaseOrders.find(x => x.id === bfPo.data.purchaseOrder.id)?.lines?.[0]?.id;
+  const bfGrnOver = await req(`/api/purchase-orders/${bfPo.data.purchaseOrder.id}/receive`, { method: 'POST', token: BF, body: { lines: [{ lineId: bfLineId, quantity: 6 }, { lineId: bfLineId, quantity: 6 }] } });
+  const bfGrnOk = await req(`/api/purchase-orders/${bfPo.data.purchaseOrder.id}/receive`, { method: 'POST', token: BF, body: { lines: [{ lineId: bfLineId, quantity: 4 }, { lineId: bfLineId, quantity: 4 }] } });
+  const bfPoAfter = await req('/api/purchase-orders', { token: BF });
+  const bfReceived = Number(bfPoAfter.data.purchaseOrders.find(x => x.id === bfPo.data.purchaseOrder.id)?.lines?.[0]?.received_quantity);
+  check('bugfix B: duplicate GRN lines aggregate (6+6 rejected, 4+4 received 8)',
+    bfGrnOver.status === 400 && bfGrnOk.status === 200 && bfReceived === 8,
+    JSON.stringify([bfGrnOver.status, bfGrnOver.data, bfGrnOk.status, bfReceived]).slice(0, 300));
+  // B: future manual journal rejected.
+  const bfAccounts = await req('/api/accounting/accounts', { token: BF });
+  const bfCash = bfAccounts.data.accounts.find(x => x.code === '1000');
+  const bfEquity = bfAccounts.data.accounts.find(x => x.code === '3000');
+  const bfFuture = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  const bfJournal = await req('/api/accounting/journals', { method: 'POST', token: BF, body: { date: bfFuture, description: 'Future entry probe', lines: [{ accountId: bfCash.id, debit: 10, credit: 0 }, { accountId: bfEquity.id, debit: 0, credit: 10 }] } });
+  check('bugfix B: future manual journal rejected clearly',
+    bfJournal.status === 400 && /future/i.test(bfJournal.data.error || ''), JSON.stringify(bfJournal));
+  // C: shift times, employee/applicant email + IBAN validation.
+  const bfShiftBad = await req('/api/hr/shifts', { method: 'POST', token: BF, body: { name: 'Broken', startsAt: '24:00', endsAt: '25:99' } });
+  const bfShiftEqual = await req('/api/hr/shifts', { method: 'POST', token: BF, body: { name: 'Equal', startsAt: '09:00', endsAt: '09:00' } });
+  const bfShiftNight = await req('/api/hr/shifts', { method: 'POST', token: BF, body: { name: 'Night', startsAt: '22:00', endsAt: '06:00' } });
+  check('bugfix C: shift times validated (invalid + equal rejected, overnight ok)',
+    bfShiftBad.status === 400 && bfShiftEqual.status === 400 && bfShiftNight.status === 201,
+    JSON.stringify([bfShiftBad.status, bfShiftEqual.status, bfShiftNight.status]));
+  const bfEmpBadEmail = await req('/api/hr/employees', { method: 'POST', token: BF, body: { name: 'Bad Email', email: 'not-an-email', monthlySalary: 1000 } });
+  const bfEmpBadIban = await req('/api/hr/employees', { method: 'POST', token: BF, body: { name: 'Bad Iban', iban: 'SA0380000000608010167518', monthlySalary: 1000 } });
+  const bfEmp = await req('/api/hr/employees', { method: 'POST', token: BF, body: { name: 'Bugfix Emp', email: 'bf-emp@example.test', iban: 'SA0380000000608010167519', monthlySalary: 3100 } });
+  const bfEmpId = bfEmp.data.employee?.id;
+  const bfPatchIban = await req(`/api/hr/employees/${bfEmpId}`, { method: 'PATCH', token: BF, body: { iban: 'XX00INVALID' } });
+  const bfOpening = await req('/api/payroll/openings', { method: 'POST', token: BF, body: { title: 'Bugfix Role' } });
+  const bfApplicantBad = await req('/api/payroll/applicants', { method: 'POST', token: BF, body: { openingId: bfOpening.data.opening.id, name: 'Bad Applicant', email: 'nope' } });
+  check('bugfix C: employee/applicant email + IBAN format validated',
+    bfEmpBadEmail.status === 400 && bfEmpBadIban.status === 400 && bfEmp.status === 201
+    && bfPatchIban.status === 400 && bfApplicantBad.status === 400,
+    JSON.stringify([bfEmpBadEmail.status, bfEmpBadIban.status, bfEmp.status, bfPatchIban.status, bfApplicantBad.status]));
+  // C: future attendance + left employee blocks.
+  const bfAttFuture = await req('/api/hr/attendance/mark', { method: 'POST', token: BF, body: { employeeId: bfEmpId, date: bfFuture, status: 'present' } });
+  const bfLeft = await req('/api/hr/employees', { method: 'POST', token: BF, body: { name: 'Left Emp', monthlySalary: 1000 } });
+  await req(`/api/hr/employees/${bfLeft.data.employee.id}`, { method: 'PATCH', token: BF, body: { status: 'left' } });
+  const bfLeftAtt = await req('/api/hr/attendance/mark', { method: 'POST', token: BF, body: { employeeId: bfLeft.data.employee.id, date: '2026-12-01', status: 'present' } });
+  const bfLeaveTypes = await req('/api/hr/leave-types', { token: BF });
+  const bfUnpaid = bfLeaveTypes.data.leaveTypes.find(x => Number(x.paid) === 0);
+  const bfLeftLeave = await req('/api/hr/leave-requests', { method: 'POST', token: BF, body: { employeeId: bfLeft.data.employee.id, leaveTypeId: bfUnpaid.id, startsOn: '2027-01-04', endsOn: '2027-01-04' } });
+  check('bugfix C: future attendance rejected; left employee blocked from attendance + leave',
+    bfAttFuture.status === 400 && bfLeftAtt.status === 400 && bfLeftLeave.status === 400,
+    JSON.stringify([bfAttFuture.status, bfLeftAtt.status, bfLeftLeave.status]));
+  // C: leave overlap + days_per_year balance.
+  const bfAnnual = await req('/api/hr/leave-types', { method: 'POST', token: BF, body: { name: 'Bugfix annual', daysPerYear: 2, paid: true } });
+  const bfLeave1 = await req('/api/hr/leave-requests', { method: 'POST', token: BF, body: { employeeId: bfEmpId, leaveTypeId: bfAnnual.data.leaveType.id, startsOn: '2027-02-01', endsOn: '2027-02-02' } });
+  const bfLeaveOverlap = await req('/api/hr/leave-requests', { method: 'POST', token: BF, body: { employeeId: bfEmpId, leaveTypeId: bfUnpaid.id, startsOn: '2027-02-02', endsOn: '2027-02-03' } });
+  const bfLeaveBalance = await req('/api/hr/leave-requests', { method: 'POST', token: BF, body: { employeeId: bfEmpId, leaveTypeId: bfAnnual.data.leaveType.id, startsOn: '2027-03-01', endsOn: '2027-03-01' } });
+  check('bugfix C: leave overlap + days_per_year balance enforced',
+    bfLeave1.status === 201 && bfLeaveOverlap.status === 409 && bfLeaveBalance.status === 409,
+    JSON.stringify([bfLeave1.status, bfLeaveOverlap.data, bfLeaveBalance.data]).slice(0, 300));
+  // C: duplicate review same period (case/space variant too).
+  const bfReview1 = await req('/api/payroll/reviews', { method: 'POST', token: BF, body: { employeeId: bfEmpId, period: '2026-Q4', rating: 4 } });
+  const bfReview2 = await req('/api/payroll/reviews', { method: 'POST', token: BF, body: { employeeId: bfEmpId, period: ' 2026-q4 ', rating: 5 } });
+  check('bugfix C: duplicate performance review same period rejected',
+    bfReview1.status === 201 && bfReview2.status === 409, JSON.stringify([bfReview1.status, bfReview2.status]));
+  // C: payroll month validation + negative net rejected, no run created.
+  const bfPayBadMonth = await req('/api/payroll/runs', { method: 'POST', token: BF, body: { month: '2026-13' } });
+  const bfPayNegative = await req('/api/payroll/runs', { method: 'POST', token: BF, body: { month: '2026-11', adjustments: [{ employeeId: bfEmpId, deductions: [{ label: 'Huge deduction', amount: 99999 }] }] } });
+  const bfRunsAfterNeg = await req('/api/payroll/runs', { token: BF });
+  check('bugfix C: payroll month 01-12 validated; negative net rejected, no run',
+    bfPayBadMonth.status === 400 && bfPayNegative.status === 400
+    && !(bfRunsAfterNeg.data.runs || []).some(r => r.month === '2026-11'),
+    JSON.stringify([bfPayBadMonth.data, bfPayNegative.data]).slice(0, 300));
+  // C: unpaid-leave overlap dedupe (legacy overlapping approved rows via DB)
+  // + absent on an unpaid date deducts once: Dec 7,8,9 = 3 days of 3100/31.
+  const bfUnpaidReq = await req('/api/hr/leave-requests', { method: 'POST', token: BF, body: { employeeId: bfEmpId, leaveTypeId: bfUnpaid.id, startsOn: '2026-12-07', endsOn: '2026-12-08' } });
+  await req(`/api/hr/leave-requests/${bfUnpaidReq.data.leaveRequest.id}/decision`, { method: 'POST', token: BF, body: { decision: 'approved' } });
+  await req('/api/hr/attendance/mark', { method: 'POST', token: BF, body: { employeeId: bfEmpId, date: '2026-12-07', status: 'absent' } });
+  const { createClient: bfCreateClient } = await import('@libsql/client');
+  const bfDb = bfCreateClient({ url: `file:${join(dir, 'smoke.db')}` });
+  const { randomUUID: bfUuid } = await import('node:crypto');
+  await bfDb.execute({ sql: `INSERT INTO leave_requests(id,company_id,employee_id,leave_type_id,starts_on,ends_on,days,reason,status)
+    VALUES(?,?,?,?,?,?,?,?, 'approved')`,
+    args: [bfUuid(), bfCompany, bfEmpId, bfUnpaid.id, '2026-12-08', '2026-12-09', 2, 'legacy overlap'] });
+  const bfPayroll = await req('/api/payroll/runs', { method: 'POST', token: BF, body: { month: '2026-12' } });
+  check('bugfix C: payroll unpaid overlap deduped by date (3 days, net 2800)',
+    bfPayroll.status === 201 && bfPayroll.data.run.totalDeductions === 30000 && bfPayroll.data.run.totalNet === 280000,
+    JSON.stringify(bfPayroll.data).slice(0, 300));
+  // C: contract addCycle month-end anchor clamp Jan31 -> Feb28 -> Mar31 -> Apr30.
+  const bfContract = await req('/api/contracts', { method: 'POST', token: BF, body: { contactId: bfContact.data.contact.id, title: 'Anchor retainer', cycle: 'monthly', amount: 100, taxRateBps: 0, startDate: '2027-01-31', nextBillingDate: '2027-01-31' } });
+  const bfBilling = await req('/api/contracts/run-billing', { method: 'POST', token: BF, body: { asOf: '2027-03-31' } });
+  const bfContracts = await req('/api/contracts', { token: BF });
+  const bfContractRow = bfContracts.data.contracts.find(c => c.id === bfContract.data.contract.id);
+  const bfPeriods = (bfBilling.data.billed || []).filter(b => b.contractId === bfContract.data.contract.id).map(b => b.period);
+  check('bugfix C: contract cycle anchor clamps month-end without drift',
+    bfPeriods.join(',') === '2027-01-31:monthly,2027-02-28:monthly,2027-03-31:monthly'
+    && bfContractRow.next_billing_date === '2027-04-30',
+    JSON.stringify([bfPeriods, bfContractRow?.next_billing_date]));
+  // C: helpdesk reply reopens resolved ticket.
+  const bfTicket = await req('/api/helpdesk/tickets', { method: 'POST', token: BF, body: { contactId: bfContact.data.contact.id, subject: 'Reopen probe', description: 'x' } });
+  await req(`/api/helpdesk/tickets/${bfTicket.data.ticket.id}`, { method: 'PATCH', token: BF, body: { status: 'resolved' } });
+  const bfReply = await req(`/api/helpdesk/tickets/${bfTicket.data.ticket.id}/replies`, { method: 'POST', token: BF, body: { body: 'Still broken', visibility: 'public' } });
+  const bfTicketAfter = await req(`/api/helpdesk/tickets/${bfTicket.data.ticket.id}`, { token: BF });
+  check('bugfix C: helpdesk reply reopens resolved ticket',
+    bfReply.status === 201 && bfReply.data.reopened === true && bfTicketAfter.data.ticket.status === 'open',
+    JSON.stringify([bfReply.data, bfTicketAfter.data.ticket?.status]).slice(0, 250));
+  // C: campaign cancel-after-send guard; draft cancel still works.
+  const bfCampaign = await req('/api/campaigns', { method: 'POST', token: BF, body: { name: 'Bugfix campaign', channel: 'email', subject: 'Hi {{name}}', body: 'Hello {{name}}', audienceTag: 'bfvip' } });
+  await req(`/api/campaigns/${bfCampaign.data.campaign.id}/send`, { method: 'POST', token: BF, body: {} });
+  const bfCancelSent = await req(`/api/campaigns/${bfCampaign.data.campaign.id}/cancel`, { method: 'POST', token: BF, body: {} });
+  const bfDraft = await req('/api/campaigns', { method: 'POST', token: BF, body: { name: 'Draft campaign', channel: 'email', subject: 'Hi', body: 'Hello', audienceTag: 'bfvip' } });
+  const bfCancelDraft = await req(`/api/campaigns/${bfDraft.data.campaign.id}/cancel`, { method: 'POST', token: BF, body: {} });
+  check('bugfix C: campaign cancel after send blocked, draft cancel ok',
+    bfCancelSent.status === 409 && bfCancelDraft.status === 200,
+    JSON.stringify([bfCancelSent.status, bfCancelDraft.status]));
+  // C: storefront contact requirement + stock cap + max quantity.
+  const bfSlug = `bugfix-store-${stamp}`;
+  await req('/api/storefront/settings', { method: 'PUT', token: BF, body: { slug: bfSlug, enabled: true } });
+  const bfStoreProducts = await req(`/api/store/${bfSlug}`);
+  const bfStock = Number(bfStoreProducts.data.products.find(p => p.id === bfProductId)?.stock ?? bfStoreProducts.data.products.find(p => p.id === bfProductId)?.on_hand);
+  const bfOrderNoContact = await req(`/api/store/${bfSlug}/order`, { method: 'POST', body: { name: 'No Contact', items: [{ productId: bfProductId, quantity: 1 }] } });
+  const bfOrderBadEmail = await req(`/api/store/${bfSlug}/order`, { method: 'POST', body: { name: 'Bad Email', email: 'nope', items: [{ productId: bfProductId, quantity: 1 }] } });
+  const bfOrderBadPhone = await req(`/api/store/${bfSlug}/order`, { method: 'POST', body: { name: 'Bad Phone', phone: '123', items: [{ productId: bfProductId, quantity: 1 }] } });
+  const bfOrderOverStock = await req(`/api/store/${bfSlug}/order`, { method: 'POST', body: { name: 'Over Stock', email: 'over@example.test', items: [{ productId: bfProductId, quantity: bfStock + 1 }] } });
+  const bfOrderDupOver = await req(`/api/store/${bfSlug}/order`, { method: 'POST', body: { name: 'Dup Over', email: 'dup-over@example.test', items: [{ productId: bfProductId, quantity: bfStock }, { productId: bfProductId, quantity: 1 }] } });
+  const bfOrderHuge = await req(`/api/store/${bfSlug}/order`, { method: 'POST', body: { name: 'Huge Qty', email: 'huge@example.test', items: [{ productId: bfProductId, quantity: 1001 }] } });
+  check('bugfix C: storefront requires phone/email, caps qty vs stock + 1000 max',
+    bfOrderNoContact.status === 400 && bfOrderBadEmail.status === 400 && bfOrderBadPhone.status === 400
+    && bfOrderOverStock.status === 409 && /available|out of stock/i.test(bfOrderOverStock.data.error || '')
+    && bfOrderDupOver.status === 409 && bfOrderHuge.status === 400,
+    JSON.stringify([bfStock, bfOrderNoContact.status, bfOrderBadEmail.status, bfOrderBadPhone.status,
+      bfOrderOverStock.status, bfOrderOverStock.data, bfOrderDupOver.status, bfOrderHuge.status]).slice(0, 350));
+  // D: document links http/https only (server), https accepted.
+  const bfDocBad = await req('/api/documents', { method: 'POST', token: BF, body: { name: 'Evil link', url: 'javascript:alert(1)' } });
+  const bfDocOk = await req('/api/documents', { method: 'POST', token: BF, body: { name: 'Good link', url: 'https://example.test/policy' } });
+  check('bugfix D: document link javascript: rejected, https accepted',
+    bfDocBad.status === 400 && bfDocOk.status === 201, JSON.stringify([bfDocBad.status, bfDocOk.status]));
+  // D: malformed JSON 400, oversized JSON 413, security + rate-limit headers.
+  const bfMalformed = await fetch(`${base}/api/contacts`, { method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${BF}` }, body: '{not json' });
+  const bfOversized = await fetch(`${base}/api/contacts`, { method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${BF}` },
+    body: JSON.stringify({ name: 'x'.repeat(40000) }) });
+  const bfHeadersRes = await fetch(`${base}/api/contacts`, { headers: { Authorization: `Bearer ${BF}` } });
+  check('bugfix D: malformed JSON 400, oversized JSON 413',
+    bfMalformed.status === 400 && bfOversized.status === 413,
+    `${bfMalformed.status}/${bfOversized.status}`);
+  check('bugfix D: CSP script-src self, mic/geo denied, rate-limit headers present',
+    (bfHeadersRes.headers.get('content-security-policy') || '').includes("script-src 'self'")
+    && (bfHeadersRes.headers.get('permissions-policy') || '').includes('microphone=()')
+    && (bfHeadersRes.headers.get('permissions-policy') || '').includes('geolocation=()')
+    && !!bfHeadersRes.headers.get('ratelimit-limit') && !!bfHeadersRes.headers.get('ratelimit-remaining'),
+    JSON.stringify([...bfHeadersRes.headers.entries()].filter(([k]) => /security|permissions|ratelimit/.test(k))));
+  // D: worker unseals a sealed auth-token queue row at send time and
+  // redacts the body after. (Sealed fixture row: the real reset flow's
+  // sealed-at-rest check sits with the reset test above; a fresh reset
+  // request here would hit the auth rate limit.)
+  process.env.INTEGRATION_ENCRYPTION_KEY = 'smoke-throwaway-encryption-key-0123456789';
+  const { encryptSecret: bfEncrypt } = await import('../server/integration-crypto.js');
+  const bfFakeToken = `smoke-sealed-token-${stamp}`;
+  const bfQueueId = bfUuid();
+  await bfDb.execute({ sql: `INSERT INTO delivery_queue(id,company_id,channel,recipient,subject,body,kind)
+    VALUES(?,?,'email','bf-emp@example.test','Reset your Fieldnote password',?,'password_reset')`,
+    args: [bfQueueId, bfCompany, `Use this one-hour link token to continue: [[enc:${bfEncrypt('auth-delivery', 'password_reset', bfFakeToken)}]]`] });
+  captures.length = 0;
+  await req('/api/integrations/process-queue', { method: 'POST', token: BF, body: {} });
+  const bfQueueAfter = (await bfDb.execute({ sql: 'SELECT body,status FROM delivery_queue WHERE id=?', args: [bfQueueId] })).rows[0];
+  check('bugfix D: worker unseals + sends reset token, queue body redacted after',
+    captures.some(c => JSON.stringify(c.body).includes(bfFakeToken))
+    && bfQueueAfter.status === 'sent' && !String(bfQueueAfter.body).includes(bfFakeToken)
+    && !String(bfQueueAfter.body).includes('[[enc:'),
+    JSON.stringify([bfQueueAfter.status, String(bfQueueAfter.body).slice(0, 60), captures.length]));
+  bfDb.close();
+  // D + A + a11y static wiring checks.
+  const bfPhaseASrc = readFileSync(new URL('../src/PhaseA.jsx', import.meta.url), 'utf8');
+  const bfPhaseCSrc = readFileSync(new URL('../src/PhaseC.jsx', import.meta.url), 'utf8');
+  const bfIndexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const bfVercel = readFileSync(new URL('../vercel.json', import.meta.url), 'utf8');
+  const bfStyles = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const bfServerSrc = ['index.js', 'phase-b.js', 'phase-c.js', 'hr-saudi.js', 'storefronts.js']
+    .map(f => readFileSync(new URL(`../server/${f}`, import.meta.url), 'utf8')).join('\n');
+  const bfAllJsx = readdirSync(new URL('../src', import.meta.url)).filter(f => f.endsWith('.jsx'))
+    .map(f => readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8')).join('\n');
+  check('bugfix A/D static: UI sends credit-note idempotency key; doc render http(s) only',
+    bfPhaseASrc.includes('idempotencyKey: cnIdemRef.current')
+    && bfPhaseCSrc.includes('Link blocked') && /https\?:/.test(bfPhaseCSrc), 'static wiring');
+  check('bugfix D static: watchdog externalized, vercel security headers, guards fail closed',
+    bfIndexHtml.includes('/boot-watchdog.js') && !bfIndexHtml.includes('<style') && !bfIndexHtml.includes('onclick')
+    && bfVercel.includes('Content-Security-Policy') && bfVercel.includes("script-src 'self'")
+    && bfVercel.includes('microphone=()') && bfVercel.includes('geolocation=()')
+    && !/catch\s*\{\s*next\(\)/.test(bfServerSrc) && !/catch\{next\(\)\}/.test(bfServerSrc), 'static headers/guards');
+  check('bugfix D a11y: ops-msg aria-live everywhere, placeholder labels, dialog escape, contrast',
+    !/className="ops-msg"(?! role="status" aria-live="polite")/.test(bfAllJsx)
+    && bfPhaseCSrc.includes('aria-label="Full name"')
+    && bfAllJsx.includes('role="dialog"') && bfAllJsx.includes("e.key==='Escape'")
+    && !bfStyles.includes('--muted:#81877e') && !bfStyles.includes('--faint:#98a198'), 'a11y static');
 
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }

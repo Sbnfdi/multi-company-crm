@@ -68,13 +68,13 @@ export function ZatcaPhase2Settings({ req, user }) {
         here, get a one-time password (OTP) from the Fatoora portal (fatoora.zatca.gov.sa → Onboard new
         solution unit — your VAT registration must be active), then compliance CSID → compliance checks →
         production CSID. Keys and CSID secrets are encrypted and shown masked only.</p></div></div>
-    {msg && <p className="ops-msg">{msg}</p>}
+    {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
     <p className="ops-empty">Status: <b>{STATUS_LABEL[z.csidStatus] || z.csidStatus}</b>
       {' · '}Environment: <b>{z.environment}</b> ({z.baseUrl})
       {z.productionCsidHint ? ` · Production CSID ${z.productionCsidHint}` : ''}
       {z.complianceCsidHint ? ` · Compliance CSID ${z.complianceCsidHint}` : ''}
       {` · Documents in chain (ICV): ${z.lastIcv}`}</p>
-    {z.missingSetup.length > 0 && <p className="ops-msg">Still needed for live Phase 2: {z.missingSetup.join('; ')}.</p>}
+    {z.missingSetup.length > 0 && <p className="ops-msg" role="status" aria-live="polite">Still needed for live Phase 2: {z.missingSetup.join('; ')}.</p>}
     <ol className="ops-empty" style={{ paddingLeft: 18 }}>
       {z.onboardingSteps.map(s => <li key={s.key}>{s.done ? '✓' : '○'} {s.label}</li>)}
     </ol>

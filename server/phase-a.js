@@ -10,21 +10,41 @@ import zlib from 'node:zlib';
 import { db } from './db.js';
 import { zatcaQrPayload, zatcaQrDataUrl, isoTimestamp } from './zatca.js';
 import { paidDerivedSql, creditedDerivedSql, pendingDerivedSql, withPaymentSummary, paymentSummaryFrom, invoicePaymentHistory } from './payment-summary.js';
+import { encryptSecret } from './integration-crypto.js';
 import { planRestockFromInvoice, planStandaloneReturn, restockOps, restockSummary, planConsumption, consumptionOps, consumptionSummary, sweepExpiryAlerts, serialNumbersSchema, batchAllocationsSchema, trackingModeOf } from './tracking.js';
 
 const cents = n => Math.round(Number((Number(n) * 100).toFixed(6))); // 2dp money, float-safe
 const today = () => new Date().toISOString().slice(0, 10);
 
 export function rateLimit({ windowMs = 60000, max = 300 } = {}) {
+  // NOTE: in-memory per instance (serverless instances do not share this
+  // store, so the effective limit is per-instance until a shared store such
+  // as Redis/Upstash is provisioned). Expired keys are evicted so the map
+  // cannot grow without bound under IP churn.
   const hits = new Map();
+  let lastSweep = 0;
   return (req, res, next) => {
     const isAuth = (req.originalUrl || req.path).includes('/api/auth') && !(req.originalUrl || req.path).startsWith('/api/auth/me'); // session check is not a credential attempt
     const key = `${req.ip || 'local'}:${isAuth ? 'auth' : 'api'}`;
     const limit = isAuth ? Math.min(max, 30) : max;
     const now = Date.now();
+    if (now - lastSweep >= windowMs || hits.size > 10000) {
+      lastSweep = now;
+      for (const [k, v] of hits) {
+        const live = v.filter(t => now - t < windowMs);
+        if (live.length) hits.set(k, live); else hits.delete(k);
+      }
+    }
     const arr = (hits.get(key) || []).filter(t => now - t < windowMs);
     arr.push(now); hits.set(key, arr);
-    if (arr.length > limit) return res.status(429).json({ error: 'Too many requests. Please wait a minute and try again.' });
+    const resetSec = Math.max(1, Math.ceil((arr[0] + windowMs - now) / 1000));
+    res.set('RateLimit-Limit', String(limit));
+    res.set('RateLimit-Remaining', String(Math.max(0, limit - arr.length)));
+    res.set('RateLimit-Reset', String(resetSec));
+    if (arr.length > limit) {
+      res.set('Retry-After', String(resetSec));
+      return res.status(429).json({ error: 'Too many requests. Please wait a minute and try again.' });
+    }
     next();
   };
 }
@@ -290,6 +310,7 @@ export function registerPhaseA(app, H) {
   }));
   app.post('/api/invoices/:id/credit-notes', auth, permit('owner', 'admin', 'manager', 'accountant'), wrap(async (req, res) => {
     const p = z.object({ amount: z.number().positive().max(100000000), reason: z.string().trim().max(400).optional(),
+      idempotencyKey: z.string().trim().min(8).max(120).optional(),
       apply: z.boolean().default(true), restock: z.boolean().default(false),
       productId: z.string().uuid().optional(), quantity: z.number().positive().optional(),
       serialNumbers: serialNumbersSchema, batchAllocations: batchAllocationsSchema }).safeParse(req.body);
@@ -298,6 +319,19 @@ export function registerPhaseA(app, H) {
     let inv = (await db.execute({ sql: `SELECT i.*, ${paidDerivedSql('i')} AS paid_derived, ${creditedDerivedSql('i')} AS credited_derived FROM invoices i WHERE i.id=? AND i.company_id=?${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
     if (inv) inv = withPaymentSummary(inv);
     if (!inv) return res.status(404).json({ error: 'Invoice not found.' });
+    // Idempotent replay: same key on the same invoice returns the original
+    // credit note instead of issuing (and restocking/journaling) a second.
+    if (p.data.idempotencyKey) {
+      const prior = (await db.execute({ sql: 'SELECT * FROM credit_notes WHERE company_id=? AND invoice_id=? AND idempotency_key=?',
+        args: [req.identity.companyId, inv.id, p.data.idempotencyKey] })).rows[0];
+      if (prior) {
+        const bal = Math.max(0, Number(inv.total) - Number(inv.paid) - Number(inv.credited || 0));
+        return res.status(200).json({ creditNote: { id: prior.id, number: prior.number, amount: Number(prior.amount),
+          taxAmount: Number(prior.tax_amount || 0), status: prior.status, invoiceBalance: bal,
+          paid: Number(inv.paid), pending: bal, duplicate: true,
+          paymentSummary: paymentSummaryFrom(inv), restocked: [] } });
+      }
+    }
     if (inv.status === 'void') return res.status(409).json({ error: 'This invoice is void — a credit note cannot be issued against it.' });
     const amount = cents(p.data.amount), balance = Number(inv.total) - Number(inv.paid) - Number(inv.credited || 0);
     if (amount > Number(inv.total) - Number(inv.credited || 0)) return res.status(400).json({ error: 'Credit cannot exceed the invoice total less earlier credits.' });
@@ -306,8 +340,21 @@ export function registerPhaseA(app, H) {
     const plannedRestock = p.data.restock ? await planRestockItems(req, inv, { fraction: Number(inv.total) > 0 ? amount / Number(inv.total) : 0,
       productId: p.data.productId, quantity: p.data.quantity, serialNumbers: p.data.serialNumbers, batchAllocations: p.data.batchAllocations }) : null;
     const id = randomUUID(), number = await numberFor(req.identity.companyId, 'credit_notes', 'CN');
-    await db.execute({ sql: 'INSERT INTO credit_notes(id,company_id,branch_id,invoice_id,number,amount,tax_amount,reason,status,restock,created_by,applied_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
-      args: [id, req.identity.companyId, inv.branch_id, inv.id, number, amount, taxAmount, p.data.reason || '', p.data.apply ? 'applied' : 'issued', p.data.restock ? 1 : 0, req.identity.sub, p.data.apply ? new Date().toISOString() : null] });
+    try {
+      await db.execute({ sql: 'INSERT INTO credit_notes(id,company_id,branch_id,invoice_id,number,amount,tax_amount,reason,status,restock,created_by,applied_at,idempotency_key) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        args: [id, req.identity.companyId, inv.branch_id, inv.id, number, amount, taxAmount, p.data.reason || '', p.data.apply ? 'applied' : 'issued', p.data.restock ? 1 : 0, req.identity.sub, p.data.apply ? new Date().toISOString() : null, p.data.idempotencyKey || null] });
+    } catch (e) {
+      // Concurrent double-submit raced past the replay check: the unique
+      // index fired. Return the winner instead of a 500 / second credit.
+      if (p.data.idempotencyKey && /unique|constraint/i.test(String(e.message || ''))) {
+        const prior = (await db.execute({ sql: 'SELECT * FROM credit_notes WHERE company_id=? AND invoice_id=? AND idempotency_key=?',
+          args: [req.identity.companyId, inv.id, p.data.idempotencyKey] })).rows[0];
+        if (prior) return res.status(200).json({ creditNote: { id: prior.id, number: prior.number,
+          amount: Number(prior.amount), taxAmount: Number(prior.tax_amount || 0), status: prior.status,
+          duplicate: true, restocked: [] } });
+      }
+      throw e;
+    }
     if (p.data.apply) {
       const credited = Number(inv.credited || 0) + amount;
       const status = Number(inv.total) - Number(inv.paid) - credited <= 0 ? 'paid' : Number(inv.paid) > 0 ? 'partial' : 'unpaid';
@@ -745,9 +792,14 @@ export function registerPhaseA(app, H) {
     const raw = randomBytes(32).toString('hex');
     const hash = createHash('sha256').update(raw).digest('hex');
     await db.execute({ sql: 'INSERT INTO auth_tokens(id,user_id,kind,token_hash,expires_at) VALUES(?,?,?,?,datetime(\'now\',\'+1 hour\'))', args: [randomUUID(), user.id, kind, hash] });
+    // auth_tokens stores only the SHA-256 hash. The delivery queue must be
+    // able to send the raw token later, so it stores it AES-256-GCM
+    // encrypted (integration-crypto key) behind a marker the queue worker
+    // decrypts in memory at send time — never plaintext at rest.
+    const sealed = encryptSecret('auth-delivery', kind, raw);
     await db.execute({ sql: 'INSERT INTO delivery_queue(id,company_id,channel,recipient,subject,body,kind,reference_id) VALUES(?,NULL,?,?,?,?,?,?)',
       args: [randomUUID(), 'email', user.email, kind === 'password_reset' ? 'Reset your Fieldnote password' : 'Verify your Fieldnote email',
-        `Use this one-hour link token to continue: ${raw}`, kind, user.id] });
+        `Use this one-hour link token to continue: [[enc:${sealed}]]`, kind, user.id] });
     return raw;
   }
   app.post('/api/auth/password-reset/request', wrap(async (req, res) => {

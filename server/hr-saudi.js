@@ -164,7 +164,7 @@ async function applyPunch(companyId, emp, punchedAt, direction, source) {
   return 'imported';
 }
 async function importPunches(companyId, rows, source) {
-  const emps = await db.execute({ sql: `SELECT id,name,branch_id,employee_code FROM employees
+  const emps = await db.execute({ sql: `SELECT id,name,branch_id,employee_code,status FROM employees
     WHERE company_id=? AND employee_code IS NOT NULL AND employee_code!=''`, args: [companyId] });
   const byCode = new Map(emps.rows.map(e => [String(e.employee_code).toLowerCase(), e]));
   const results = [];
@@ -175,6 +175,9 @@ async function importPunches(companyId, rows, source) {
     if (!emp) { results.push({ row: i + 1, status: 'error', employeeCode: parsed.data.employeeCode, error: 'Unknown employee code.' }); continue; }
     const ts = normalizeTimestamp(parsed.data.timestamp);
     if (!ts) { results.push({ row: i + 1, status: 'error', employeeCode: parsed.data.employeeCode, error: 'Invalid timestamp.' }); continue; }
+    if (emp.status === 'left') { results.push({ row: i + 1, status: 'error', employeeCode: parsed.data.employeeCode, error: 'Employee has left; attendance cannot be recorded.' }); continue; }
+    // Future punches (beyond a small device clock-skew allowance) reject.
+    if (new Date(ts).getTime() > Date.now() + 5 * 60000) { results.push({ row: i + 1, status: 'error', employeeCode: parsed.data.employeeCode, error: 'Punch timestamp is in the future.' }); continue; }
     const status = await applyPunch(companyId, emp, ts, parsed.data.direction, source);
     results.push({ row: i + 1, status, employeeCode: parsed.data.employeeCode, employeeId: emp.id, timestamp: ts, direction: parsed.data.direction });
   }
@@ -237,13 +240,13 @@ export function registerHrSaudi(app, H) {
   const guard = key => async (req, res, next) => {
     try { if (await moduleEnabled(req.identity.companyId, key)) return next();
       return res.status(403).json({ error: 'This module is turned off for your company. An admin can enable it in Settings.' });
-    } catch { next(); }
+    } catch (e) { console.error('access guard failed', e); return res.status(503).json({ error: 'Access check failed. Please try again in a moment.' }); }
   };
   const perm = (moduleKey, action) => async (req, res, next) => {
     try { const p = await permissionFor(req.identity.companyId, req.identity.role, moduleKey);
       if (p[action]) return next();
       return res.status(403).json({ error: `Your role does not have ${action} permission for this module.` });
-    } catch { next(); }
+    } catch (e) { console.error('access guard failed', e); return res.status(503).json({ error: 'Access check failed. Please try again in a moment.' }); }
   };
   const hrAdmin = permit(...HR_ADMIN_ROLES);
 

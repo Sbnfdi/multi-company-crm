@@ -40,13 +40,13 @@ function useMembers(req) {
 }
 
 const ContactSelect = ({ contacts, value, onChange, optional }) =>
-  <select value={value || ''} onChange={e => onChange(e.target.value)}>
+  <select value={value || ''} onChange={e => onChange(e.target.value)} aria-label={optional ? 'No contact' : 'Choose contact'}>
     <option value="">{optional ? 'No contact' : 'Choose contact…'}</option>
     {(contacts || []).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
   </select>;
 
 const MemberSelect = ({ members, value, onChange, placeholder = 'Unassigned' }) =>
-  <select value={value || ''} onChange={e => onChange(e.target.value)}>
+  <select value={value || ''} onChange={e => onChange(e.target.value)} aria-label={placeholder}>
     <option value="">{placeholder}</option>
     {(members || []).map(m => <option key={m.id} value={m.id} disabled={m.active === false}>{m.name} ({m.role}){m.active === false ? ' — inactive' : ''}</option>)}
   </select>;
@@ -86,15 +86,15 @@ export function Contracts({ req, data, money, user, refresh }) {
   const transition = (c, verb) => act(`Contract ${verb}`, () => post(`/api/contracts/${c.id}/${verb}`), load);
 
   return <div className="ops-grid">
-    {msg && <p className="ops-msg">{msg}</p>}
+    {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
     <Section title="New contract" sub="Recurring billing agreement; invoices are generated per cycle.">
       <div className="ops-form">
         <ContactSelect contacts={data?.contacts} value={form.contactId} onChange={v => set('contactId', v)} />
-        <input placeholder="Title (e.g. Monthly retainer)" value={form.title || ''} onChange={e => set('title', e.target.value)} />
+        <input placeholder="Title (e.g. Monthly retainer)" aria-label="Title (e.g. Monthly retainer)" value={form.title || ''} onChange={e => set('title', e.target.value)} />
         <select value={form.cycle || 'monthly'} onChange={e => set('cycle', e.target.value)}>
           <option value="monthly">Monthly</option><option value="quarterly">Quarterly</option><option value="yearly">Yearly</option></select>
-        <input type="number" min="0" step="0.01" placeholder="Amount per cycle" value={form.amount || ''} onChange={e => set('amount', e.target.value)} />
-        <input type="number" min="0" step="0.01" placeholder="Tax % (blank = company VAT, 15% ZATCA)" value={form.taxPct || ''} onChange={e => set('taxPct', e.target.value)} />
+        <input type="number" min="0" step="0.01" placeholder="Amount per cycle" aria-label="Amount per cycle" value={form.amount || ''} onChange={e => set('amount', e.target.value)} />
+        <input type="number" min="0" step="0.01" placeholder="Tax % (blank = company VAT, 15% ZATCA)" aria-label="Tax % (blank = company VAT, 15% ZATCA)" value={form.taxPct || ''} onChange={e => set('taxPct', e.target.value)} />
         <label>Start <input type="date" value={form.startDate || today()} onChange={e => set('startDate', e.target.value)} /></label>
         <label>Next billing <input type="date" value={form.nextBillingDate || ''} onChange={e => set('nextBillingDate', e.target.value)} /></label>
         <label>Renewal <input type="date" value={form.renewalDate || ''} onChange={e => set('renewalDate', e.target.value)} /></label>
@@ -164,14 +164,14 @@ export function Rentals({ req, data, money, user, refresh }) {
   const transition = (b, verb, body) => act(`Booking ${label(verb)}`, () => post(`/api/rentals/bookings/${b.id}/${verb}`, body), load);
 
   return <div className="ops-grid">
-    {msg && <p className="ops-msg">{msg}</p>}
+    {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
     <Section title="Resources" sub="Equipment, spaces and services that can be booked out.">
       <div className="ops-form">
-        <input placeholder="Resource name" value={form.resName || ''} onChange={e => set('resName', e.target.value)} />
+        <input placeholder="Resource name" aria-label="Resource name" value={form.resName || ''} onChange={e => set('resName', e.target.value)} />
         <select value={form.resKind || 'equipment'} onChange={e => set('resKind', e.target.value)}>
           <option value="equipment">Equipment</option><option value="space">Space</option><option value="service">Service</option></select>
-        <input type="number" min="0" step="0.01" placeholder="Rate per day" value={form.ratePerDay || ''} onChange={e => set('ratePerDay', e.target.value)} />
-        <input type="number" min="0" step="0.01" placeholder="Deposit" value={form.resDeposit || ''} onChange={e => set('resDeposit', e.target.value)} />
+        <input type="number" min="0" step="0.01" placeholder="Rate per day" aria-label="Rate per day" value={form.ratePerDay || ''} onChange={e => set('ratePerDay', e.target.value)} />
+        <input type="number" min="0" step="0.01" placeholder="Deposit" aria-label="Deposit" value={form.resDeposit || ''} onChange={e => set('resDeposit', e.target.value)} />
         <button className="primary-action" onClick={() => act('New resource', createResource, load)}>Add resource</button>
       </div>
       {resources.map(r => <Row key={r.id} main={r.name}
@@ -181,16 +181,16 @@ export function Rentals({ req, data, money, user, refresh }) {
     </Section>
     <Section title="New booking" sub="Overlapping bookings for the same resource are rejected.">
       <div className="ops-form">
-        <select value={form.resourceId || ''} onChange={e => set('resourceId', e.target.value)}><option value="">Choose resource…</option>
+        <select value={form.resourceId || ''} onChange={e => set('resourceId', e.target.value)} aria-label="Choose resource"><option value="">Choose resource…</option>
           {resources.map(r => <option key={r.id} value={r.id}>{r.name} · {money(r.rate_per_day)}/day</option>)}</select>
         <ContactSelect contacts={data?.contacts} value={form.contactId} onChange={v => set('contactId', v)} />
         <label>From <input type="datetime-local" value={form.startAt || ''} onChange={e => set('startAt', e.target.value)} /></label>
         <label>To <input type="datetime-local" value={form.endAt || ''} onChange={e => set('endAt', e.target.value)} /></label>
-        <input type="number" min="0" step="0.01" placeholder="Deposit (optional)" value={form.depositAmount || ''} onChange={e => set('depositAmount', e.target.value)} />
+        <input type="number" min="0" step="0.01" placeholder="Deposit (optional)" aria-label="Deposit (optional)" value={form.depositAmount || ''} onChange={e => set('depositAmount', e.target.value)} />
         <button className="primary-action" onClick={() => act('New booking', createBooking, load)}>Book</button>
       </div>
       <div className="ops-form">
-        <input type="number" min="0" step="0.01" placeholder="Deposit refund/forfeit amount (blank = full)" value={form.depActionAmount || ''} onChange={e => set('depActionAmount', e.target.value)} />
+        <input type="number" min="0" step="0.01" placeholder="Deposit refund/forfeit amount (blank = full)" aria-label="Deposit refund/forfeit amount (blank = full)" value={form.depActionAmount || ''} onChange={e => set('depActionAmount', e.target.value)} />
       </div>
     </Section>
     <Section title="Bookings" sub="Check out, return, invoice and settle deposits.">
@@ -250,20 +250,20 @@ export function Campaigns({ req, data, money, user, refresh }) {
   }
 
   return <div className="ops-grid">
-    {msg && <p className="ops-msg">{msg}</p>}
+    {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
     <Section title="New campaign" sub="Message a contact segment by stage and/or tag. Opted-out contacts are always skipped.">
       <div className="ops-form">
-        <input placeholder="Campaign name" value={form.name || ''} onChange={e => set('name', e.target.value)} />
+        <input placeholder="Campaign name" aria-label="Campaign name" value={form.name || ''} onChange={e => set('name', e.target.value)} />
         <select value={form.channel || 'email'} onChange={e => { set('channel', e.target.value); setMsg(''); }}>
           <option value="email">Email</option><option value="sms">SMS</option><option value="whatsapp">WhatsApp</option></select>
         {(form.channel || 'email') === 'email' &&
-          <input placeholder="Subject" value={form.subject || ''} onChange={e => set('subject', e.target.value)} />}
-        <input placeholder="Audience stage (optional)" value={form.audienceStage || ''} onChange={e => set('audienceStage', e.target.value)} />
-        <input placeholder="Audience tag (optional)" value={form.audienceTag || ''} onChange={e => set('audienceTag', e.target.value)} />
+          <input placeholder="Subject" aria-label="Subject" value={form.subject || ''} onChange={e => set('subject', e.target.value)} />}
+        <input placeholder="Audience stage (optional)" aria-label="Audience stage (optional)" value={form.audienceStage || ''} onChange={e => set('audienceStage', e.target.value)} />
+        <input placeholder="Audience tag (optional)" aria-label="Audience tag (optional)" value={form.audienceTag || ''} onChange={e => set('audienceTag', e.target.value)} />
         <label>Schedule <input type="datetime-local" value={form.scheduledAt || ''} onChange={e => set('scheduledAt', e.target.value)} /></label>
       </div>
       <div className="ops-form">
-        <textarea placeholder="Message body" value={form.body || ''} onChange={e => set('body', e.target.value)} />
+        <textarea placeholder="Message body" aria-label="Message body" value={form.body || ''} onChange={e => set('body', e.target.value)} />
         <button className="primary-action" onClick={() => act('New campaign', create, load)}>Create campaign</button>
       </div>
     </Section>
@@ -326,13 +326,13 @@ export function Automation({ req, data, money, user, refresh }) {
   }
 
   return <div className="ops-grid">
-    {msg && <p className="ops-msg">{msg}</p>}
+    {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
     <Section title="New rule" sub="When a trigger condition has held for the given days, queue the template message.">
       <div className="ops-form">
-        <input placeholder="Rule name" value={form.name || ''} onChange={e => set('name', e.target.value)} />
+        <input placeholder="Rule name" aria-label="Rule name" value={form.name || ''} onChange={e => set('name', e.target.value)} />
         <select value={form.trigger || 'quote_unanswered'} onChange={e => set('trigger', e.target.value)}>
           {TRIGGERS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select>
-        <input type="number" min="0" step="1" placeholder="After days" value={form.days || ''} onChange={e => set('days', e.target.value)} />
+        <input type="number" min="0" step="1" placeholder="After days" aria-label="After days" value={form.days || ''} onChange={e => set('days', e.target.value)} />
         <select value={form.channel || 'email'} onChange={e => set('channel', e.target.value)}>
           <option value="email">Email</option><option value="sms">SMS</option>
           <option value="whatsapp">WhatsApp</option><option value="none">No message (task only)</option></select>
@@ -340,7 +340,7 @@ export function Automation({ req, data, money, user, refresh }) {
       <div className="ops-form">
         {(form.channel || 'email') === 'none'
           ? <p className="ops-empty">Task only — a follow-up task is created, no message is sent, so no template is needed.</p>
-          : <textarea placeholder="Message template" value={form.template || ''} onChange={e => set('template', e.target.value)} />}
+          : <textarea placeholder="Message template" aria-label="Message template" value={form.template || ''} onChange={e => set('template', e.target.value)} />}
         <button className="primary-action" onClick={() => act('New rule', create, load)}>Create rule</button>
         <button className="row-action" onClick={() => act('Automation run', run, load)}>Run automation now</button>
       </div>
@@ -406,13 +406,13 @@ export function Projects({ req, data, money, user, refresh }) {
   const nextLabel = s => (s === 'todo' ? 'Start' : s === 'in_progress' ? 'Done' : 'Reopen');
 
   return <div className="ops-grid">
-    {msg && <p className="ops-msg">{msg}</p>}
+    {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
     <Section title="New project" sub="Track budget, tasks and labour cost per job.">
       <div className="ops-form">
-        <input placeholder="Project name" value={form.name || ''} onChange={e => set('name', e.target.value)} />
+        <input placeholder="Project name" aria-label="Project name" value={form.name || ''} onChange={e => set('name', e.target.value)} />
         <ContactSelect contacts={data?.contacts} value={form.contactId} onChange={v => set('contactId', v)} optional />
-        <input type="number" min="0" step="0.01" placeholder="Budget" value={form.budget || ''} onChange={e => set('budget', e.target.value)} />
-        <input type="number" min="0" step="0.01" placeholder="Hourly rate" value={form.hourlyRate || ''} onChange={e => set('hourlyRate', e.target.value)} />
+        <input type="number" min="0" step="0.01" placeholder="Budget" aria-label="Budget" value={form.budget || ''} onChange={e => set('budget', e.target.value)} />
+        <input type="number" min="0" step="0.01" placeholder="Hourly rate" aria-label="Hourly rate" value={form.hourlyRate || ''} onChange={e => set('hourlyRate', e.target.value)} />
         <button className="primary-action" onClick={() => act('New project', create, load)}>Create project</button>
       </div>
     </Section>
@@ -426,14 +426,14 @@ export function Projects({ req, data, money, user, refresh }) {
     </Section>
     {selected && <Section title={`Tasks · ${selected.name}`} sub="Add tasks, move them along, and log time (minutes/note/date apply to the row you log on).">
       <div className="ops-form">
-        <input placeholder="Task title" value={form.taskTitle || ''} onChange={e => set('taskTitle', e.target.value)} />
+        <input placeholder="Task title" aria-label="Task title" value={form.taskTitle || ''} onChange={e => set('taskTitle', e.target.value)} />
         <MemberSelect members={members} value={form.assigneeId} onChange={v => set('assigneeId', v)} />
         <label>Due <input type="date" value={form.dueOn || ''} onChange={e => set('dueOn', e.target.value)} /></label>
         <button className="primary-action" onClick={() => act('New task', createTask, reloadAll)}>Add task</button>
       </div>
       <div className="ops-form">
-        <input type="number" min="1" step="1" placeholder="Minutes to log" value={form.timeMinutes || ''} onChange={e => set('timeMinutes', e.target.value)} />
-        <input placeholder="Time note (optional)" value={form.timeNote || ''} onChange={e => set('timeNote', e.target.value)} />
+        <input type="number" min="1" step="1" placeholder="Minutes to log" aria-label="Minutes to log" value={form.timeMinutes || ''} onChange={e => set('timeMinutes', e.target.value)} />
+        <input placeholder="Time note (optional)" aria-label="Time note (optional)" value={form.timeNote || ''} onChange={e => set('timeNote', e.target.value)} />
         <label>Worked on <input type="date" value={form.workedOn || ''} onChange={e => set('workedOn', e.target.value)} /></label>
       </div>
       {tasks.map(t => <Row key={t.id} main={t.title}
@@ -504,19 +504,19 @@ export function Helpdesk({ req, data, money, user, refresh }) {
     async () => { await load(); if (ticket?.id === t.id) await loadTicket(t.id); });
 
   return <div className="ops-grid">
-    {msg && <p className="ops-msg">{msg}</p>}
+    {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
     <Section title="New ticket" sub="Log a support request with priority, category and owner.">
       <div className="ops-form">
         <ContactSelect contacts={data?.contacts} value={form.contactId} onChange={v => set('contactId', v)} optional />
-        <input placeholder="Subject" value={form.subject || ''} onChange={e => set('subject', e.target.value)} />
+        <input placeholder="Subject" aria-label="Subject" value={form.subject || ''} onChange={e => set('subject', e.target.value)} />
         <select value={form.priority || 'normal'} onChange={e => set('priority', e.target.value)}>
           <option value="low">Low</option><option value="normal">Normal</option>
           <option value="high">High</option><option value="urgent">Urgent</option></select>
-        <input placeholder="Category (optional)" value={form.category || ''} onChange={e => set('category', e.target.value)} />
+        <input placeholder="Category (optional)" aria-label="Category (optional)" value={form.category || ''} onChange={e => set('category', e.target.value)} />
         <MemberSelect members={members} value={form.assigneeId} onChange={v => set('assigneeId', v)} />
       </div>
       <div className="ops-form">
-        <textarea placeholder="Description (optional)" value={form.description || ''} onChange={e => set('description', e.target.value)} />
+        <textarea placeholder="Description (optional)" aria-label="Description (optional)" value={form.description || ''} onChange={e => set('description', e.target.value)} />
         <button className="primary-action" onClick={() => act('New ticket', create, load, ['subject','description','category'])}>Create ticket</button>
       </div>
     </Section>
@@ -540,16 +540,16 @@ export function Helpdesk({ req, data, money, user, refresh }) {
         sub={`${r.author_name || 'Team'} · ${label(r.visibility)} · ${dt(r.created_at)}`} />)}
       {!(ticket.replies || []).length && <p className="bell-empty">No replies yet.</p>}
       <div className="ops-form">
-        <textarea placeholder="Write a reply…" value={form.replyBody || ''} onChange={e => set('replyBody', e.target.value)} />
+        <textarea placeholder="Write a reply…" aria-label="Write a reply" value={form.replyBody || ''} onChange={e => set('replyBody', e.target.value)} />
         <select value={form.visibility || 'public'} onChange={e => set('visibility', e.target.value)}>
           <option value="public">Public reply</option><option value="internal">Internal note</option></select>
         <button className="primary-action" onClick={() => act('Reply', reply, reloadAll)}>Post reply</button>
       </div>
       <div className="ops-form">
-        <select value={form.tStatus || ''} onChange={e => set('tStatus', e.target.value)}>
+        <select value={form.tStatus || ''} onChange={e => set('tStatus', e.target.value)} aria-label="Status">
           <option value="">Status…</option><option value="open">Open</option><option value="in_progress">In progress</option><option value="waiting">Waiting</option>
           <option value="resolved">Resolved</option><option value="closed">Closed</option></select>
-        <select value={form.tPriority || ''} onChange={e => set('tPriority', e.target.value)}>
+        <select value={form.tPriority || ''} onChange={e => set('tPriority', e.target.value)} aria-label="Priority">
           <option value="">Priority…</option><option value="low">Low</option><option value="normal">Normal</option>
           <option value="high">High</option><option value="urgent">Urgent</option></select>
         <span>Assigned to {ticket.assignee_name || 'nobody'}</span>

@@ -70,7 +70,7 @@ export function CommissionSettings({ req, money, user }) {
         <h2>Commissions &amp; sales targets</h2>
         <p>Per-salesperson commission on paid sales only — flat % or marginal tiers by monthly paid-sales thresholds (each tier rate applies to the slice above its threshold). Rules carry active dates and cannot overlap for one person.</p>
       </div></div>
-      {msg && <p className="ops-msg">{msg}</p>}
+      {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
       {canManage && <>
         <div className="ops-form">
           {peopleSelect('userId', 'Salesperson…')}
@@ -130,7 +130,7 @@ export function CommissionSettings({ req, money, user }) {
             })}>Delete</button>
           )}
         </div>
-      )) : <p className="ops-msg">No commission rules yet. Add one above — until then paid sales earn no commission.</p>}
+      )) : <p className="ops-msg" role="status" aria-live="polite">No commission rules yet. Add one above — until then paid sales earn no commission.</p>}
     </section>
   );
 }
@@ -160,7 +160,7 @@ export default function Commissions({ req, money, user, t = x => x }) {
 
   return (
     <div className="ops-grid">
-      {msg && <p className="ops-msg">{msg}</p>}
+      {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
       <section className="panel ops-panel">
         <div className="panel-heading"><div>
           <h2>{t('Commissions & sales targets')}</h2>
@@ -198,7 +198,7 @@ export default function Commissions({ req, money, user, t = x => x }) {
               })}>Mark paid</button>
             </>}
           </div>
-        )) : <p className="ops-msg">No sales activity, targets or commission rules for {month} yet.</p>}
+        )) : <p className="ops-msg" role="status" aria-live="polite">No sales activity, targets or commission rules for {month} yet.</p>}
       </section>
 
       {payouts.length > 0 && (
