@@ -5122,6 +5122,15 @@ try {
     && bfStyles.includes('.perm-table{overflow-x:clip}'),
     'no h-scroll static');
 
+  check('invoices/quotes list: elegant doc grid, grouped actions, no duplicate paid/pending chips',
+    bfStyles.includes('.record-row.doc-row{display:grid')
+    && bfStyles.includes('.doc-row .row-actions{display:flex')
+    && bfAllJsx.includes('doc-head invoice-head')
+    && bfAllJsx.includes('record-row doc-row invoice-row')
+    && !bfAllJsx.includes('paid-pending-chips')
+    && !bfAllJsx.includes('>Paid in full</span>'),
+    'invoice list static');
+
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }
   check('auth rate limiting returns 429', rateLimited, 'no 429 within 40 attempts');

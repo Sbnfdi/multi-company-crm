@@ -2301,3 +2301,43 @@ html,body{overflow-x:clip}
 }
 .sidebar,.nav-section,.company-pop,.topbar{overflow-x:clip}
 table{max-width:100%}
+
+/* Invoices & receipts / quotes: elegant table grid (2026-12-31)
+   One aligned row: document/customer | total+paid/pending |
+   status | grouped actions. No duplicate chips, no h-scroll. */
+.doc-head{display:grid;grid-template-columns:40px minmax(0,1fr) minmax(150px,.62fr) 104px minmax(0,1.15fr);
+  gap:var(--sp-2);align-items:center;padding:8px;border-bottom:1px solid var(--line-2);
+  font-size:var(--fs-caption);font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3)}
+.doc-head>span:first-child{grid-column:2}
+.doc-head>span:nth-child(2){text-align:end}
+.doc-head>span:nth-child(4){text-align:end}
+.record-row.doc-row{display:grid;grid-template-columns:40px minmax(0,1fr) minmax(150px,.62fr) 104px minmax(0,1.15fr);
+  gap:var(--sp-2);align-items:center;flex-wrap:initial;padding:12px 8px}
+.doc-row .pipeline-symbol{justify-self:center}
+.doc-row .record-main{min-width:0}
+.doc-row .record-main b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.doc-row .record-main small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.doc-row .countdown-row{margin-top:4px;gap:4px}
+.doc-row .countdown-chip{padding:2px 8px}
+.doc-row .invoice-balance,.doc-row .record-value{text-align:end;justify-self:end;min-width:0}
+.doc-row .invoice-balance small{white-space:nowrap}
+.doc-row .status-pill{justify-self:start;margin:0}
+.doc-row .row-actions{display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-end;align-items:center;min-width:0}
+.doc-row .row-actions .row-action{min-height:32px;padding:4px 12px;white-space:nowrap}
+@media(max-width:1080px){
+  .doc-head{display:none}
+  .record-row.doc-row{grid-template-columns:40px minmax(0,1fr) auto auto;
+    grid-template-areas:"icon main balance status" "icon actions actions actions";row-gap:8px}
+  .doc-row .pipeline-symbol{grid-area:icon}
+  .doc-row .record-main{grid-area:main}
+  .doc-row .invoice-balance,.doc-row .record-value{grid-area:balance}
+  .doc-row .status-pill{grid-area:status}
+  .doc-row .row-actions{grid-area:actions;justify-content:flex-start}
+}
+@media(max-width:640px){
+  .record-row.doc-row{grid-template-columns:32px minmax(0,1fr) auto;
+    grid-template-areas:"icon main status" "icon balance balance" "icon actions actions"}
+  .doc-row .invoice-balance,.doc-row .record-value{text-align:start;justify-self:start}
+  .doc-row .invoice-balance small{white-space:normal}
+  .doc-row .row-actions .row-action{flex:1 1 auto}
+}
