@@ -29,9 +29,9 @@ export function ScheduleTable({ plan, money, date }) {
         <div className={`installment-row ${inst.overdue ? 'is-overdue' : ''}`} role="row" key={inst.id}>
           <span>{inst.seq}</span>
           <span>{date(inst.dueDate)}{inst.overdue ? <small> · {inst.daysOverdue}d overdue</small> : null}</span>
-          <span>{money(inst.amount, plan.currency)}</span>
-          <span>{money(inst.paidAmount, plan.currency)}</span>
-          <span><b>{money(inst.remaining, plan.currency)}</b></span>
+          <span data-label="Amount">{money(inst.amount, plan.currency)}</span>
+          <span data-label="Paid">{money(inst.paidAmount, plan.currency)}</span>
+          <span data-label="Remaining"><b>{money(inst.remaining, plan.currency)}</b></span>
           <span>
             <span className={`countdown-chip ${statusChip(inst.status)}`}>{statusLabel(inst.status)}</span>
             {inst.reminderAt && inst.remaining > 0 && (

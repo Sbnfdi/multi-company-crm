@@ -51,12 +51,12 @@ export function useConfirm() {
 // destructive (danger) confirms need a deliberate press-and-hold — the
 // button fills while held and only fires at 100%. Releasing early cancels.
 // Keyboard: hold Enter/Space the same way. A plain click never deletes.
-function HoldConfirmButton({ label, onConfirm }) {
+export function HoldConfirmButton({ label, onConfirm }) {
   const [hold, setHold] = useState(0);
   const rafRef = useRef(0);
-  const startRef = useRef(0);
+  const startRef = useRef(0); const pointerRef = useRef(null);
   const HOLD_MS = 900;
-  const stop = () => { cancelAnimationFrame(rafRef.current); rafRef.current = 0; setHold(0); };
+  const stop = () => { cancelAnimationFrame(rafRef.current); rafRef.current = 0; pointerRef.current = null; setHold(0); };
   const start = () => {
     if (rafRef.current) return;
     startRef.current = performance.now();
@@ -74,11 +74,11 @@ function HoldConfirmButton({ label, onConfirm }) {
       type="button"
       className="sign-out-yes is-danger hold-confirm"
       style={{ '--hold': hold }}
-      aria-label={`${label} — press and hold to confirm`}
-      onPointerDown={e => { e.preventDefault(); start(); }}
-      onPointerUp={stop}
-      onPointerLeave={stop}
-      onPointerCancel={stop}
+      aria-label={`${label} — press and hold to confirm`} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(hold*100)}
+      onPointerDown={e => { e.preventDefault(); if(pointerRef.current!==null)return; pointerRef.current=e.pointerId; start(); }}
+      onPointerUp={e=>{if(e.pointerId===pointerRef.current)stop()}}
+      onPointerMove={e=>{if(e.pointerId!==pointerRef.current)return; const r=e.currentTarget.getBoundingClientRect(); if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)stop()}}
+      onPointerCancel={e=>{if(e.pointerId===pointerRef.current)stop()}}
       onKeyDown={e => { if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) { e.preventDefault(); start(); } }}
       onKeyUp={e => { if (e.key === 'Enter' || e.key === ' ') stop(); }}
       onClick={e => e.preventDefault()}

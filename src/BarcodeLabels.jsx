@@ -59,7 +59,6 @@ export function BarcodeLabelModal({ products, companyName, money, onClose }) {
     const cleanup = () => { style.remove(); window.removeEventListener('afterprint', cleanup); };
     window.addEventListener('afterprint', cleanup);
     window.print();
-    setTimeout(cleanup, 1000);
   }
 
   return (

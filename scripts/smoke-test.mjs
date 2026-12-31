@@ -5059,6 +5059,14 @@ try {
     && bfAllJsx.includes('role="dialog"') && bfAllJsx.includes("e.key==='Escape'")
     && !bfStyles.includes('--muted:#81877e') && !bfStyles.includes('--faint:#98a198'), 'a11y static');
 
+  check('mobile+UI plan: type scale/8pt/glass/ambient + mobile fixes wired',
+    bfStyles.includes('--fs-display:32px') && bfStyles.includes('--sp-2:16px')
+    && bfStyles.includes('backdrop-filter:blur(10px)') && bfStyles.includes('radial-gradient(560px')
+    && bfStyles.includes('.top-search.is-open') && bfStyles.includes('.sign-out-scrim{place-items:center')
+    && bfAllJsx.includes('top-search-toggle') && bfAllJsx.includes('HoldConfirmButton')
+    && bfAllJsx.includes('onPointerMove={onMove}') && bfAllJsx.includes('data-label="Remaining"'),
+    'mobile/ui static');
+
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }
   check('auth rate limiting returns 429', rateLimited, 'no 429 within 40 attempts');

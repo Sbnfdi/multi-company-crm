@@ -1696,3 +1696,178 @@ button.is-progress::after{content:'';position:absolute;left:0;bottom:0;height:3p
 .line-row-head>b{font-size:10px}
 .line-row-amount{margin-left:auto;font:700 12px Manrope,sans-serif}
 .seller-warning{border:1px solid #f0d6ce;background:#fff5f2;color:#9b5345;border-radius:8px;padding:9px 11px}
+
+/* ============================================================
+   UI plan (Abdullah 2026-12-31) + mobile display audit fixes.
+   Visual hierarchy · 8-point grid · 4-size type scale ·
+   layered glass · ambient light. Professional enterprise,
+   minimal, colours unchanged. Appended last: wins cascade.
+   Type scale: display 32 / title 20 / body 14 / caption 12.
+   Spacing: multiples of 8 (8/16/24/32). */
+:root{--fs-display:32px;--fs-title:20px;--fs-body:14px;--fs-caption:12px;
+  --sp-1:8px;--sp-2:16px;--sp-3:24px;--sp-4:32px}
+/* Ambient light: soft brand glows behind the workspace, no motion cost */
+.main-area{background:
+  radial-gradient(560px 320px at 88% -80px,color-mix(in srgb,var(--brand-accent,#c5dda9) 20%,transparent),transparent 70%),
+  radial-gradient(640px 380px at -120px 12%,color-mix(in srgb,var(--brand-primary,#405c3d) 8%,transparent),transparent 70%)}
+body{background:var(--paper,#f6f4ee)}
+/* Layered glass: panels/topbar/modals get a translucent layer + blur */
+.panel,.graph-panel,.stat-card,.settings-card,.quick-card{
+  background:color-mix(in srgb,var(--card,#fffdf9) 88%,transparent);
+  backdrop-filter:blur(10px) saturate(1.15);-webkit-backdrop-filter:blur(10px) saturate(1.15);
+  border:1px solid color-mix(in srgb,var(--line,#e7e0cf) 82%,#fff);
+  box-shadow:0 1px 2px rgba(32,41,32,.04),0 12px 32px -18px rgba(32,41,32,.22)}
+.topbar{background:color-mix(in srgb,var(--paper,#f6f4ee) 78%,transparent);
+  backdrop-filter:blur(14px) saturate(1.2);-webkit-backdrop-filter:blur(14px) saturate(1.2)}
+.work-modal,.doc-modal,.sign-out-modal{
+  background:color-mix(in srgb,var(--card,#fffdf9) 94%,transparent);
+  backdrop-filter:blur(16px) saturate(1.2);-webkit-backdrop-filter:blur(16px) saturate(1.2)}
+.mobile-nav{background:color-mix(in srgb,#fffdf9 88%,transparent);
+  backdrop-filter:blur(14px) saturate(1.2);-webkit-backdrop-filter:blur(14px) saturate(1.2)}
+/* Visual hierarchy + 4-size type scale */
+.workspace-heading h1{font-size:var(--fs-display);line-height:1.12;letter-spacing:-.02em}
+.panel-heading h2,.settings-accordion-head h2{font-size:var(--fs-title);line-height:1.25;letter-spacing:-.01em}
+body,.record-main b,.settings-card-copy b{font-size:var(--fs-body)}
+.record-main small,.welcome-sub,.panel-heading p,.settings-card-copy small,
+.stat-card small,.section-overline{font-size:var(--fs-caption)}
+.section-overline{letter-spacing:.12em;text-transform:uppercase;font-weight:700}
+.welcome-sub{line-height:1.55}
+.stat-value{font-size:var(--fs-title);font-weight:800}
+/* 8-point grid spacing */
+.content{padding:var(--sp-4)}
+.panel{padding:var(--sp-3)}
+.panel+.panel,.panel.list-panel+.panel.list-panel{margin-top:var(--sp-2)}
+.stats-grid,.quick-grid,.graphs-grid,.ops-grid,.core-grid{gap:var(--sp-2)}
+.workspace-heading{margin-bottom:var(--sp-3)}
+.record-row{padding-block:var(--sp-1)}
+/* ---- Mobile audit fixes ---- */
+.top-search-toggle{display:none}
+.breadcrumb .crumb-company,.breadcrumb b{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row-action{display:inline-flex;align-items:center;justify-content:center}
+.hold-confirm{-webkit-touch-callout:none;touch-action:none;user-select:none;-webkit-user-select:none}
+.toast{z-index:65;overflow-wrap:anywhere;max-height:40dvh;overflow:auto}
+.toast button{min-width:44px;min-height:44px}
+.modal-scrim{overscroll-behavior:contain}
+.offline-banner{position:sticky;top:calc(66px + env(safe-area-inset-top));z-index:8}
+.offline-banner .row-action{margin-inline-start:auto}
+.offline-banner>span{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}
+.ops-msg code{overflow-wrap:anywhere}
+.perm-row{grid-template-columns:minmax(120px,1fr) 96px 96px}
+.perm-cell label{min-height:44px}
+.sf-section{scroll-margin-top:88px}
+.sf-brand{min-width:0}.sf-brand b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sf-cta{flex:none;white-space:nowrap}
+.public-head>div{min-width:0}.public-head h1,.sf-hero h1{overflow-wrap:anywhere}
+@media (max-width:800px){
+  .content{padding:var(--sp-3) var(--sp-2)}
+  .panel{padding:var(--sp-2)}
+  .workspace-heading h1{font-size:28px}
+  .workspace-heading .welcome-sub{font-size:var(--fs-caption);max-width:none;line-height:1.55}
+  .workspace-heading>.primary-action{font-size:var(--fs-body);gap:var(--sp-1);padding:0 var(--sp-2);width:100%;min-height:52px}
+  /* topbar: search toggle expands a full-width row; safe areas */
+  .topbar{padding-inline:calc(var(--sp-2) + env(safe-area-inset-left)) calc(var(--sp-2) + env(safe-area-inset-right));
+    padding-top:env(safe-area-inset-top);flex-wrap:wrap;height:auto;min-height:58px}
+  .top-search-toggle{display:grid;place-items:center;min-width:44px;min-height:44px}
+  .top-search{display:none}
+  .top-search.is-open{display:flex;order:3;flex:1 1 100%;min-width:0;margin-bottom:var(--sp-1)}
+  .top-search.is-open input{display:block;flex:1;min-width:0}
+  .top-search kbd{display:none}
+  .top-avatar,.icon-button{min-width:44px;min-height:44px}
+  .breadcrumb .crumb-company{display:none}
+  /* bottom nav */
+  .mobile-nav{padding-inline:calc(4px + env(safe-area-inset-left)) calc(4px + env(safe-area-inset-right));
+    scroll-snap-type:x proximity;
+    -webkit-mask-image:linear-gradient(90deg,transparent,#000 24px,#000 calc(100% - 24px),transparent);
+    mask-image:linear-gradient(90deg,transparent,#000 24px,#000 calc(100% - 24px),transparent)}
+  .mobile-nav button{scroll-snap-align:center;font-size:10.5px}
+  /* rows/tables wrap, actions reachable */
+  .record-row{flex-wrap:wrap}
+  .record-row>span:last-child{display:flex;flex-wrap:wrap;gap:var(--sp-1);min-width:0}
+  .ops-grid{grid-template-columns:minmax(0,1fr)}
+  .pos-callout{flex-wrap:wrap}
+  .pos-callout>div{flex:1 1 220px;min-width:0}
+  .pos-callout .primary-action{margin-inline-start:0;width:100%;min-height:52px}
+  /* modals: true bottom sheets, centered dialogs */
+  .work-modal,.doc-modal,.installment-modal,.label-modal,.contact-detail-modal,.work-modal-wide{
+    width:100%;max-height:94dvh}
+  .sign-out-scrim{place-items:center;padding:var(--sp-2)}
+  .sign-out-modal{width:min(420px,100%);max-height:calc(100dvh - 32px);overflow:auto}
+  /* touch targets */
+  .settings-search-clear,.liquid-heart{width:44px;height:44px}
+  .label-bulk-bar .primary-action,.label-copy-row input,.store-card input,
+  .tracking-search button,.tracking-mode-row button,.settings-inline-action,
+  .sf-filters button,.text-button{min-height:44px}
+  .text-button{padding:10px 6px}
+  :where(input,select,textarea){min-height:44px}
+  input[type=checkbox]:not(.switch-input),input[type=radio]{min-height:16px}
+  label:has(>input[type=checkbox]),label:has(>input[type=radio]){min-height:44px}
+  .settings-check,.module-toggle{min-height:52px}
+  .scan-panel form{height:auto;min-height:52px}
+  .status-select{max-width:none;min-height:48px;flex:1 1 140px}
+  .color-row input[type=color]{min-height:44px}
+  /* stats money never clips */
+  .stat-card{padding:var(--sp-2)}
+  .stat-value{font-size:clamp(15px,4.6vw,20px)}
+  .payment-summary-grid b{font-size:clamp(14px,4.5vw,17px);white-space:normal}
+  /* graphs */
+  .graph-axis{font-size:26px}
+  .graph-legend li span{min-width:0}
+  .quick-card{padding:var(--sp-2)}
+  .quick-card b,.quick-card small{white-space:normal;overflow:visible;text-overflow:clip}
+  /* POS tabs one row */
+  .pos-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--sp-1)}
+  .pos-tabs>button{min-width:0;padding-inline:6px;font-size:12.5px;white-space:normal;line-height:1.25}
+  .pos-unpaid-total{grid-column:1/-1}
+  .pos-unpaid-tools label{min-height:44px;display:inline-flex;align-items:center;gap:8px}
+  /* settings */
+  .settings-card-pill{display:inline-flex}
+  .settings-search{position:sticky;top:calc(66px + env(safe-area-inset-top));z-index:6}
+  /* storefront */
+  .sf-badge{inset-inline-end:58px}
+  .sf-product>b{padding-inline-end:48px}
+  .store-grid{grid-template-columns:minmax(0,1fr)}
+  .label-preview{max-height:none;overflow:visible}
+  .doc-modal-actions{position:sticky;top:0;z-index:2;background:var(--card,#fffdf9);padding-block:var(--sp-1)}
+  .doc-sheet{overflow-x:visible}
+  .doc-brand>div{min-width:0}.doc-brand small,.doc-meta b,.doc-foot p{overflow-wrap:anywhere}
+  .auth-shell,.auth-left,.auth-right{min-height:100dvh}
+  .auth-left{height:auto}
+  .toast{inset-inline:12px;bottom:calc(78px + env(safe-area-inset-bottom))}
+}
+@media (min-width:571px) and (max-width:800px){
+  /* tablet: two-column where it fits, search inline, stats 3-up */
+  .top-search{display:flex;min-width:0}
+  .top-search-toggle{display:none}
+  .stats-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .quick-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .graphs-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .graph-trend-panel{grid-column:1/-1}
+  .form-two{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .store-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .payment-summary-grid{grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}
+  .graphs-period{width:auto}
+  .toast{inset-inline:auto;right:16px;max-width:420px}
+}
+@media (max-width:430px){
+  .settings-card-pill{display:none}
+  .graph-compare>div,.graph-rank-row{grid-template-columns:minmax(0,1fr) auto}
+  .installment-row span[data-label]::before{content:attr(data-label);display:block;
+    font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted,#81877e)}
+}
+@media (max-width:1024px) and (pointer:coarse){
+  input,select,textarea{font-size:16px}
+  .row-action,.small-link{min-height:44px}
+}
+@media print{
+  .main-area,.panel,.graph-panel,.stat-card,.settings-card,.quick-card,.topbar,
+  .work-modal,.doc-modal,.sign-out-modal{background:#fff!important;backdrop-filter:none!important;
+    -webkit-backdrop-filter:none!important;box-shadow:none!important}
+  .modal-scrim,.doc-modal,.app-shell,.main-area,.content{position:static!important;
+    overflow:visible!important;max-height:none!important;transform:none!important}
+  .print-area{position:static!important}
+  .doc-lines{display:table!important;width:100%;min-width:0;overflow:visible}
+  .doc-lines thead{display:table-header-group}.doc-lines tr{break-inside:avoid}
+  .credential-slip .small-link{display:none!important}
+  .credential-slip dl{grid-template-columns:170px 1fr}
+  .label-scrim,.label-modal{position:static!important;overflow:visible!important;max-height:none!important}
+}

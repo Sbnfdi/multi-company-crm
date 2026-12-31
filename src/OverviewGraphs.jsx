@@ -59,7 +59,7 @@ function TrendChart({ trend, money, showExpenses }) {
   return (
     <div className="graph-trend">
       <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Sales and collections trend"
-        onMouseMove={onMove} onMouseLeave={() => setHover(-1)}>
+        onPointerMove={onMove} onPointerDown={onMove} onPointerLeave={() => setHover(-1)} style={{touchAction:'pan-y'}}>
         <defs>
           <linearGradient id="graph-sales-fill" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" className="graph-stop-a" />
@@ -91,7 +91,7 @@ function TrendChart({ trend, money, showExpenses }) {
         ))}
       </svg>
       {active && (
-        <div className="graph-tooltip" style={{ left: `${Math.min(88, Math.max(4, hover / Math.max(1, trend.length - 1) * 100))}%` }}>
+        <div className="graph-tooltip" style={{ left: `clamp(84px, ${hover / Math.max(1, trend.length - 1) * 100}%, calc(100% - 84px))` }}>
           <b>{fmtDay(active.day)}</b>
           <span><i className="dot-sales" />Sales {money(active.sales)}</span>
           <span><i className="dot-collected" />Collected {money(active.collected)}</span>
