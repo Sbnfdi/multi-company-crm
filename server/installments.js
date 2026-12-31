@@ -23,9 +23,10 @@ import { audit, notifyRoles } from './phase-a.js';
 import { normalizePhone, validPhone, countdownSettings, whatsappConnected } from './phase-l.js';
 import { addPeriod, addDays } from './phase-q.js';
 import { paidDerivedSql, creditedDerivedSql, paymentSummaryFrom } from './payment-summary.js';
+import { riyadhDate } from './business-date.js';
 
 export const INSTALLMENT_FREQUENCIES = ['weekly', 'monthly'];
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => riyadhDate();
 const cents = n => Math.round(Number((Number(n) * 100).toFixed(6))); // 2dp money, float-safe
 const moneyText = c => (Number(c || 0) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -374,9 +375,7 @@ export function registerInstallments(app, H) {
     const paid = summaryBefore.paidSoFar + amountCents;
     const pending = Math.max(0, summaryBefore.pending - amountCents);
     const status = pending === 0 ? 'paid' : 'partial';
-    const drawer = method === 'cash'
-      ? (await db.execute({ sql: "SELECT id FROM pos_drawer_sessions WHERE company_id=? AND opened_by=? AND status='open' LIMIT 1", args: [identity.companyId, identity.sub] })).rows[0]
-      : null;
+    const drawer = (await db.execute({ sql: "SELECT id FROM pos_drawer_sessions WHERE company_id=? AND opened_by=? AND status='open' LIMIT 1", args: [identity.companyId, identity.sub] })).rows[0]; // Phase 5: all tenders, Z report
     await db.batch([
       { sql: `INSERT INTO payments(id,company_id,invoice_id,amount,method,reference,note,payment_date,received_by,drawer_session_id,idempotency_key,installment_plan_id)
           VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,

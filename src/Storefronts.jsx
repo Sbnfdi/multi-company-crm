@@ -10,7 +10,7 @@ const label = v => String(v || '').replaceAll('_', ' ');
 const slugify = v => String(v || '').toLowerCase().normalize('NFKD')
   .replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60).replace(/-+$/g, '');
 const moneyFmt = (centsValue, code) => { try {
-  return new Intl.NumberFormat(undefined, { style: 'currency', currency: code || 'USD' }).format((Number(centsValue) || 0) / 100);
+  return new Intl.NumberFormat(undefined, { style: 'currency', currency: code || 'SAR' }).format((Number(centsValue) || 0) / 100);
 } catch { return `${code || ''} ${((Number(centsValue) || 0) / 100).toFixed(2)}`; } };
 const waLink = (number, text) => `https://wa.me/${String(number || '').replace(/[^0-9]/g, '')}${text ? `?text=${encodeURIComponent(text)}` : ''}`;
 

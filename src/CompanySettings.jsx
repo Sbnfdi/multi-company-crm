@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   BadgePercent, Building2, ChevronDown, CreditCard, Download, IdCard, ImagePlus,
   Landmark, LayoutGrid, LockKeyhole, Percent, PlugZap, Printer, ReceiptText,
-  Save, Search, ShieldCheck, Stamp, Timer, Trash2, Users, Warehouse, X,
+  Archive, Save, Search, ShieldCheck, Stamp, Timer, Trash2, Users, Warehouse, X,
 } from 'lucide-react';
 import { downloadAuthed } from './PhaseA.jsx';
 import { LANGUAGES, applyLanguage } from './i18n.js';
@@ -14,6 +14,8 @@ import { CommissionSettings } from './Commissions.jsx';
 import { HrSaudiSettings } from './HrSaudi.jsx';
 import { PaymentGatewaySettings, InvoicePaymentLinkPanel } from './OnlinePayments.jsx';
 import { ZatcaPhase2Settings, ZatcaInvoicePanel } from './ZatcaPhase2.jsx';
+import BackupResetPanel from './BackupReset.jsx';
+import { CreditNoteButton } from './MoneyActions.jsx';
 
 const LOGO_MAX_BYTES = 512 * 1024;
 const CURRENCIES = [
@@ -265,7 +267,7 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
         </label>
         <div className="form-two">
           <label className="work-field"><span>{t('Phone')}</span>
-            <input value={form.phone || ''} onChange={e => set('phone', e.target.value)} placeholder="+92 300 0000000" />
+            <input value={form.phone || ''} onChange={e => set('phone', e.target.value)} placeholder="+966 5x xxx xxxx" />
           </label>
           <label className="work-field"><span>{t('Email')}</span>
             <input type="email" value={form.email || ''} onChange={e => set('email', e.target.value)} placeholder="billing@company.com" />
@@ -317,15 +319,15 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
                 placeholder="SA03 8000 0000 6080 1016 7519" />
             </label>
           </div>
-          {(!form.crNumber || !form.address || !form.iban) && (
-            <div className="form-error">Seller details missing: {[!form.crNumber && 'CR number', !form.address && 'address', !form.iban && 'IBAN'].filter(Boolean).join(', ')}. Invoices and quotes print seller VAT, CR, address and IBAN — add them here (address is under Invoice details) so customers can pay and verify you.</div>
+          {(!form.sellerLegalName || !form.crNumber || !form.address || !form.iban) && (
+            <div className="form-error">Seller details missing: {[!form.sellerLegalName && 'seller legal name', !form.crNumber && 'CR number', !form.address && 'address', !form.iban && 'IBAN'].filter(Boolean).join(', ')}. ZATCA tax invoices must show the seller legal name, VAT number, CR and address, and customers pay to the IBAN — add them here (address is under Invoice details) before issuing invoices.</div>
           )}
           {vatMissing && (
             <div className="form-error">Add your 15-digit VAT registration number — ZATCA requires it on every tax invoice and inside the QR code. Invoices will still be created, but the QR will be incomplete until it is added.</div>
           )}
           <div className="form-two">
             <label className="work-field"><span>VAT rate %</span>
-              <input type="number" min="0" max="100" step="0.01" value={vatRate}
+              <input type="number" min="0.01" max="100" step="0.01" required value={vatRate}
                 onChange={e => set('zatcaRateBps', Math.round(Number(e.target.value || 0) * 100))} placeholder="15" />
             </label>
             {checkRow(!!form.pricesIncludeVat, e => set('pricesIncludeVat', e.target.checked),
@@ -461,6 +463,13 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
       keywords: 'modules features enable disable toggle navigation',
       content: <ModuleToggles req={req} canEdit={canEdit} onModules={onModules} />,
     },
+    ...(user.role === 'owner' ? [{
+      id: 'backup', icon: Archive, title: 'Backup, fresh-start reset & restore',
+      desc: 'Owner-only: full backup of all your companies, zero business data, restore.',
+      pill: 'Owner',
+      keywords: 'backup export download reset fresh start zero wipe delete all data restore import owner danger',
+      content: <BackupResetPanel req={req} active={openId === 'backup'} />,
+    }] : []),
     {
       id: 'permissions', icon: ShieldCheck, title: t('Permissions'),
       desc: 'What each role can view and edit, module by module.',
@@ -604,6 +613,7 @@ export function DocumentSheet({ kind, doc, settings, t, money, date }) {
       )}
       {(() => { const missing = [
           ...(settings.zatcaEnabled !== false && !/^\d{15}$/.test(doc.seller_vat_number || settings.vatNumber || '') ? ['VAT number'] : []),
+          ...(!settings.sellerLegalName ? ['seller legal name'] : []),
           ...(!(doc.seller_cr_number || settings.crNumber) ? ['CR number'] : []),
           ...(!(doc.seller_address || settings.address) ? ['address'] : []),
           ...(!(doc.seller_iban || settings.iban) ? ['IBAN'] : []),
@@ -623,7 +633,7 @@ const round2 = v => Math.round(Number(v || 0) * 100) / 100;
 
 export function PaymentSummarySection({ doc, money, req, canPay, onChanged, userRole }) {
   const [current, setCurrent] = useState(doc);
-  const [form, setForm] = useState({ amount: '', method: 'cash', paymentDate: new Date().toISOString().slice(0, 10), reference: '', note: '' });
+  const [form, setForm] = useState({ amount: '', method: 'cash', paymentDate: new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Riyadh', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()), reference: '', note: '' });
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   useEffect(() => { setCurrent(doc); }, [doc]);
@@ -803,6 +813,13 @@ export function DocumentPreview({ kind, doc, settings, t, money, date, onClose, 
         <div className="doc-modal-actions">
           <button className="primary-action" onClick={() => window.print()}><Printer size={15} />{t('Print')}</button>
           {token && current.id && <button className="quiet-action" onClick={() => downloadAuthed(token, `/api/${kind === 'quote' ? 'quotes' : 'invoices'}/${current.id}/pdf`, `${current.number}.pdf`)}><Download size={15} />PDF</button>}
+          {kind === 'invoice' && req && current.id && !current._loading && ['owner', 'admin', 'manager', 'accountant'].includes(userRole) && (
+            <CreditNoteButton invoice={current} req={req} money={money} className="quiet-action"
+              onChanged={async () => {
+                try { const fresh = await req(`/api/invoices/${current.id}`, { fresh: true }); setCurrent(fresh.invoice); } catch {}
+                onChanged?.();
+              }} />
+          )}
           <button className="quiet-action" onClick={onClose}><X size={15} />{t('Close')}</button>
         </div>
         {current._loading && <p className="ops-msg" role="status" aria-live="polite">Loading full {kind} details…</p>}

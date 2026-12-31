@@ -3,7 +3,7 @@
 // localStorage only for the shell (user/settings/modules) for instant paint.
 const store = new Map();      // key -> {value, at}
 const inflight = new Map();   // key -> Promise
-export const FRESH_MS = 30000;
+export const FRESH_MS = 8000; // Phase 6: was 30s — returning to a list showed up-to-30s-old rows with no revalidation; 8s still dedupes bursts
 // Phase P: module data also persists in sessionStorage (keyed user+company,
 // 10 min) so revisiting a module after a reload paints instantly instead of
 // "Loading your workspace…" for seconds. Cleared on logout via shellClear.

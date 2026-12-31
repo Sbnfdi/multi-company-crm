@@ -23,7 +23,7 @@ function useGraphs(req, days) {
       setState({ loading: false, data: cache.current[days], error: '' });
       return undefined;
     }
-    setState(s => ({ ...s, loading: true, error: '' }));
+    setState({ loading: true, data: null, error: '' }); // never paint previous scope graphs while refetching
     // Phase O: KPI cards paint from the login bootstrap first; graphs fetch
     // on idle so they never compete with the first interactive paint.
     const idle = window.requestIdleCallback || (fn => setTimeout(fn, 500));

@@ -67,6 +67,28 @@ export async function addCostLayer(companyId, productId, warehouseId, quantity, 
   if (quantity > 0) await db.execute({ sql: 'INSERT INTO cost_layers(id,company_id,product_id,warehouse_id,quantity_remaining,unit_cost,source) VALUES(?,?,?,?,?,?,?)',
     args: [randomUUID(), companyId, productId, warehouseId, quantity, Math.round(unitCost), source] });
 }
+// Add layers whose TOTAL value is exactly totalValue cents. A single
+// layer at round(totalValue/quantity) loses cents whenever the value
+// does not divide by the quantity (manufacturing 3 units from 100c of
+// components landed at 3x33=99 vs GL 100; same for warehouse transfers),
+// so integer quantities split into base/remainder layers and fractional
+// quantities carry a fractional-cent unit cost.
+export async function addCostLayerValue(companyId, productId, warehouseId, quantity, totalValue, source = '') {
+  const qty = Number(quantity), value = Math.round(Number(totalValue) || 0);
+  if (!(qty > 0)) return;
+  if (Number.isInteger(qty) && qty <= 1000000) {
+    const base = Math.floor(value / qty), remainder = value - base * qty;
+    const ops = [];
+    if (qty - remainder > 0) ops.push({ sql: 'INSERT INTO cost_layers(id,company_id,product_id,warehouse_id,quantity_remaining,unit_cost,source) VALUES(?,?,?,?,?,?,?)',
+      args: [randomUUID(), companyId, productId, warehouseId, qty - remainder, base, source] });
+    if (remainder > 0) ops.push({ sql: 'INSERT INTO cost_layers(id,company_id,product_id,warehouse_id,quantity_remaining,unit_cost,source) VALUES(?,?,?,?,?,?,?)',
+      args: [randomUUID(), companyId, productId, warehouseId, remainder, base + 1, source] });
+    if (ops.length) await db.batch(ops, 'write');
+    return;
+  }
+  await db.execute({ sql: 'INSERT INTO cost_layers(id,company_id,product_id,warehouse_id,quantity_remaining,unit_cost,source) VALUES(?,?,?,?,?,?,?)',
+    args: [randomUUID(), companyId, productId, warehouseId, qty, value / qty, source] });
+}
 // FIFO consumption; if layers are short (legacy stock), remaining quantity is
 // costed at the product weighted-average cost_price (documented fallback).
 export async function fifoConsume(companyId, productId, warehouseId, quantity, fallbackUnitCost = 0) {
@@ -111,6 +133,7 @@ export async function buildDocumentPdf({ settings, doc, lines, contactName }) {
   const sellerIban = doc.seller_iban || settings.iban || '';
   const sellerMissing = [
     ...(settings.zatcaEnabled !== false && !/^\d{15}$/.test(sellerVat) ? ['VAT number'] : []),
+    ...(!settings.sellerLegalName ? ['seller legal name'] : []),
     ...(!sellerCr ? ['CR number'] : []), ...(!sellerAddress ? ['address'] : []), ...(!sellerIban ? ['IBAN'] : []),
   ];
   const zatcaQr = isInvoice && settings.zatcaEnabled !== false
@@ -360,9 +383,19 @@ export function registerPhaseA(app, H) {
       const status = Number(inv.total) - Number(inv.paid) - credited <= 0 ? 'paid' : Number(inv.paid) > 0 ? 'partial' : 'unpaid';
       await db.execute({ sql: 'UPDATE invoices SET credited=?,status=? WHERE id=? AND company_id=?', args: [credited, status, inv.id, req.identity.companyId] });
     }
+    // AR subledger vs GL: only the applied part up to the pending
+    // balance may credit receivables. Crediting 1100 for the full
+    // amount drove GL AR negative on a paid invoice (credit 57.50 on a
+    // paid 115 invoice: GL -57.50 vs subledger 0) and for issued-not-
+    // applied credits (GL 57.50 vs subledger 115). The excess / issued
+    // part is money owed back to the customer: refund payable 2000.
+    const pendingBefore = Math.max(0, Number(inv.total) - Number(inv.paid) - Number(inv.credited || 0));
+    const arPart = p.data.apply ? Math.min(amount, pendingBefore) : 0;
+    const payablePart = amount - arPart;
     const lines = [{ code: '4000', debit: amount - taxAmount }];
     if (taxAmount) lines.push({ code: '2100', debit: taxAmount });
-    lines.push({ code: '1100', credit: amount });
+    if (arPart > 0) lines.push({ code: '1100', credit: arPart });
+    if (payablePart > 0) lines.push({ code: '2000', credit: payablePart });
     await postJournal(req.identity, { description: `Credit note ${number} for ${inv.number}`, sourceType: 'credit_note', sourceId: id, lines: lines.filter(l => (l.debit || l.credit) > 0) });
     let restocked = [];
     if (plannedRestock) restocked = await applyRestockItems(req, inv, plannedRestock, {
@@ -434,6 +467,67 @@ export function registerPhaseA(app, H) {
     const r = await db.execute({ sql: "SELECT * FROM pos_drawer_sessions WHERE company_id=? AND opened_by=? AND status='open' ORDER BY opened_at DESC LIMIT 1", args: [req.identity.companyId, req.identity.sub] });
     res.json({ session: r.rows[0] || null });
   }));
+  // Phase 5: Z report — the end-of-shift summary for one drawer session.
+  // Tender breakdown comes from payments/refunds linked to the session
+  // (every tender links since Phase 5; older card/bank rows may be
+  // unlinked and simply absent, never estimated). Expected cash is
+  // float + cash in − cash refunds; variance = counted − expected.
+  async function drawerZReport(companyId, sessionId) {
+    const s = (await db.execute({ sql: `SELECT s.*, ou.name AS opened_by_name, cu.name AS closed_by_name
+      FROM pos_drawer_sessions s LEFT JOIN users ou ON ou.id=s.opened_by LEFT JOIN users cu ON cu.id=s.closed_by
+      WHERE s.id=? AND s.company_id=?`, args: [sessionId, companyId] })).rows[0];
+    if (!s) return null;
+    const [pays, refs, salesRow] = await Promise.all([
+      db.execute({ sql: `SELECT method, COUNT(*) AS n, COALESCE(SUM(amount),0) AS total, COUNT(DISTINCT invoice_id) AS invoices
+        FROM payments WHERE company_id=? AND drawer_session_id=? GROUP BY method`, args: [companyId, s.id] }),
+      db.execute({ sql: `SELECT method, COUNT(*) AS n, COALESCE(SUM(amount),0) AS total
+        FROM pos_refunds WHERE company_id=? AND drawer_session_id=? GROUP BY method`, args: [companyId, s.id] }),
+      // Distinct invoices across tenders (a split-tender sale is one sale).
+      db.execute({ sql: 'SELECT COUNT(DISTINCT invoice_id) AS n FROM payments WHERE company_id=? AND drawer_session_id=?',
+        args: [companyId, s.id] }),
+    ]);
+    const methods = ['cash', 'card', 'bank', 'other'];
+    const tenders = methods.map(method => {
+      const p = pays.rows.find(r => r.method === method), r = refs.rows.find(x => x.method === method);
+      const collected = Number(p?.total || 0), refunded = Number(r?.total || 0);
+      return { method, payments: Number(p?.n || 0), invoices: Number(p?.invoices || 0),
+        collected, refunds: Number(r?.n || 0), refunded, net: collected - refunded };
+    }).filter(t => t.payments || t.refunds);
+    const cash = tenders.find(t => t.method === 'cash') || { collected: 0, refunded: 0 };
+    const openingCash = Number(s.opening_cash || 0);
+    const expectedCash = s.status === 'closed' && s.expected_cash != null
+      ? Number(s.expected_cash) : openingCash + cash.collected - cash.refunded;
+    const countedCash = s.counted_cash == null ? null : Number(s.counted_cash);
+    return {
+      sessionId: s.id, status: s.status, openedAt: s.opened_at, closedAt: s.closed_at,
+      openedBy: s.opened_by_name || null, closedBy: s.closed_by_name || null,
+      openingCash, tenders,
+      salesCount: Number(salesRow.rows[0]?.n || 0),
+      paymentsCount: tenders.reduce((n, t) => n + t.payments, 0),
+      grossCollected: tenders.reduce((n, t) => n + t.collected, 0),
+      refundsTotal: tenders.reduce((n, t) => n + t.refunded, 0),
+      netCollected: tenders.reduce((n, t) => n + t.net, 0),
+      cashIn: cash.collected, cashOut: cash.refunded,
+      expectedCash, countedCash,
+      variance: countedCash == null ? null : countedCash - expectedCash,
+      note: s.note || '',
+    };
+  }
+  const drawerVisible = (req, s) => s && (req.identity.role !== 'cashier' || s.opened_by === req.identity.sub);
+  app.get('/api/pos/drawer/sessions', auth, permit('owner', 'admin', 'manager', 'cashier', 'accountant'), wrap(async (req, res) => {
+    const own = req.identity.role === 'cashier' ? ' AND opened_by=?' : '';
+    const r = await db.execute({ sql: `SELECT s.id,s.status,s.opening_cash,s.expected_cash,s.counted_cash,s.variance,s.opened_at,s.closed_at,u.name AS opened_by_name
+      FROM pos_drawer_sessions s LEFT JOIN users u ON u.id=s.opened_by
+      WHERE s.company_id=?${own} ORDER BY s.opened_at DESC LIMIT 20`,
+      args: own ? [req.identity.companyId, req.identity.sub] : [req.identity.companyId] });
+    res.json({ sessions: r.rows });
+  }));
+  app.get('/api/pos/drawer/:id/z-report', auth, permit('owner', 'admin', 'manager', 'cashier', 'accountant'), wrap(async (req, res) => {
+    const s = (await db.execute({ sql: 'SELECT id,opened_by FROM pos_drawer_sessions WHERE id=? AND company_id=?',
+      args: [req.params.id, req.identity.companyId] })).rows[0];
+    if (!drawerVisible(req, s)) return res.status(404).json({ error: 'Drawer session not found.' });
+    res.json({ zReport: await drawerZReport(req.identity.companyId, s.id) });
+  }));
   app.post('/api/pos/drawer/:id/close', auth, permit('owner', 'admin', 'manager', 'cashier'), wrap(async (req, res) => {
     const p = z.object({ countedCash: z.number().nonnegative().max(100000000), note: z.string().trim().max(400).optional() }).safeParse(req.body);
     if (!p.success) return res.status(400).json({ error: 'Enter the counted cash.' });
@@ -446,7 +540,8 @@ export function registerPhaseA(app, H) {
       args: [expected, counted, variance, req.identity.sub, p.data.note || '', s.id, req.identity.companyId] });
     await audit(req.identity, 'drawer_closed', 'pos_drawer_sessions', s.id, `expected=${expected} counted=${counted} variance=${variance}`);
     if (variance !== 0) await notifyRoles(req.identity.companyId, ['owner', 'admin', 'manager'], { kind: 'drawer_variance', title: `Cash drawer variance: ${(variance / 100).toFixed(2)}`, linkView: 'Point of sale' });
-    res.json({ session: { id: s.id, status: 'closed', expectedCash: expected, countedCash: counted, variance } });
+    res.json({ session: { id: s.id, status: 'closed', expectedCash: expected, countedCash: counted, variance },
+      zReport: await drawerZReport(req.identity.companyId, s.id) });
   }));
   app.post('/api/pos/refunds', auth, permit('owner', 'admin', 'manager', 'cashier'), wrap(async (req, res) => {
     const p = z.object({ invoiceId: z.string().uuid(), amount: z.number().positive().max(100000000), method: z.enum(['cash', 'card', 'bank', 'other']).default('cash'),
@@ -470,9 +565,16 @@ export function registerPhaseA(app, H) {
     const paid = Number(inv.paid) - amount;
     const status = Number(inv.total) - paid - Number(inv.credited || 0) <= 0 ? 'paid' : paid > 0 ? 'partial' : 'unpaid';
     await db.execute({ sql: 'UPDATE invoices SET paid=?,status=? WHERE id=? AND company_id=?', args: [paid, status, inv.id, req.identity.companyId] });
-    const refundVat = Number(inv.tax) > 0 && Number(inv.total) > 0 ? Math.round(amount * Number(inv.tax) / Number(inv.total)) : 0;
+    // A POS refund reopens the customer's pending balance (Paid drops,
+    // Pending rises — payment summary, history, aging and commission
+    // collected all treat it as money handed back against a sale that
+    // still stands). The journal must reopen the receivable to match:
+    // Dr 1100 / Cr 1000. Reversing revenue+VAT instead left GL AR at 0
+    // while the subledger showed 57.50 pending, and cut VAT payable
+    // GL while the VAT summary (credit notes only) did not move.
+    // A genuine sales return that cancels revenue is a credit note.
     await postJournal(req.identity, { description: `POS refund ${inv.number}`, sourceType: 'pos_refund', sourceId: id,
-      lines: [{ code: '4000', debit: amount - refundVat }, ...(refundVat ? [{ code: '2100', debit: refundVat }] : []), { code: '1000', credit: amount }].filter(l => (l.debit || l.credit) > 0) });
+      lines: [{ code: '1100', debit: amount }, { code: '1000', credit: amount }] });
     let restocked = [];
     if (plannedRestock) restocked = await applyRestockItems(req, inv, plannedRestock, {
       sourceType: 'refund_restock', sourceId: id, note: 'POS refund restock', reference: inv.number });
@@ -663,8 +765,20 @@ export function registerPhaseA(app, H) {
   }));
 
   // ---------- reports CSV, audit, period checklist ----------
-  app.get('/api/reports/export/:kind', auth, permit('owner', 'admin', 'accountant'), wrap(async (req, res) => {
-    const kind = req.params.kind.replace(/\.csv$/, '');
+  // Phase 5: plain list exports (invoices/contacts/inventory/…) sit next
+  // to the finance reports so each list screen can offer its own CSV
+  // button. List exports: owner/admin/manager/accountant. Finance
+  // reports (trial balance, P&L, balance sheet, aging) stay
+  // owner/admin/accountant.
+  app.get('/api/reports/export/:kind', auth, permit('owner', 'admin', 'manager', 'accountant'), wrap(async (req, res) => {
+    const aliases = { invoices: 'backup-invoices', contacts: 'backup-contacts',
+      inventory: 'backup-products', products: 'backup-products', expenses: 'backup-expenses',
+      suppliers: 'backup-suppliers', employees: 'backup-employees' };
+    const rawKind = req.params.kind.replace(/\.csv$/, '');
+    const kind = aliases[rawKind] || rawKind;
+    const financeOnly = ['trial-balance', 'profit-loss', 'balance-sheet', 'ap-aging', 'ar-aging'];
+    if (financeOnly.includes(kind) && !['owner', 'admin', 'accountant'].includes(req.identity.role))
+      return res.status(403).json({ error: 'Financial report exports need an owner, administrator or accountant.' });
     const scope = branchClause(req.identity, 'j.');
     if (['trial-balance', 'profit-loss', 'balance-sheet'].includes(kind)) {
       const r = await db.execute({ sql: `SELECT a.code,a.name,a.type,COALESCE(SUM(CASE WHEN j.status='posted' THEN l.debit ELSE 0 END),0) AS debit,COALESCE(SUM(CASE WHEN j.status='posted' THEN l.credit ELSE 0 END),0) AS credit
@@ -701,10 +815,18 @@ export function registerPhaseA(app, H) {
       'backup-employees': ['SELECT employee_code,name,email,phone,department,designation,monthly_salary,status,joined_on FROM employees WHERE company_id=? ORDER BY name',
         ['Employee code','Name','Email','Phone','Department','Designation','Monthly salary','Status','Joined']],
     }[kind];
+    if (kind === 'credit-notes') {
+      const r = await db.execute({ sql: `SELECT c.number,i.number AS invoice,c.status,c.amount,c.tax_amount,c.reason,c.created_at
+        FROM credit_notes c JOIN invoices i ON i.id=c.invoice_id AND i.company_id=c.company_id
+        WHERE c.company_id=? ORDER BY c.created_at`, args: [req.identity.companyId] });
+      return sendCsv(res, 'credit-notes.csv', [['Credit note', 'Invoice', 'Status', 'Amount', 'VAT', 'Reason', 'Created'],
+        ...r.rows.map(c => [c.number, c.invoice, c.status, (Number(c.amount) / 100).toFixed(2),
+          (Number(c.tax_amount || 0) / 100).toFixed(2), c.reason || '', c.created_at])]);
+    }
     if (backup) {
       const r = await db.execute({ sql: backup[0], args: [req.identity.companyId] });
       const moneyCols = new Set(['Price','Cost','Subtotal','Discount','VAT','Total','Amount','Monthly salary']);
-      return sendCsv(res, `${kind}.csv`, [backup[1], ...r.rows.map(row => Object.values(row).map((v, i) =>
+      return sendCsv(res, `${rawKind}.csv`, [backup[1], ...r.rows.map(row => Object.values(row).map((v, i) =>
         moneyCols.has(backup[1][i]) ? (Number(v || 0) / 100).toFixed(2) : (v ?? '')))]);
     }
     return res.status(404).json({ error: 'Unknown export.' });

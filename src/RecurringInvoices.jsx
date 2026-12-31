@@ -72,6 +72,11 @@ export default function RecurringInvoices({ req, contacts, products, money, date
       lines: [{
         description: form.description.trim(), quantity: Number(form.quantity || 1),
         unitPrice: Number(form.unitPrice || 0), productId: form.productId || null,
+        // Editing must not drop an explicit line VAT rate (e.g. a
+        // zero-rated line frozen by make-recurring); without a rate the
+        // line follows company VAT at generation time.
+        ...(editing?.lines?.[0]?.taxRateBps !== undefined && editing?.lines?.[0]?.taxRateBps !== null
+          ? { taxRateBps: Number(editing.lines[0].taxRateBps) } : {}),
       }],
     };
     if (editing) {

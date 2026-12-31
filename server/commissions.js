@@ -88,18 +88,18 @@ export function publicRule(r) {
 // salesperson follows the invoice's current attribution.
 export async function syncCommissionEvents(companyId) {
   const [payments, refunds, credits] = await Promise.all([
-    db.execute({ sql: `SELECT p.id,p.invoice_id,p.amount,COALESCE(p.payment_date,substr(p.created_at,1,10)) AS event_date,
-        p.created_at,COALESCE(i.salesperson_id,i.created_by) AS salesperson_id
+    db.execute({ sql: `SELECT p.id,p.invoice_id,p.amount,COALESCE(p.payment_date,date(p.created_at,'+3 hours')) AS event_date,
+        p.created_at,COALESCE(i.salesperson_id,i.created_by,(SELECT m.user_id FROM memberships m WHERE m.company_id=i.company_id AND m.role='owner' AND m.is_active=1 LIMIT 1)) AS salesperson_id
       FROM payments p JOIN invoices i ON i.id=p.invoice_id AND i.company_id=p.company_id
       WHERE p.company_id=? AND i.status!='void'`, args: [companyId] }),
-    db.execute({ sql: `SELECT r.id,r.invoice_id,r.amount,substr(r.created_at,1,10) AS event_date,r.created_at,
-        COALESCE(i.salesperson_id,i.created_by) AS salesperson_id
+    db.execute({ sql: `SELECT r.id,r.invoice_id,r.amount,date(r.created_at,'+3 hours') AS event_date,r.created_at,
+        COALESCE(i.salesperson_id,i.created_by,(SELECT m.user_id FROM memberships m WHERE m.company_id=i.company_id AND m.role='owner' AND m.is_active=1 LIMIT 1)) AS salesperson_id
       FROM pos_refunds r JOIN invoices i ON i.id=r.invoice_id AND i.company_id=r.company_id
-      WHERE r.company_id=?`, args: [companyId] }),
-    db.execute({ sql: `SELECT c.id,c.invoice_id,c.amount,substr(COALESCE(c.applied_at,c.created_at),1,10) AS event_date,
-        c.created_at,COALESCE(i.salesperson_id,i.created_by) AS salesperson_id
+      WHERE r.company_id=? AND i.status!='void'`, args: [companyId] }),
+    db.execute({ sql: `SELECT c.id,c.invoice_id,c.amount,date(COALESCE(c.applied_at,c.created_at),'+3 hours') AS event_date,
+        c.created_at,COALESCE(i.salesperson_id,i.created_by,(SELECT m.user_id FROM memberships m WHERE m.company_id=i.company_id AND m.role='owner' AND m.is_active=1 LIMIT 1)) AS salesperson_id
       FROM credit_notes c JOIN invoices i ON i.id=c.invoice_id AND i.company_id=c.company_id
-      WHERE c.company_id=? AND c.status='applied'`, args: [companyId] }),
+      WHERE c.company_id=? AND c.status='applied' AND i.status!='void'`, args: [companyId] }),
   ]);
   // Credit reversal cap, chronological per invoice: a credit only
   // reverses commission on money actually collected before it (net of
@@ -136,7 +136,18 @@ export async function syncCommissionEvents(companyId) {
   }));
   // Chunked batches keep one sync from becoming a giant write.
   for (let i = 0; i < ops.length; i += 200) await db.batch(ops.slice(i, i + 200), 'write');
-  return { events: ops.length };
+  // Delete stale mirror rows whose source left the timeline (invoice
+  // voided/deleted after payment): upsert-only sync kept the collected
+  // amount in the report forever after a void.
+  const live = new Set(timeline.map(e => `${e.kind}:${e.id}`));
+  const existing = await db.execute({ sql: 'SELECT id,kind,source_id FROM commission_events WHERE company_id=?', args: [companyId] });
+  const stale = existing.rows.filter(r => !live.has(`${r.kind}:${r.source_id}`)).map(r => r.id);
+  for (let i = 0; i < stale.length; i += 200) {
+    const chunk = stale.slice(i, i + 200);
+    await db.execute({ sql: `DELETE FROM commission_events WHERE company_id=? AND id IN (${chunk.map(() => '?').join(',')})`,
+      args: [companyId, ...chunk] });
+  }
+  return { events: ops.length, staleRemoved: stale.length };
 }
 
 // ---- report computation ----
@@ -154,14 +165,19 @@ async function ruleForMonth(companyId, userId, month) {
 export async function commissionReport(companyId, month, scopeUserId = null) {
   await syncCommissionEvents(companyId);
   const [members, collected, sales, targets, payouts] = await Promise.all([
-    db.execute({ sql: `SELECT m.user_id,u.name,m.role FROM memberships m JOIN users u ON u.id=m.user_id
-      WHERE m.company_id=? AND m.is_active=1 ORDER BY u.name`, args: [companyId] }),
+    // All memberships, not only active: a salesperson deactivated
+    // mid-month still collected that month's sales, and filtering to
+    // active members made their December sales vanish from the report
+    // and leaderboard entirely. Activity filter below hides inactive
+    // members with nothing in the month.
+    db.execute({ sql: `SELECT m.user_id,u.name,m.role,m.is_active FROM memberships m JOIN users u ON u.id=m.user_id
+      WHERE m.company_id=? ORDER BY u.name`, args: [companyId] }),
     db.execute({ sql: `SELECT salesperson_id,COALESCE(SUM(collected_delta),0) AS collected,COUNT(*) AS events
       FROM commission_events WHERE company_id=? AND month=? GROUP BY salesperson_id`, args: [companyId, month] }),
     // Invoiced sales attributed in the month (by invoice date), for context.
     db.execute({ sql: `SELECT COALESCE(salesperson_id,created_by) AS salesperson_id,
         COALESCE(SUM(total),0) AS invoiced,COUNT(*) AS invoices
-      FROM invoices WHERE company_id=? AND status!='void' AND substr(created_at,1,7)=?
+      FROM invoices WHERE company_id=? AND status!='void' AND substr(date(created_at,'+3 hours'),1,7)=?
       GROUP BY COALESCE(salesperson_id,created_by)`, args: [companyId, month] }),
     db.execute({ sql: 'SELECT user_id,target_cents FROM sales_targets WHERE company_id=? AND month=?', args: [companyId, month] }),
     db.execute({ sql: `SELECT user_id,status,COALESCE(SUM(amount),0) AS total FROM commission_payouts
@@ -172,8 +188,19 @@ export async function commissionReport(companyId, month, scopeUserId = null) {
   const targetBy = Object.fromEntries(targets.rows.map(r => [r.user_id, Number(r.target_cents)]));
   const payoutBy = {};
   for (const p of payouts.rows) (payoutBy[p.user_id] ||= {})[p.status] = Number(p.total);
+  // Activity attributed to someone no longer a member at all (removed
+  // from the company) still belongs in the month: synthesize a row.
+  const memberIds = new Set(members.rows.map(m => m.user_id));
+  const extraIds = [...new Set([...Object.keys(collectedBy), ...Object.keys(salesBy),
+    ...Object.keys(targetBy), ...Object.keys(payoutBy)])]
+    .filter(id => id && id !== 'null' && !memberIds.has(id));
+  const people = [...members.rows];
+  for (const id of extraIds) {
+    const u = (await db.execute({ sql: 'SELECT name FROM users WHERE id=?', args: [id] })).rows[0];
+    people.push({ user_id: id, name: u?.name || 'Former salesperson', role: 'sales', is_active: 0 });
+  }
   const rows = [];
-  for (const m of members.rows) {
+  for (const m of people) {
     if (scopeUserId && m.user_id !== scopeUserId) continue;
     const rule = await ruleForMonth(companyId, m.user_id, month);
     const collectedCents = Number(collectedBy[m.user_id]?.collected || 0);
@@ -184,7 +211,7 @@ export async function commissionReport(companyId, month, scopeUserId = null) {
     const paid = pay.paid || 0, approved = pay.approved || 0, inPayroll = pay.in_payroll || 0;
     const target = targetBy[m.user_id] || 0;
     rows.push({
-      userId: m.user_id, name: m.name, role: m.role, month,
+      userId: m.user_id, name: m.name, role: m.role, month, active: Number(m.is_active ?? 1) === 1,
       invoicedSales: Number(salesBy[m.user_id]?.invoiced || 0),
       invoiceCount: Number(salesBy[m.user_id]?.invoices || 0),
       collected: collectedCents,
@@ -238,7 +265,18 @@ export async function markPayrollCommissionPaid(companyId, payrollRunId) {
 // id to store, or throws {status}. Non-managers may only attribute to
 // themselves; default is always the creator.
 export async function resolveSalesperson(identity, requestedId) {
-  if (!requestedId || requestedId === identity.sub) return identity.sub;
+  if (!requestedId || requestedId === identity.sub) {
+    if (identity.sub) return identity.sub;
+    // System-generated invoices (storefront online orders, schedules
+    // whose creator left) have no creator: attribute to the company
+    // owner instead of NULL, or their paid sales never reach the
+    // commission report/leaderboard.
+    const owner = (await db.execute({
+      sql: "SELECT user_id FROM memberships WHERE company_id=? AND role='owner' AND is_active=1 LIMIT 1",
+      args: [identity.companyId],
+    })).rows[0];
+    return owner?.user_id || null;
+  }
   if (!isCommissionManager(identity.role)) {
     throw Object.assign(new Error('Only a manager can assign a sale to another salesperson.'), { status: 403 });
   }

@@ -10,7 +10,16 @@
     "build": "vite build",
     "start": "node server/index.js",
     "test:smoke": "node scripts/smoke-test.mjs",
-    "test:audit-save": "node scripts/audit-save-test.mjs"
+    "test:audit-save": "node scripts/audit-save-test.mjs",
+    "test:isolation": "node scripts/isolation-test.mjs",
+    "test:backup-reset": "node scripts/backup-reset-test.mjs",
+    "test:contract-vat": "node scripts/contract-vat-test.mjs",
+    "test:reconcile": "node scripts/reconcile-test.mjs",
+    "test:commissions": "node scripts/commissions-test.mjs",
+    "test:phase5": "node scripts/phase5-discoverability-test.mjs",
+    "test:phase6": "node scripts/phase6-performance-test.mjs",
+    "test:phase7": "node scripts/phase7-i18n-test.mjs",
+    "test:phase8": "node scripts/phase8-readiness-test.mjs"
   },
   "dependencies": {
     "@libsql/client": "^0.15.15",

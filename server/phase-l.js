@@ -77,7 +77,7 @@ async function companyRow(companyId) {
   const s = settings.rows[0] || {};
   return {
     name: s.display_name || company.rows[0]?.name || '',
-    currencyCode: s.currency_code || 'USD',
+    currencyCode: s.currency_code || 'SAR',
     settings: countdownSettings(s),
     integration: integration.rows[0] || {},
   };

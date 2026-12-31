@@ -503,7 +503,7 @@ export function Integrations({ req, refresh, t = x => x }) {
         {' '}<code>{`${typeof window !== 'undefined' ? window.location.origin : ''}/api/webhooks/whatsapp`}</code>. The app secret (optional) lets us verify
         incoming messages really came from Meta. Customers replying to your number land in your Inbox.</p>
       <div className="ops-form">
-        <input placeholder="WhatsApp number (+92…)" aria-label="WhatsApp number (+92)" value={form.whatsappNumber || ''} onChange={e => set('whatsappNumber', e.target.value)} />
+        <input placeholder="WhatsApp number (+966…)" aria-label="WhatsApp number (+966)" value={form.whatsappNumber || ''} onChange={e => set('whatsappNumber', e.target.value)} />
         <input placeholder="WhatsApp phone number ID (Meta)" aria-label="WhatsApp phone number ID (Meta)" value={form.whatsappPhoneNumberId || ''} onChange={e => set('whatsappPhoneNumberId', e.target.value)} />
         {secretField('whatsappAccessToken', cred?.whatsapp.accessToken, 'WhatsApp access token')}
         {secretField('whatsappVerifyToken', cred?.whatsapp.verifyToken, 'Webhook verify token (you choose it)')}
@@ -540,10 +540,21 @@ export function Integrations({ req, refresh, t = x => x }) {
         <button className="row-action" onClick={() => act('Process queue', () => post('/api/integrations/process-queue')
           .then(r => `Queue: ${r.sent} sent, ${r.failed} failed, ${r.pending} still pending provider.`), load)}>Process delivery queue</button>
       </div>
+      {info?.readiness && <>
+        <Row main="Setup readiness" sub="What is still needed before each channel can really send. Queued messages are not sent until their channel is ready." />
+        {[['whatsapp', 'WhatsApp'], ['email', 'Email'], ['sms', 'SMS'], ['cron', 'Automatic daily tasks (cron)'], ['encryption', 'Credential encryption']].map(([key, name]) => {
+          const r = info.readiness[key];
+          if (!r) return null;
+          return <Row key={key} main={`${r.ready ? '✓' : '⚠'} ${name}`}
+            sub={r.ready ? 'Ready.' : `Still needed: ${r.missing.join('; ')}.`} />;
+        })}
+      </>}
       <Row main="Automatic daily tasks" sub={info?.providers?.cron?.configured
         ? 'Switched on: daily billing, reminders, renewals and message delivery run automatically.'
-        : 'Warning: automatic daily tasks are not switched on. Billing, reminders and renewals may not run automatically. Ask your administrator to enable them.'} />
-      {(info?.queue || []).map((q, i) => <Row key={i} main={`${q.channel} · ${label(q.status)}`} value={String(q.n)} />)}
+        : 'Warning: automatic daily tasks are not switched on (CRON_SECRET is not set on the server). Billing, reminders and renewals may not run automatically — use Process delivery queue / manual runs meanwhile.'} />
+      {(info?.queue || []).map((q, i) => <Row key={i}
+        main={`${q.channel} · ${q.status === 'pending_provider' ? 'queued — not sent yet (waiting for provider)' : q.status === 'sent' ? 'sent to provider (delivery receipt not tracked)' : label(q.status)}`}
+        value={String(q.n)} />)}
     </Section>
   </div>;
 }
@@ -555,7 +566,7 @@ const publicFetch = async (path, options = {}) => {
   if (!r.ok) throw new Error(d.error || 'Something went wrong.');
   return d;
 };
-const moneyFmt = (centsValue, code) => { try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: code || 'USD' }).format((Number(centsValue) || 0) / 100); } catch { return `${code || ''} ${((Number(centsValue) || 0) / 100).toFixed(2)}`; } };
+const moneyFmt = (centsValue, code) => { try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: code || 'SAR' }).format((Number(centsValue) || 0) / 100); } catch { return `${code || ''} ${((Number(centsValue) || 0) / 100).toFixed(2)}`; } };
 
 export function PortalPublic({ token }) {
   const [data, setData] = useState(null), [error, setError] = useState(''), [msg, setMsg] = useState(''), [form, setForm] = useState({});

@@ -5,6 +5,7 @@
 // Every stock-changing route journals at this same value, so report and
 // GL reconcile by construction instead of drifting apart.
 import { db } from './db.js';
+import { pendingDerivedSql } from './payment-summary.js';
 
 const round = n => Math.round(Number(n || 0));
 
@@ -106,5 +107,30 @@ export async function inventoryReconcile(companyId, branchId = null) {
     grniPayable: -grni,
     products,
     layerDrift: products.filter(r => r.layerDrift !== 0),
+  };
+}
+
+// AR subledger (sum of positive pending balances on non-void invoices,
+// the AR aging total) vs GL 1100. Generation paths journal every
+// subledger move, so the two match by construction; legacy drift
+// (pre-fix credit/refund journals, manual 1100 entries) shows here and
+// the repair endpoint aligns GL to the subledger once.
+export async function arReconcile(companyId, branchId = null) {
+  const branchSql = branchId === '__null__' ? ' AND i.branch_id IS NULL' : branchId ? ' AND i.branch_id=?' : '';
+  const args = branchId && branchId !== '__null__' ? [companyId, branchId] : [companyId];
+  const [sub, gl] = await Promise.all([
+    db.execute({
+      sql: `SELECT COALESCE(SUM(CASE WHEN ${pendingDerivedSql('i')}>0 THEN ${pendingDerivedSql('i')} ELSE 0 END),0) AS subledger,
+              SUM(CASE WHEN ${pendingDerivedSql('i')}>0 THEN 1 ELSE 0 END) AS open_invoices
+            FROM invoices i WHERE i.company_id=? AND i.status!='void'${branchSql}`,
+      args,
+    }),
+    glBalance(companyId, '1100', branchId),
+  ]);
+  const subledger = round(sub.rows[0]?.subledger);
+  return {
+    subledger, glBalance: gl, difference: subledger - gl,
+    reconciled: subledger === gl,
+    openInvoices: Number(sub.rows[0]?.open_invoices || 0),
   };
 }

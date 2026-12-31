@@ -1127,13 +1127,42 @@ export function registerPhaseC(app, H) {
     };
     return out;
   }
+  // Phase 8: setup readiness with the exact missing inputs named, so
+  // the UI can warn precisely instead of a vague "not connected".
+  // Company credentials win; env credentials are the shared fallback.
+  function channelReadiness(row) {
+    const env = envStatus();
+    const waMissing = [];
+    if (!row.whatsapp_access_token_enc && !env.whatsapp.connected) waMissing.push('WhatsApp access token (company key below, or WHATSAPP_ACCESS_TOKEN env)');
+    if (row.whatsapp_access_token_enc && !row.whatsapp_phone_number_id) waMissing.push('WhatsApp phone number ID (Meta)');
+    if (!row.whatsapp_number && !env.whatsapp.connected) waMissing.push('your WhatsApp business number (+966…)');
+    const emailMissing = [];
+    if (!row.email_api_key_enc && !env.email.connected) emailMissing.push('email provider API key (company key below, or EMAIL_API_KEY + EMAIL_API_URL env)');
+    if (row.email_api_key_enc && !row.email_api_url) emailMissing.push('email provider API URL');
+    if (!row.email_from && !env.email.connected) emailMissing.push('email from address (verified domain)');
+    const smsMissing = [];
+    if (!row.sms_api_key_enc && !env.sms.connected) smsMissing.push('SMS provider API key (company key below, or SMS_API_KEY + SMS_API_URL env)');
+    if (row.sms_api_key_enc && !row.sms_api_url) smsMissing.push('SMS provider API URL');
+    if (!row.sms_sender && !env.sms.connected) smsMissing.push('approved SMS sender ID / number');
+    return {
+      whatsapp: { ready: waMissing.length === 0, missing: waMissing },
+      email: { ready: emailMissing.length === 0, missing: emailMissing },
+      sms: { ready: smsMissing.length === 0, missing: smsMissing },
+      cron: { ready: env.cron.configured,
+        missing: env.cron.configured ? [] : ['CRON_SECRET env on the server (Vercel project settings) — daily billing, reminders, renewals and queue delivery stay manual until set'] },
+      encryption: { ready: encryptionKeySource() === 'INTEGRATION_ENCRYPTION_KEY',
+        missing: encryptionKeySource() === 'INTEGRATION_ENCRYPTION_KEY' ? []
+          : ['INTEGRATION_ENCRYPTION_KEY env (16+ chars) — saved keys currently encrypt with the JWT_SECRET fallback; set it before rotating JWT_SECRET or saved keys become unreadable'] },
+    };
+  }
   app.get('/api/integrations', auth, guard('integrations'), perm('integrations', 'view'), wrap(async (req, res) => {
     const row = await integrationRow(req.identity.companyId);
     const counts = await db.execute({ sql: `SELECT channel,status,COUNT(*) AS n FROM delivery_queue WHERE company_id=? GROUP BY channel,status`, args: [req.identity.companyId] });
     // Masked credential status is owner/admin only; other roles that may view
     // the module see config + provider connection state, never hints.
     res.json({ ...publicIntegrations({ company_id: req.identity.companyId, ...row },
-      { includeCredentials: ['owner', 'admin'].includes(req.identity.role) }), queue: counts.rows });
+      { includeCredentials: ['owner', 'admin'].includes(req.identity.role) }),
+      queue: counts.rows, readiness: channelReadiness(row) });
   }));
   const providerUrl = z.string().trim().max(500).refine(v => {
     if (!v) return true;

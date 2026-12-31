@@ -35,6 +35,7 @@ import { encryptSecret, decryptSecret, secretHint, safeEqual, encryptionKeySourc
 import { paidDerivedSql, creditedDerivedSql, paymentSummaryFrom } from './payment-summary.js';
 import { allocatePaymentToActivePlan } from './installments.js';
 import { syncCommissionEvents } from './commissions.js';
+import { riyadhDate } from './business-date.js';
 import { normalizePhone, validPhone, whatsappConnected } from './phase-l.js';
 
 const sha256 = s => createHash('sha256').update(String(s)).digest('hex');
@@ -294,7 +295,7 @@ async function confirmAttempt(attempt, providerPaymentId, H) {
     args: [paymentId, companyId, attempt.invoice_id, Number(attempt.amount),
       `${attempt.gateway}:${providerPaymentId || attempt.provider_session_id}`,
       `Online payment via ${gatewayLabel} (${attempt.mode} mode, ${attempt.source.replace('_', ' ')})`,
-      new Date().toISOString().slice(0, 10), idemKey],
+      riyadhDate(), idemKey],
   });
   if (!ins.rowsAffected) { // a concurrent confirmation won the insert
     const winner = (await db.execute({

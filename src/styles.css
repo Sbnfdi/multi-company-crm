@@ -2373,3 +2373,16 @@ table{max-width:100%}
   .doc-row .invoice-balance,.doc-row .record-value{text-align:start;justify-self:stretch}
   .doc-row .invoice-balance small{text-align:start}
 }
+
+/* Phase 5: drawer Z report + report export row */
+.drawer-panel{margin-bottom:16px}
+.z-report{margin-top:14px;border:1px solid var(--line,#e3e7df);border-radius:14px;padding:14px 16px}
+.z-report-head{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.z-report-rows{display:grid;gap:6px;margin-top:10px}
+.z-report-rows span{display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.z-report-rows small{color:var(--muted,#66705f)}
+.z-variance b{color:#b3261e}
+.drawer-history{margin-top:14px}
+.drawer-history h3{margin:0 0 8px;font-size:14px}
+.report-exports{flex-wrap:wrap;gap:8px;margin-bottom:14px}
+.nav-count-skeleton{opacity:.45}

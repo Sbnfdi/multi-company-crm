@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bell, Camera, Check, Download, FileText, Printer, X } from 'lucide-react';
+import { DrawerPanel } from './MoneyActions.jsx';
 
 export async function downloadAuthed(token, path, filename) {
   const r = await fetch(path, { headers: { Authorization: `Bearer ${token}` } });
@@ -64,7 +65,7 @@ function Section({ title, sub, children }) {
 const Row = ({ main, sub, value, actions }) => <div className="record-row"><span className="record-main"><b>{main}</b><small>{sub}</small></span>
   {value !== undefined && <b className="record-value">{value}</b>}{actions}</div>;
 
-export function Operations({ req, data, money, token, user, refresh }) {
+export function Operations({ req, data, money, token, user, refresh, onNavigate }) {
   const [state, setState] = useState({}), [msg, setMsg] = useState(''), [form, setForm] = useState({});
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
   const load = useCallback(async () => {
@@ -107,7 +108,7 @@ export function Operations({ req, data, money, token, user, refresh }) {
       <div className="ops-form">
         <select value={form.cnInvoice || ''} onChange={e => { const inv = invoices.find(i => i.id === e.target.value);
           const pending = inv ? Math.max(0, Number(inv.total) - Number(inv.paid || 0) - Number(inv.credited || 0)) : 0;
-          setForm(f => ({ ...f, cnInvoice: e.target.value, cnAmount: pending ? (pending / 100).toFixed(2) : f.cnAmount })); }} aria-label="Choose invoice"><option value="">Choose invoice…</option>
+          setForm(f => ({ ...f, cnInvoice: e.target.value, cnAmount: '' })); }} aria-label="Choose invoice"><option value="">Choose invoice…</option>
           {invoices.filter(i => i.status !== 'void').map(i => <option key={i.id} value={i.id}>{i.number} · total {money(i.total)} · pending {money(Math.max(0, Number(i.total) - Number(i.paid || 0) - Number(i.credited || 0)))}</option>)}</select>
         <input type="number" min="0" step="0.01" placeholder="Credit amount" aria-label="Credit amount" value={form.cnAmount || ''} onChange={e => set('cnAmount', e.target.value)} />
         <input placeholder="Reason" aria-label="Reason" value={form.cnReason || ''} onChange={e => set('cnReason', e.target.value)} />
@@ -126,12 +127,7 @@ export function Operations({ req, data, money, token, user, refresh }) {
         actions={<button className="row-action" onClick={() => act('Reminder queued', () => post(`/api/invoices/${i.id}/remind`, { channel: 'email' }))}>Queue reminder</button>} />)}
     </Section>
     <Section title="POS drawer, refunds & receipts" sub="Open/close the cash drawer with reconciliation, refund a sale, print a receipt.">
-      {state.drawer?.session
-        ? <div className="ops-form"><span>Drawer open · float {money(state.drawer.session.opening_cash)}</span>
-            <input type="number" min="0" step="0.01" placeholder="Counted cash" aria-label="Counted cash" value={form.counted || ''} onChange={e => set('counted', e.target.value)} />
-            <button className="primary-action" onClick={() => act('Drawer close', async () => { const r = await post(`/api/pos/drawer/${state.drawer.session.id}/close`, { countedCash: Number(form.counted) }); setMsg(`Drawer closed · expected ${money(r.session.expectedCash)} · variance ${money(r.session.variance)}`); })}>Close & reconcile</button></div>
-        : <div className="ops-form"><input type="number" min="0" step="0.01" placeholder="Opening float" aria-label="Opening float" value={form.float || ''} onChange={e => set('float', e.target.value)} />
-            <button className="primary-action" onClick={() => act('Drawer open', () => post('/api/pos/drawer/open', { openingCash: Number(form.float || 0) }))}>Open drawer</button></div>}
+      <DrawerPanel req={req} money={money} onChanged={() => { load(); refresh?.(); }} />
       <div className="ops-form">
         <select value={form.refundInvoice || ''} onChange={e => set('refundInvoice', e.target.value)} aria-label="Choose sale"><option value="">Choose sale…</option>
           {invoices.map(i => <option key={i.id} value={i.id}>{i.number} · paid {money(i.paid)}</option>)}</select>
@@ -232,9 +228,11 @@ export function Operations({ req, data, money, token, user, refresh }) {
           <button key={k} className="row-action" onClick={() => act('CSV export', () => downloadAuthed(token, `/api/reports/export/${k}.csv`, `${k}.csv`))}><Download size={13} /> {k}</button>)}
         <button className="row-action" onClick={() => act('Checklist', async () => setChecklist(await req(`/api/accounting/periods/${month}/checklist`)))}>Close checklist ({month})</button>
         <span>Backup CSV:</span>
-        {[['backup-contacts','Contacts'],['backup-products','Products & stock'],['backup-invoices','Invoices'],['backup-expenses','Expenses'],['backup-suppliers','Suppliers'],['backup-employees','Employees']].map(([k, label]) =>
+        {[['backup-contacts','Contacts'],['backup-products','Products & stock'],['backup-invoices','Invoices'],['credit-notes','Credit notes'],['backup-expenses','Expenses'],['backup-suppliers','Suppliers'],['backup-employees','Employees']].map(([k, label]) =>
           <button key={k} className="row-action" onClick={() => act('Backup CSV', () => downloadAuthed(token, `/api/reports/export/${k}.csv`, `${k}.csv`))}><Download size={13} /> {label}</button>)}
       </div>
+      <p className="ops-msg" role="status" aria-live="polite">Full backup, fresh-start reset and restore live in Settings → “Backup, fresh-start reset &amp; restore” (owner only).{' '}
+        {user?.role === 'owner' && onNavigate && <button className="row-action" onClick={() => onNavigate('Settings')}>Open backup &amp; restore</button>}</p>
       {checklist && checklist.items.map(i => <Row key={i.key} main={`${i.done ? '✓' : '○'} ${i.label}`} sub={`count ${i.count}`} />)}
       {(state.audit?.auditLog || []).slice(0, 8).map(a => <Row key={a.id} main={`${a.action} · ${a.entity_type}`} sub={`${a.user_name || 'System'} · ${a.details || ''} · ${a.created_at}`} />)}
     </Section>
@@ -244,8 +242,8 @@ export function Operations({ req, data, money, token, user, refresh }) {
       {(state.maintenanceHistory?.history || []).slice(0, 6).map(h => <Row key={h.id} main={`${h.equipment_name} serviced`} sub={`${h.completed_by_name || ''} · ${h.note || ''} · next ${h.next_due || '—'}`} />)}
       {!state.qualityActions?.actions?.length && !state.maintenanceHistory?.history?.length && <p className="bell-empty">No corrective actions or service history yet.</p>}
     </Section>
-    <Section title="Delivery queue" sub="Reminders and account emails waiting for a provider connection.">
-      {(state.queue?.queue || []).slice(0, 8).map(q => <Row key={q.id} main={`${q.kind} · ${q.channel}`} sub={`${q.recipient || 'no recipient'} · ${q.status}`} />)}
+    <Section title="Delivery queue" sub="Queued means not sent yet — a message only leaves when its WhatsApp/email/SMS channel is connected. Sent means handed to the provider; delivery receipts are not tracked.">
+      {(state.queue?.queue || []).slice(0, 8).map(q => <Row key={q.id} main={`${q.kind} · ${q.channel}`} sub={`${q.recipient || 'no recipient'} · ${q.status === 'pending_provider' ? 'queued — not sent yet' : q.status === 'sent' ? 'sent to provider' : q.status}`} />)}
       {!state.queue?.queue?.length && <p className="bell-empty">Queue is empty.</p>}
     </Section>
   </div>;

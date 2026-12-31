@@ -233,6 +233,7 @@ export default function Commissions({ req, money, user, t = x => x }) {
 export function CommissionLeaderboard({ req, money, onOpen }) {
   const [rows, setRows] = useState(null);
   useEffect(() => {
+    setRows(null); // never paint the previous company/branch leaderboard while refetching
     req(`/api/commissions/report?month=${thisMonth()}`)
       .then(d => setRows(d.leaderboard || []))
       .catch(() => setRows([]));

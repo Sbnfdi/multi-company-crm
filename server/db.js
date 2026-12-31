@@ -15,7 +15,7 @@ export const db = createClient({ url, authToken: process.env.TURSO_AUTH_TOKEN ||
 // take several seconds and intermittently blow the function time limit
 // (Vercel then returns an HTML error page, and the app shows "Failed to
 // fetch" / "returned a web page instead of API JSON").
-const SCHEMA_VERSION = 'schema_init_v17';
+export const SCHEMA_VERSION = 'schema_init_v17';
 
 export async function initializeDatabase() {
   try {
@@ -54,9 +54,9 @@ async function runSchemaMigrations() {
     // after deploy adds the empty table, later runs are no-ops, and companies
     // without a row simply get defaults from the API.
     `CREATE TABLE IF NOT EXISTS company_settings (company_id TEXT PRIMARY KEY REFERENCES companies(id) ON DELETE CASCADE, display_name TEXT, logo_data_url TEXT, primary_color TEXT NOT NULL DEFAULT '#405c3d', accent_color TEXT NOT NULL DEFAULT '#c5dda9', language TEXT NOT NULL DEFAULT 'en' CHECK(language IN ('en','ur','ar')), currency_code TEXT NOT NULL DEFAULT 'SAR', currency_symbol TEXT NOT NULL DEFAULT 'ر.س', date_format TEXT NOT NULL DEFAULT 'DD MMM YYYY', invoice_footer TEXT NOT NULL DEFAULT '', tax_label TEXT NOT NULL DEFAULT 'Tax', address TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', email TEXT NOT NULL DEFAULT '', website TEXT NOT NULL DEFAULT '', updated_by TEXT REFERENCES users(id), updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
-    `CREATE TABLE IF NOT EXISTS quotes (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, branch_id TEXT REFERENCES branches(id) ON DELETE SET NULL, contact_id TEXT, number TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','sent','accepted','declined','converted')), currency TEXT NOT NULL DEFAULT 'USD', subtotal INTEGER NOT NULL DEFAULT 0, discount INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT 0, valid_until TEXT, created_by TEXT REFERENCES users(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(company_id,number), FOREIGN KEY(contact_id) REFERENCES contacts(id) ON DELETE SET NULL)`,
+    `CREATE TABLE IF NOT EXISTS quotes (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, branch_id TEXT REFERENCES branches(id) ON DELETE SET NULL, contact_id TEXT, number TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','sent','accepted','declined','converted')), currency TEXT NOT NULL DEFAULT 'SAR', subtotal INTEGER NOT NULL DEFAULT 0, discount INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT 0, valid_until TEXT, created_by TEXT REFERENCES users(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(company_id,number), FOREIGN KEY(contact_id) REFERENCES contacts(id) ON DELETE SET NULL)`,
     `CREATE TABLE IF NOT EXISTS quote_lines (id TEXT PRIMARY KEY, quote_id TEXT NOT NULL REFERENCES quotes(id) ON DELETE CASCADE, description TEXT NOT NULL, quantity REAL NOT NULL CHECK(quantity>0), unit_price INTEGER NOT NULL CHECK(unit_price>=0), line_total INTEGER NOT NULL CHECK(line_total>=0))`,
-    `CREATE TABLE IF NOT EXISTS invoices (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, branch_id TEXT REFERENCES branches(id) ON DELETE SET NULL, contact_id TEXT, quote_id TEXT REFERENCES quotes(id) ON DELETE SET NULL, number TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'invoice' CHECK(source IN ('invoice','pos')), status TEXT NOT NULL DEFAULT 'unpaid' CHECK(status IN ('unpaid','partial','paid','void')), currency TEXT NOT NULL DEFAULT 'USD', subtotal INTEGER NOT NULL DEFAULT 0, discount INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT 0, paid INTEGER NOT NULL DEFAULT 0, due_date TEXT, created_by TEXT REFERENCES users(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(company_id,number), FOREIGN KEY(contact_id) REFERENCES contacts(id) ON DELETE SET NULL)`,
+    `CREATE TABLE IF NOT EXISTS invoices (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, branch_id TEXT REFERENCES branches(id) ON DELETE SET NULL, contact_id TEXT, quote_id TEXT REFERENCES quotes(id) ON DELETE SET NULL, number TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'invoice' CHECK(source IN ('invoice','pos')), status TEXT NOT NULL DEFAULT 'unpaid' CHECK(status IN ('unpaid','partial','paid','void')), currency TEXT NOT NULL DEFAULT 'SAR', subtotal INTEGER NOT NULL DEFAULT 0, discount INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT 0, paid INTEGER NOT NULL DEFAULT 0, due_date TEXT, created_by TEXT REFERENCES users(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(company_id,number), FOREIGN KEY(contact_id) REFERENCES contacts(id) ON DELETE SET NULL)`,
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_invoices_quote_unique ON invoices(quote_id) WHERE quote_id IS NOT NULL`,
     `CREATE TABLE IF NOT EXISTS invoice_lines (id TEXT PRIMARY KEY, invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE, description TEXT NOT NULL, quantity REAL NOT NULL CHECK(quantity>0), unit_price INTEGER NOT NULL CHECK(unit_price>=0), line_total INTEGER NOT NULL CHECK(line_total>=0))`,
     `CREATE TABLE IF NOT EXISTS payments (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE, amount INTEGER NOT NULL CHECK(amount>0), method TEXT NOT NULL CHECK(method IN ('cash','card','bank','other')), reference TEXT, received_by TEXT REFERENCES users(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
@@ -384,7 +384,7 @@ async function runSchemaMigrations() {
   const phaseQ3Columns=[['payments','installment_plan_id','TEXT']];
   for (const [table,name,type] of phaseQ3Columns){const info=new Set((await db.execute(`PRAGMA table_info(${table})`)).rows.map(r=>r.name));if(!info.has(name))await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);}
   await db.batch([
-    `CREATE TABLE IF NOT EXISTS installment_plans (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, branch_id TEXT REFERENCES branches(id) ON DELETE SET NULL, invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE, contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL, number TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','completed','cancelled')), frequency TEXT NOT NULL DEFAULT 'monthly' CHECK(frequency IN ('weekly','monthly')), installment_count INTEGER NOT NULL CHECK(installment_count BETWEEN 1 AND 60), first_due_date TEXT NOT NULL, financed_amount INTEGER NOT NULL CHECK(financed_amount>0), down_payment INTEGER NOT NULL DEFAULT 0 CHECK(down_payment>=0), currency TEXT NOT NULL DEFAULT 'USD', note TEXT NOT NULL DEFAULT '', cancel_reason TEXT NOT NULL DEFAULT '', created_by TEXT REFERENCES users(id), completed_at TEXT, cancelled_at TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(company_id,number))`,
+    `CREATE TABLE IF NOT EXISTS installment_plans (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, branch_id TEXT REFERENCES branches(id) ON DELETE SET NULL, invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE, contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL, number TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','completed','cancelled')), frequency TEXT NOT NULL DEFAULT 'monthly' CHECK(frequency IN ('weekly','monthly')), installment_count INTEGER NOT NULL CHECK(installment_count BETWEEN 1 AND 60), first_due_date TEXT NOT NULL, financed_amount INTEGER NOT NULL CHECK(financed_amount>0), down_payment INTEGER NOT NULL DEFAULT 0 CHECK(down_payment>=0), currency TEXT NOT NULL DEFAULT 'SAR', note TEXT NOT NULL DEFAULT '', cancel_reason TEXT NOT NULL DEFAULT '', created_by TEXT REFERENCES users(id), completed_at TEXT, cancelled_at TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(company_id,number))`,
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_installment_plan_active_invoice ON installment_plans(company_id,invoice_id) WHERE status='active'`,
     `CREATE INDEX IF NOT EXISTS idx_installment_plans_company ON installment_plans(company_id,status,created_at DESC)`,
     `CREATE TABLE IF NOT EXISTS installments (id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, plan_id TEXT NOT NULL REFERENCES installment_plans(id) ON DELETE CASCADE, invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE, seq INTEGER NOT NULL, due_date TEXT NOT NULL, amount INTEGER NOT NULL CHECK(amount>0), paid_amount INTEGER NOT NULL DEFAULT 0 CHECK(paid_amount>=0), status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','partial','paid','cancelled')), reminder_at TEXT, reminder_whatsapp_status TEXT NOT NULL DEFAULT '', inbox_thread_id TEXT, delivery_queue_id TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(plan_id,seq))`,
@@ -482,7 +482,7 @@ async function runSchemaMigrations() {
       branch_id TEXT, invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE, contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL,
       storefront_order_id TEXT, gateway TEXT NOT NULL CHECK(gateway IN ('moyasar','stripe')), mode TEXT NOT NULL DEFAULT 'unknown',
       source TEXT NOT NULL DEFAULT 'payment_link' CHECK(source IN ('portal','payment_link','storefront')),
-      amount INTEGER NOT NULL CHECK(amount>0), currency TEXT NOT NULL DEFAULT 'USD',
+      amount INTEGER NOT NULL CHECK(amount>0), currency TEXT NOT NULL DEFAULT 'SAR',
       status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','redirected','paid','failed','cancelled','expired')),
       provider_session_id TEXT NOT NULL DEFAULT '', provider_payment_id TEXT NOT NULL DEFAULT '', checkout_url TEXT NOT NULL DEFAULT '',
       payment_id TEXT, error TEXT NOT NULL DEFAULT '', paid_at TEXT,
@@ -621,6 +621,20 @@ async function runSchemaMigrations() {
   // figure; with no discount/delivery/input VAT it is also the subtotal).
   await db.execute('UPDATE purchase_orders SET subtotal=total WHERE subtotal=0 AND total>0');
   await db.execute('UPDATE supplier_bills SET subtotal=total WHERE subtotal=0 AND total>0');
+  // Phase 6 hot-path indexes (after every table exists): derived
+  // paid/credited, drawer and tracking subqueries on list rows.
+  await db.batch([
+    `CREATE INDEX IF NOT EXISTS idx_payments_company_invoice ON payments(company_id,invoice_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_payments_drawer ON payments(company_id,drawer_session_id,method)`,
+    `CREATE INDEX IF NOT EXISTS idx_credit_notes_invoice ON credit_notes(company_id,invoice_id,status)`,
+    `CREATE INDEX IF NOT EXISTS idx_pos_refunds_invoice ON pos_refunds(company_id,invoice_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_pos_refunds_drawer ON pos_refunds(company_id,drawer_session_id,method)`,
+    `CREATE INDEX IF NOT EXISTS idx_stock_batches_product ON stock_batches(company_id,product_id,quantity_remaining)`,
+    `CREATE INDEX IF NOT EXISTS idx_stock_serials_product ON stock_serials(company_id,product_id,status)`,
+    `CREATE INDEX IF NOT EXISTS idx_installments_invoice ON installments(company_id,invoice_id,status)`,
+    `CREATE INDEX IF NOT EXISTS idx_payment_reminders_invoice ON invoice_payment_reminders(invoice_id,cycle DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_recurring_due ON recurring_invoice_schedules(company_id,status,next_run_date)`,
+  ], 'write');
 
   // Full-test bug fixes: credit-note idempotency (unique per company+invoice
   // when a key is supplied), WhatsApp message dedupe ledger, and one

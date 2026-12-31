@@ -132,9 +132,20 @@ async function queueAutoSend(schedule, invoice, period) {
 // concurrently: period claims + invoice idempotency keys dedupe.
 // opts: { asOf, force (ignore recent-error backoff), identity (branch scope
 // for manual runs), scheduleId (limit to one schedule) }
+const recurringSweepThrottle = new Map(); // companyId -> last sweep ms
 export async function sweepRecurringInvoices(companyId, { asOf = today(), force = false, identity = null, scheduleId = null } = {}) {
-  const result = { examined: 0, generated: [], skipped: 0, failed: [], autoSent: 0 };
+  const result = { examined: 0, generated: [], skipped: 0, failed: [], autoSent: 0, throttled: false };
   if (!deps?.createDocument) return result;
+  // Phase 6: list screens call this on every load. Like the reminder
+  // sweeps, run at most once per 5 minutes per company unless forced
+  // (manual run / cron / single schedule) — due invoices still generate
+  // within minutes, and the list no longer pays a sweep query (or a
+  // burst of generations) on every open.
+  if (!force && !scheduleId) {
+    const last = recurringSweepThrottle.get(companyId) || 0;
+    if (Date.now() - last < 5 * 60 * 1000) return { ...result, throttled: true };
+    recurringSweepThrottle.set(companyId, Date.now());
+  }
   const scope = identity && deps.branchClause ? deps.branchClause(identity, 's.') : { sql: '', args: [] };
   const due = (await db.execute({
     sql: `SELECT s.* FROM recurring_invoice_schedules s

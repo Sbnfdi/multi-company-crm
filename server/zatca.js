@@ -93,7 +93,10 @@ export function computeDocumentTax({ lines, discountCents = 0, deliveryCents = 0
   const zatca = settings.zatcaEnabled !== false && settings.zatcaEnabled !== 0;
   const inclusive = zatca && !!settings.pricesIncludeVat;
   const defaultRateBps = zatca
-    ? Number(settings.zatcaRateBps ?? DEFAULT_VAT_RATE_BPS)
+    // Enabled VAT at a stored 0% rate is a settings accident (cleared
+    // rate field), not a zero-rating: fall back to the 15% default so
+    // contract/recurring invoices never silently drop VAT.
+    ? (Number(settings.zatcaRateBps) > 0 ? Number(settings.zatcaRateBps) : DEFAULT_VAT_RATE_BPS)
     : Number(settings.taxRateBps || 0);
   const entered = lines.map(l => {
     const enteredTotal = Math.round(Number(l.unitPriceCents) * Number(l.quantity));

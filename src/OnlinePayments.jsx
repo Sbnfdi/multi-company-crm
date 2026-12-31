@@ -9,7 +9,7 @@ import { useCallback, useEffect, useState } from 'react';
 const sanitizeMoneyInput = v => { let x = String(v ?? '').replace(/[^0-9.]/g, ''); const i = x.indexOf('.'); if (i >= 0) x = x.slice(0, i + 1) + x.slice(i + 1).replaceAll('.', '').slice(0, 2); return x; };
 const round2 = v => Math.round(Number(v || 0) * 100) / 100;
 const moneyFmt = (centsValue, code) => {
-  try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: code || 'USD' }).format((Number(centsValue) || 0) / 100); }
+  try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: code || 'SAR' }).format((Number(centsValue) || 0) / 100); }
   catch { return `${code || ''} ${((Number(centsValue) || 0) / 100).toFixed(2)}`; }
 };
 const publicFetch = async (path, options = {}) => {

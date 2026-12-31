@@ -5,7 +5,7 @@ import jwt from 'jsonwebtoken';
 import { createHash, randomUUID, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { db, initializeDatabase } from './db.js';
-import { registerPhaseA, rateLimit, notify, notifyRoles, audit, fifoConsume, addCostLayer } from './phase-a.js';
+import { registerPhaseA, rateLimit, notify, notifyRoles, audit, fifoConsume, addCostLayer, addCostLayerValue } from './phase-a.js';
 import { registerPhaseB } from './phase-b.js';
 import { effectiveModules, permissionFor, LANDING_VIEW } from './permissions.js';
 import { registerPhaseC, approvalGate } from './phase-c.js';
@@ -23,7 +23,9 @@ import { paidDerivedSql, creditedDerivedSql, pendingDerivedSql, withPaymentSumma
 import { computeDocumentTax, zatcaQrPayload, zatcaQrDataUrl, VAT_LABEL, DEFAULT_VAT_RATE_BPS } from './zatca.js';
 import { registerZatcaPhase2, maybeAutoSubmitZatca } from './zatca-phase2.js';
 import { internalBarcode, internalBarcodeSequence, isValidEan13 } from '../shared/barcode.js';
-import { inventoryStockValue, inventoryReconcile } from './inventory-value.js';
+import { inventoryStockValue, inventoryReconcile, arReconcile } from './inventory-value.js';
+import { registerBackup } from './backup.js';
+import { riyadhDate } from './business-date.js';
 
 const app=express(),port=Number(process.env.PORT||4100),jwtSecret=process.env.JWT_SECRET;
 if(!jwtSecret||jwtSecret.length<32)throw new Error('Set JWT_SECRET to a random value at least 32 characters long.');
@@ -32,7 +34,7 @@ app.disable('x-powered-by');
 // every client shares one rate-limit bucket. Only trust it on Vercel / when
 // explicitly opted in, so a directly-exposed local server cannot be spoofed.
 app.set('trust proxy',(process.env.VERCEL||process.env.TRUST_PROXY==='1')?1:false);
-app.use(cors({origin:process.env.APP_ORIGIN||'http://localhost:5173'}));const captureRaw=(req,res,buf)=>{req.rawBody=buf};app.use(['/api/company-settings','/api/documents','/api/signatures','/api/sign','/api/storefronts','/api/hr/attendance/import','/api/biometric','/api/pos/offline-sync'],express.json({limit:'900kb',verify:captureRaw}));app.use(express.json({limit:'32kb',verify:captureRaw}));
+app.use(cors({origin:process.env.APP_ORIGIN||'http://localhost:5173'}));const captureRaw=(req,res,buf)=>{req.rawBody=buf};app.use(['/api/backup/restore'],express.json({limit:'50mb',verify:captureRaw}));app.use(['/api/company-settings','/api/documents','/api/signatures','/api/sign','/api/storefronts','/api/hr/attendance/import','/api/biometric','/api/pos/offline-sync'],express.json({limit:'900kb',verify:captureRaw}));app.use(express.json({limit:'32kb',verify:captureRaw}));
 // Malformed / oversized JSON is a client error with a clear JSON body,
 // never Express's default HTML 400/413 page.
 app.use((err,req,res,next)=>{if(err&&(err.type==='entity.too.large'||err.status===413))return res.status(413).json({error:'Request body is too large.'});if(err&&(err.type==='entity.parse.failed'||(err instanceof SyntaxError&&'body' in err)))return res.status(400).json({error:'Request body must be valid JSON.'});return next(err)});
@@ -100,7 +102,7 @@ db.execute({sql:`SELECT a.id,a.kind,a.body,a.created_at,u.name AS user_name,c.na
 db.execute({sql:`SELECT COUNT(*) AS count FROM quotes q WHERE q.company_id=?${qs.sql}`,args:[cid,...qs.args]}),
 db.execute({sql:`SELECT COUNT(*) AS count,SUM(CASE WHEN i.status!='void' AND ${pendingDerivedSql('i')}>0 THEN 1 ELSE 0 END) AS unpaid_count FROM invoices i WHERE i.company_id=?${is.sql}`,args:[cid,...is.args]}),
 db.execute({sql:`SELECT COALESCE(SUM(i.total),0) AS invoiced,COALESCE(SUM(${paidDerivedSql('i')}),0) AS paid,COALESCE(SUM(${creditedDerivedSql('i')}),0) AS credited,COALESCE(SUM(CASE WHEN ${pendingDerivedSql('i')}>0 THEN ${pendingDerivedSql('i')} ELSE 0 END),0) AS pending FROM invoices i WHERE i.company_id=?${is.sql} AND i.status!='void'`,args:[cid,...is.args]}),
-db.execute({sql:`SELECT COALESCE(SUM(amount),0) AS collected FROM payments WHERE company_id=? AND COALESCE(payment_date,substr(created_at,1,10))=date('now')`,args:[cid]}),
+db.execute({sql:`SELECT COALESCE(SUM(amount),0) AS collected FROM payments WHERE company_id=? AND COALESCE(payment_date,date(created_at,'+3 hours'))=date('now','+3 hours')`,args:[cid]}),
 effectiveModules(cid,identity.role),
 expiryAlerts(cid).then(x=>x.summary).catch(()=>null),
 db.execute({sql:'SELECT name,slug,enabled,visit_count FROM storefronts WHERE company_id=? ORDER BY is_primary DESC,created_at LIMIT 1',args:[cid]}).then(r=>r.rows[0]).catch(()=>null),db.execute({sql:`SELECT COUNT(*) AS n FROM follow_ups f WHERE f.company_id=? AND f.status='open' AND f.due_on<date('now','+3 hours')${fs.sql}`,args:[cid,...fs.args]}).then(r=>Number(r.rows[0].n||0)).catch(()=>0)]);
@@ -161,7 +163,7 @@ app.post('/api/workspaces/members',auth,permit('owner','admin'),async(req,res)=>
 app.get('/api/workspaces/invitations',auth,permit('owner','admin'),async(req,res)=>{const r=await db.execute({sql:'SELECT id,email,role,expires_at,created_at FROM workspace_invitations WHERE company_id=? AND accepted_at IS NULL AND revoked_at IS NULL ORDER BY created_at DESC',args:[req.identity.companyId]});res.json({invitations:r.rows})});
 app.post('/api/workspaces/invitations',auth,permit('owner','admin'),async(req,res)=>{const p=z.object({email:z.string().trim().email().max(254),role:z.enum(['admin','manager','hr','sales','cashier','accountant','viewer','member'])}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Enter a valid work email and role.'});const email=p.data.email.toLowerCase(),exists=await db.execute({sql:'SELECT id FROM users WHERE email=?',args:[email]});if(exists.rows.length)return res.status(409).json({error:'That email already has an account. Add them as an existing member instead.'});const token=randomBytes(32).toString('hex'),id=randomUUID(),expiresAt=new Date(Date.now()+7*24*60*60*1000).toISOString();try{await db.execute({sql:'INSERT INTO workspace_invitations(id,company_id,email,role,token_hash,expires_at,created_by) VALUES(?,?,?,?,?,?,?)',args:[id,req.identity.companyId,email,p.data.role,createHash('sha256').update(token).digest('hex'),expiresAt,req.identity.sub]});await recordActivity(req.identity,'member_invited',`Invited ${email} as ${p.data.role}`);const origin=process.env.APP_ORIGIN||(process.env.VERCEL_URL?`https://${process.env.VERCEL_URL}`:'http://localhost:5173'),base=origin.replace(/\/$/,'');res.status(201).json({invitation:{id,email,role:p.data.role,expiresAt,inviteUrl:`${base}/?invite=${token}&email=${encodeURIComponent(email)}`}})}catch(e){console.error('invitation create failed',e);res.status(500).json({error:'Could not create an invitation.'})}});
 app.delete('/api/workspaces/invitations/:id',auth,permit('owner','admin'),async(req,res)=>{const r=await db.execute({sql:'UPDATE workspace_invitations SET revoked_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=? AND accepted_at IS NULL AND revoked_at IS NULL',args:[req.params.id,req.identity.companyId]});if(!r.rowsAffected)return res.status(404).json({error:'Active invitation not found.'});res.status(204).end()});
-app.post('/api/workspaces/invitations/accept',auth,async(req,res)=>{const p=z.object({invitationToken:z.string().min(40).max(200)}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Open a valid workspace invitation.'});const tokenHash=createHash('sha256').update(p.data.invitationToken).digest('hex'),r=await db.execute({sql:'SELECT i.id,i.company_id,i.email,i.role,i.expires_at,c.name AS company_name FROM workspace_invitations i JOIN companies c ON c.id=i.company_id WHERE i.token_hash=? AND i.accepted_at IS NULL AND i.revoked_at IS NULL',args:[tokenHash]}),invite=r.rows[0];const current=await db.execute({sql:'SELECT id,email,username,name,must_change_password,token_version FROM users WHERE id=?',args:[req.identity.sub]});if(!invite||invite.email.toLowerCase()!==current.rows[0]?.email.toLowerCase()||new Date(invite.expires_at)<=new Date())return res.status(400).json({error:'This invitation is invalid, expired, or belongs to a different email address.'});try{await db.batch([{sql:'INSERT INTO memberships(company_id,user_id,role) VALUES(?,?,?) ON CONFLICT(company_id,user_id) DO NOTHING',args:[invite.company_id,req.identity.sub,invite.role]},{sql:'UPDATE workspace_invitations SET accepted_at=CURRENT_TIMESTAMP WHERE id=? AND accepted_at IS NULL AND revoked_at IS NULL',args:[invite.id]}],'write');res.json({token:tokenFor(req.identity.sub,invite.company_id,invite.role,null,current.rows[0].token_version),user:publicUser(current.rows[0],{id:invite.company_id,name:invite.company_name},{role:invite.role})})}catch(e){console.error('invitation acceptance failed',e);res.status(500).json({error:'Could not accept this workspace invitation.'})}});
+app.post('/api/workspaces/invitations/accept',auth,async(req,res)=>{const p=z.object({invitationToken:z.string().min(40).max(200)}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Open a valid workspace invitation.'});const tokenHash=createHash('sha256').update(p.data.invitationToken).digest('hex'),r=await db.execute({sql:'SELECT i.id,i.company_id,i.email,i.role,i.expires_at,c.name AS company_name FROM workspace_invitations i JOIN companies c ON c.id=i.company_id WHERE i.token_hash=? AND i.accepted_at IS NULL AND i.revoked_at IS NULL',args:[tokenHash]}),invite=r.rows[0];const current=await db.execute({sql:'SELECT id,email,username,name,must_change_password,token_version FROM users WHERE id=?',args:[req.identity.sub]});if(!invite||invite.email.toLowerCase()!==current.rows[0]?.email.toLowerCase()||new Date(invite.expires_at)<=new Date())return res.status(400).json({error:'This invitation is invalid, expired, or belongs to a different email address.'});try{await db.batch([{sql:'INSERT INTO memberships(company_id,user_id,role) VALUES(?,?,?) ON CONFLICT(company_id,user_id) DO NOTHING',args:[invite.company_id,req.identity.sub,invite.role]},{sql:'UPDATE workspace_invitations SET accepted_at=CURRENT_TIMESTAMP WHERE id=? AND accepted_at IS NULL AND revoked_at IS NULL',args:[invite.id]}],'write');res.json({token:tokenFor(req.identity.sub,invite.company_id,invite.role,null,current.rows[0].token_version),user:publicUser(current.rows[0],{id:invite.company_id,name:invite.company_name},{role:invite.role}),bootstrap:await bootstrapFor(req.identity.sub,invite.company_id,invite.role)})}catch(e){console.error('invitation acceptance failed',e);res.status(500).json({error:'Could not accept this workspace invitation.'})}});
 app.get('/api/branches',auth,async(req,res)=>{const sql=req.identity.role==='owner'||req.identity.role==='admin'?'SELECT id,name,address FROM branches WHERE company_id=? AND is_active=1 ORDER BY name':'SELECT b.id,b.name,b.address FROM branches b JOIN branch_memberships bm ON bm.branch_id=b.id WHERE b.company_id=? AND b.is_active=1 AND bm.user_id=? ORDER BY b.name';const args=req.identity.role==='owner'||req.identity.role==='admin'?[req.identity.companyId]:[req.identity.companyId,req.identity.sub];const r=await db.execute({sql,args});res.json({branches:r.rows})});
 app.post('/api/branches',auth,permit('owner','admin'),async(req,res)=>{const d=z.object({name:z.string().trim().min(2).max(120),address:z.string().trim().max(300).optional()}).safeParse(req.body);if(!d.success)return res.status(400).json({error:'Enter a branch name.'});const id=randomUUID();try{await db.execute({sql:'INSERT INTO branches(id,company_id,name,address) VALUES(?,?,?,?)',args:[id,req.identity.companyId,d.data.name,d.data.address||null]});await db.execute({sql:'INSERT INTO branch_memberships(branch_id,user_id) SELECT ?,user_id FROM memberships WHERE company_id=? AND role IN (\'owner\',\'admin\')',args:[id,req.identity.companyId]});res.status(201).json({branch:{id,name:d.data.name,address:d.data.address||''}})}catch(e){if(String(e.message).includes('UNIQUE'))return res.status(409).json({error:'A branch with this name already exists.'});console.error('branch creation failed',e);res.status(500).json({error:'Could not create branch.'})}});
 app.put('/api/branches/:id/members',auth,permit('owner','admin'),async(req,res)=>{const p=z.object({userId:z.string().uuid(),allowed:z.boolean()}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Choose a valid staff member.'});const b=await db.execute({sql:'SELECT id FROM branches WHERE id=? AND company_id=?',args:[req.params.id,req.identity.companyId]});const m=await db.execute({sql:'SELECT 1 FROM memberships WHERE company_id=? AND user_id=?',args:[req.identity.companyId,p.data.userId]});if(!b.rows.length||!m.rows.length)return res.status(404).json({error:'Branch or workspace member not found.'});if(p.data.allowed)await db.execute({sql:'INSERT OR IGNORE INTO branch_memberships(branch_id,user_id) VALUES(?,?)',args:[req.params.id,p.data.userId]});else await db.execute({sql:'DELETE FROM branch_memberships WHERE branch_id=? AND user_id=?',args:[req.params.id,p.data.userId]});res.json({ok:true})});
@@ -225,6 +227,7 @@ async function getCompanySettings(companyId){
 function sellerDetailsMissing(settings){
  const missing=[];
  if(settings.zatcaEnabled&&!/^\d{15}$/.test(settings.vatNumber||''))missing.push('vatNumber');
+ if(!settings.sellerLegalName)missing.push('sellerLegalName');
  if(!settings.crNumber)missing.push('crNumber');
  if(!settings.address)missing.push('address');
  if(!settings.iban)missing.push('iban');
@@ -242,8 +245,8 @@ async function loadCompanySettings(companyId){
   primaryColor:r.primary_color||'#405c3d',
   accentColor:r.accent_color||'#c5dda9',
   language:r.language||'en',
-  currencyCode:r.currency_code||'USD',
-  currencySymbol:r.currency_symbol||'$',
+  currencyCode:r.currency_code||'SAR',
+  currencySymbol:r.currency_symbol||'ر.س',
   dateFormat:r.date_format||'DD MMM YYYY',
   invoiceFooter:r.invoice_footer||'',
   taxLabel:(r.tax_label&&r.tax_label!=='Tax')?r.tax_label:((r.zatca_enabled===undefined||Number(r.zatca_enabled)===1)?VAT_LABEL:'Tax'),
@@ -251,7 +254,11 @@ async function loadCompanySettings(companyId){
   vatNumber:r.vat_number||'',
   sellerLegalName:r.seller_legal_name||'',
   crNumber:r.cr_number||'',iban:r.iban||'',
-  zatcaRateBps:r.zatca_rate_bps===undefined||r.zatca_rate_bps===null?DEFAULT_VAT_RATE_BPS:Number(r.zatca_rate_bps),
+  // VAT enabled with a stored rate of 0 (rate field cleared in Settings,
+  // or a legacy row) must never silently bill zero VAT: the effective
+  // rate falls back to the 15% ZATCA default. Zero-rated supplies are
+  // expressed per contract/line, not by zeroing the company rate.
+  zatcaRateBps:Number(r.zatca_rate_bps)>0?Number(r.zatca_rate_bps):DEFAULT_VAT_RATE_BPS,
   pricesIncludeVat:Number(r.prices_include_vat||0)===1,
   address:r.address||'',phone:r.phone||'',email:r.email||'',website:r.website||'',
   taxRateBps:Number(r.tax_rate_bps||0),poApprovalThresholdCents:Number(r.po_approval_threshold||0),
@@ -268,6 +275,10 @@ app.put('/api/company-settings',auth,permit('owner','admin'),async(req,res)=>{
  try{
   const next={...await getCompanySettings(req.identity.companyId),...p.data};
   if(next.logoDataUrl==='')next.logoDataUrl=null;
+  // Clearing the VAT rate field while VAT is on used to save rate 0, so
+  // every contract/recurring/manual invoice billed with no VAT while
+  // Settings still showed VAT enabled. Normalize to the 15% default.
+  if(next.zatcaEnabled&&!(Number(next.zatcaRateBps)>0))next.zatcaRateBps=DEFAULT_VAT_RATE_BPS;
   const ops=[{sql:`INSERT INTO company_settings(company_id,display_name,logo_data_url,primary_color,accent_color,language,currency_code,currency_symbol,date_format,invoice_footer,tax_label,address,phone,email,website,tax_rate_bps,po_approval_threshold,expense_policy_json,zatca_enabled,vat_number,seller_legal_name,cr_number,iban,zatca_rate_bps,prices_include_vat,payment_countdown_enabled,payment_countdown_value,payment_countdown_unit,payment_auto_whatsapp,payment_reminder_template,payment_repeat_days,payment_repeat_max,expired_stock_blocked,updated_by,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(company_id) DO UPDATE SET display_name=excluded.display_name,logo_data_url=excluded.logo_data_url,primary_color=excluded.primary_color,accent_color=excluded.accent_color,language=excluded.language,currency_code=excluded.currency_code,currency_symbol=excluded.currency_symbol,date_format=excluded.date_format,invoice_footer=excluded.invoice_footer,tax_label=excluded.tax_label,address=excluded.address,phone=excluded.phone,email=excluded.email,website=excluded.website,tax_rate_bps=excluded.tax_rate_bps,po_approval_threshold=excluded.po_approval_threshold,expense_policy_json=excluded.expense_policy_json,zatca_enabled=excluded.zatca_enabled,vat_number=excluded.vat_number,seller_legal_name=excluded.seller_legal_name,cr_number=excluded.cr_number,iban=excluded.iban,zatca_rate_bps=excluded.zatca_rate_bps,prices_include_vat=excluded.prices_include_vat,payment_countdown_enabled=excluded.payment_countdown_enabled,payment_countdown_value=excluded.payment_countdown_value,payment_countdown_unit=excluded.payment_countdown_unit,payment_auto_whatsapp=excluded.payment_auto_whatsapp,payment_reminder_template=excluded.payment_reminder_template,payment_repeat_days=excluded.payment_repeat_days,payment_repeat_max=excluded.payment_repeat_max,expired_stock_blocked=excluded.expired_stock_blocked,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP`,
    args:[req.identity.companyId,next.displayName,next.logoDataUrl,next.primaryColor,next.accentColor,next.language,next.currencyCode,next.currencySymbol,next.dateFormat,next.invoiceFooter,next.taxLabel,next.address,next.phone,next.email,next.website,next.taxRateBps||0,next.poApprovalThresholdCents||0,JSON.stringify(next.expensePolicy||{}),next.zatcaEnabled?1:0,next.vatNumber||'',next.sellerLegalName||'',next.crNumber||'',next.iban||'',next.zatcaRateBps??DEFAULT_VAT_RATE_BPS,next.pricesIncludeVat?1:0,next.paymentCountdownEnabled?1:0,next.paymentCountdownValue||7,next.paymentCountdownUnit||'days',next.paymentAutoWhatsapp?1:0,next.paymentReminderTemplate||'',next.paymentRepeatDays||0,next.paymentRepeatMax||0,next.expiredStockBlocked===false?0:1,req.identity.sub]}];
   if(p.data.displayName)ops.push({sql:'UPDATE companies SET name=? WHERE id=?',args:[p.data.displayName,req.identity.companyId]});
@@ -491,7 +502,7 @@ app.post('/api/quotes/:id/convert',auth,permit('owner','admin','manager','sales'
  const zatcaPhase2=await maybeAutoSubmitZatca(req.identity,{invoiceId:id});
  res.status(201).json({invoice:{zatcaPhase2,id,number,status:'unpaid',subtotal:Number(quote.subtotal),discount:Number(quote.discount),deliveryCharges,terms:quote.terms||'',total:quote.total,tax:quote.tax||0,dueDate,quoteId:quote.id,salespersonId:quote.salesperson_id||quote.created_by||req.identity.sub,zatcaQr,zatcaVatNumberMissing:settings.zatcaEnabled&&!settings.vatNumber,sellerDetailsMissing:sellerDetailsMissing(settings),sellerName,sellerVatNumber:settings.vatNumber||'',sellerCrNumber:settings.crNumber||'',sellerAddress:settings.address||'',sellerIban:settings.iban||'',credit,lines:lines.rows,stockDeducted:stockPlan.items.map(({product,quantity,onHand,tracking})=>({productId:product.id,name:product.name,quantity,onHand:onHand-quantity,trackingMode:trackingModeOf(product),tracking:consumptionSummary(tracking)}))}})}catch(e){console.error('quote conversion failed',e);res.status(e.status||500).json({error:e.status?e.message:'Could not convert this quote.',...(e.code?{code:e.code,credit:e.credit||null}:{})})}});
 
-app.get('/api/invoices',auth,async(req,res)=>{await sweepRecurringInvoices(req.identity.companyId).catch(e=>console.error('recurring sweep failed',e));await sweepInvoiceReminders(req.identity.companyId).catch(e=>console.error('reminder sweep failed',e));await sweepInstallmentReminders(req.identity.companyId).catch(e=>console.error('installment sweep failed',e));const scope=branchClause(req.identity,'i.'),pg=pageParams(req),search=pg.q?` AND (i.number LIKE ? ESCAPE '\\' OR c.name LIKE ? ESCAPE '\\')`:'',statusFilter=req.query.status==='unpaid'?` AND i.status!='void' AND ${pendingDerivedSql('i')}>0`:['partial','paid','void'].includes(req.query.status)?' AND i.status=?':'';const [r,ucRow]=await Promise.all([db.execute({sql:`SELECT i.id,i.number,i.source,i.status,i.currency,i.total,${paidDerivedSql('i')} AS paid,${creditedDerivedSql('i')} AS credited,i.due_date,i.created_at,i.contact_id,i.payment_deadline,i.customer_phone,i.payment_reminder_count,i.recurring_schedule_id,i.recurring_period,COALESCE(i.salesperson_id,i.created_by) AS salesperson_id,su.name AS salesperson_name,(SELECT rs.number FROM recurring_invoice_schedules rs WHERE rs.id=i.recurring_schedule_id AND rs.company_id=i.company_id) AS recurring_schedule_number,(SELECT r.whatsapp_status FROM invoice_payment_reminders r WHERE r.invoice_id=i.id ORDER BY r.cycle DESC LIMIT 1) AS reminder_whatsapp_status,(SELECT ip.number FROM installment_plans ip WHERE ip.invoice_id=i.id AND ip.company_id=i.company_id AND ip.status='active' LIMIT 1) AS installment_plan_number,(SELECT COUNT(*) FROM installments inst JOIN installment_plans ip2 ON ip2.id=inst.plan_id AND ip2.status='active' WHERE inst.invoice_id=i.id AND inst.company_id=i.company_id AND inst.status IN ('pending','partial') AND inst.due_date<date('now')) AS installment_overdue_count,c.name AS contact_name,c.phone AS contact_phone FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id AND c.company_id=i.company_id LEFT JOIN users su ON su.id=COALESCE(i.salesperson_id,i.created_by) WHERE i.company_id=?${scope.sql}${search}${statusFilter} ORDER BY i.created_at DESC LIMIT ? OFFSET ?`,args:[req.identity.companyId,...scope.args,...(pg.q?[pg.like,pg.like]:[]),...(['partial','paid','void'].includes(req.query.status)?[req.query.status]:[]),pg.limit,pg.offset]}),db.execute({sql:`SELECT COUNT(*) AS n,COALESCE(SUM(${pendingDerivedSql('i')}),0) AS outstanding,COALESCE(SUM(${paidDerivedSql('i')}),0) AS paid_total FROM invoices i WHERE i.company_id=?${scope.sql} AND i.status!='void' AND ${pendingDerivedSql('i')}>0`,args:[req.identity.companyId,...scope.args]})]);const uc=ucRow.rows[0];res.json({invoices:withPaymentSummaries(r.rows),limit:pg.limit,offset:pg.offset,unpaidCount:Number(uc.n||0),unpaidOutstanding:Number(uc.outstanding||0),unpaidPaidSoFar:Number(uc.paid_total||0)})});
+app.get('/api/invoices',auth,async(req,res)=>{await Promise.all([sweepRecurringInvoices(req.identity.companyId).catch(e=>console.error('recurring sweep failed',e)),sweepInvoiceReminders(req.identity.companyId).catch(e=>console.error('reminder sweep failed',e)),sweepInstallmentReminders(req.identity.companyId).catch(e=>console.error('installment sweep failed',e))]);const scope=branchClause(req.identity,'i.'),pg=pageParams(req),search=pg.q?` AND (i.number LIKE ? ESCAPE '\\' OR c.name LIKE ? ESCAPE '\\')`:'',statusFilter=req.query.status==='unpaid'?` AND i.status!='void' AND ${pendingDerivedSql('i')}>0`:['partial','paid','void'].includes(req.query.status)?' AND i.status=?':'';const [r,ucRow]=await Promise.all([db.execute({sql:`SELECT i.id,i.number,i.source,i.status,i.currency,i.total,${paidDerivedSql('i')} AS paid,${creditedDerivedSql('i')} AS credited,i.due_date,i.created_at,i.contact_id,i.payment_deadline,i.customer_phone,i.payment_reminder_count,i.recurring_schedule_id,i.recurring_period,COALESCE(i.salesperson_id,i.created_by) AS salesperson_id,su.name AS salesperson_name,(SELECT rs.number FROM recurring_invoice_schedules rs WHERE rs.id=i.recurring_schedule_id AND rs.company_id=i.company_id) AS recurring_schedule_number,(SELECT r.whatsapp_status FROM invoice_payment_reminders r WHERE r.invoice_id=i.id ORDER BY r.cycle DESC LIMIT 1) AS reminder_whatsapp_status,(SELECT ip.number FROM installment_plans ip WHERE ip.invoice_id=i.id AND ip.company_id=i.company_id AND ip.status='active' LIMIT 1) AS installment_plan_number,(SELECT COUNT(*) FROM installments inst JOIN installment_plans ip2 ON ip2.id=inst.plan_id AND ip2.status='active' WHERE inst.invoice_id=i.id AND inst.company_id=i.company_id AND inst.status IN ('pending','partial') AND inst.due_date<date('now')) AS installment_overdue_count,c.name AS contact_name,c.phone AS contact_phone FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id AND c.company_id=i.company_id LEFT JOIN users su ON su.id=COALESCE(i.salesperson_id,i.created_by) WHERE i.company_id=?${scope.sql}${search}${statusFilter} ORDER BY i.created_at DESC LIMIT ? OFFSET ?`,args:[req.identity.companyId,...scope.args,...(pg.q?[pg.like,pg.like]:[]),...(['partial','paid','void'].includes(req.query.status)?[req.query.status]:[]),pg.limit,pg.offset]}),db.execute({sql:`SELECT COUNT(*) AS n,COALESCE(SUM(${pendingDerivedSql('i')}),0) AS outstanding,COALESCE(SUM(${paidDerivedSql('i')}),0) AS paid_total FROM invoices i WHERE i.company_id=?${scope.sql} AND i.status!='void' AND ${pendingDerivedSql('i')}>0`,args:[req.identity.companyId,...scope.args]})]);const uc=ucRow.rows[0];res.json({invoices:withPaymentSummaries(r.rows),limit:pg.limit,offset:pg.offset,unpaidCount:Number(uc.n||0),unpaidOutstanding:Number(uc.outstanding||0),unpaidPaidSoFar:Number(uc.paid_total||0)})});
 app.post('/api/invoices',auth,permit('owner','admin','manager','sales','cashier','accountant'),async(req,res)=>{const p=invoiceSchema.safeParse(req.body);if(!p.success)return res.status(400).json({error:p.error.issues[0]?.message||'Check invoice details.'});try{res.status(201).json({invoice:await createDocument('invoice',req.identity,p.data)})}catch(e){console.error('invoice creation failed',e);res.status(e.status||500).json({error:e.status?e.message:'Could not create the invoice.',...(e.code?{code:e.code,credit:e.credit||null}:{})})}});
 
 async function documentDetail(kind,req,res){
@@ -535,13 +546,13 @@ app.post('/api/invoices/:id/payments',auth,permit('owner','admin','manager','cas
   if(Math.abs(balanceBefore-amount)<=2){recordedAmount=balanceBefore;snappedToBalance=amount!==balanceBefore}
   if(recordedAmount>balanceBefore)return res.status(400).json({error:`Payment is greater than the pending balance (${(balanceBefore/100).toFixed(2)} pending).`});
   const paymentId=randomUUID(),paid=Math.round(Number(invoice.paid))+recordedAmount,balance=balanceBefore-recordedAmount,status=balance===0?'paid':'partial';
-  const drawer=p.data.method==='cash'?(await db.execute({sql:"SELECT id FROM pos_drawer_sessions WHERE company_id=? AND opened_by=? AND status='open' LIMIT 1",args:[req.identity.companyId,req.identity.sub]})).rows[0]:null;
-  await db.batch([{sql:'INSERT INTO payments(id,company_id,invoice_id,amount,method,reference,note,payment_date,received_by,drawer_session_id,idempotency_key) VALUES(?,?,?,?,?,?,?,?,?,?,?)',args:[paymentId,req.identity.companyId,req.params.id,recordedAmount,p.data.method,p.data.reference||null,p.data.note||'',p.data.paymentDate||new Date().toISOString().slice(0,10),req.identity.sub,drawer?.id||null,p.data.idempotencyKey||null]},{sql:'UPDATE invoices SET paid=?,status=? WHERE id=? AND company_id=?',args:[paid,status,req.params.id,req.identity.companyId]}],'write');
+  const drawer=(await db.execute({sql:"SELECT id FROM pos_drawer_sessions WHERE company_id=? AND opened_by=? AND status='open' LIMIT 1",args:[req.identity.companyId,req.identity.sub]})).rows[0]; // Phase 5: all tenders link to the drawer for the Z report
+  await db.batch([{sql:'INSERT INTO payments(id,company_id,invoice_id,amount,method,reference,note,payment_date,received_by,drawer_session_id,idempotency_key) VALUES(?,?,?,?,?,?,?,?,?,?,?)',args:[paymentId,req.identity.companyId,req.params.id,recordedAmount,p.data.method,p.data.reference||null,p.data.note||'',p.data.paymentDate||riyadhDate(),req.identity.sub,drawer?.id||null,p.data.idempotencyKey||null]},{sql:'UPDATE invoices SET paid=?,status=? WHERE id=? AND company_id=?',args:[paid,status,req.params.id,req.identity.companyId]}],'write');
   await postJournal(req.identity,{description:'Customer payment received',sourceType:'invoice_payment',sourceId:paymentId,lines:[{code:'1000',debit:recordedAmount},{code:'1100',credit:recordedAmount}]});await allocatePaymentToActivePlan(req.identity.companyId,req.params.id,paymentId,recordedAmount).catch(e=>console.error('installment allocation failed',e));
   await recordActivity(req.identity,'payment_received',`Payment received for invoice ${invoice.number}; ${p.data.method}`);
   await audit(req.identity,'invoice_payment_collected','invoices',req.params.id,`${invoice.number} amount=${recordedAmount} method=${p.data.method} balance=${balance} status=${status}${snappedToBalance?' snapped-to-balance':''}`);
   const sum=paymentSummaryFrom({total:invoice.total,paid,credited:invoice.credited,status});
-  res.status(201).json({payment:{id:paymentId,amount:recordedAmount,method:p.data.method,reference:p.data.reference||'',note:p.data.note||'',paymentDate:p.data.paymentDate||new Date().toISOString().slice(0,10)},paid,pending:balance,status,balance,snappedToBalance,paymentSummary:sum});
+  res.status(201).json({payment:{id:paymentId,amount:recordedAmount,method:p.data.method,reference:p.data.reference||'',note:p.data.note||'',paymentDate:p.data.paymentDate||riyadhDate()},paid,pending:balance,status,balance,snappedToBalance,paymentSummary:sum});
  }catch(e){console.error('payment failed',e);res.status(e.status||500).json({error:e.status?e.message:'Could not record the payment.'})}
 });
 
@@ -557,6 +568,7 @@ app.post('/api/invoices/:id/payments',auth,permit('owner','admin','manager','cas
 async function loadInvoiceForVoid(req){
  const scope=branchClause(req.identity,'i.');
  const r=await db.execute({sql:`SELECT i.*,${paidDerivedSql('i')} AS paid_derived,${creditedDerivedSql('i')} AS credited_derived,
+  (SELECT COALESCE(SUM(amount),0) FROM credit_notes WHERE company_id=i.company_id AND invoice_id=i.id) AS credited_all,
   (SELECT COUNT(*) FROM payments WHERE company_id=i.company_id AND invoice_id=i.id) AS payment_count,
   (SELECT COUNT(*) FROM pos_refunds WHERE company_id=i.company_id AND invoice_id=i.id) AS refund_count,
   (SELECT COUNT(*) FROM credit_notes WHERE company_id=i.company_id AND invoice_id=i.id) AS credit_count
@@ -596,17 +608,36 @@ async function reverseInvoice(identity,inv,verb){
  if(cogsBack>0)await postJournal(identity,{description:`COGS reversal ${inv.number} (${verb})`,
   sourceType:`invoice_${verb}_cogs`,sourceId:inv.id,lines:[{code:'1200',debit:cogsBack},{code:'5000',credit:cogsBack}]});
  // Sale journal reversal for the not-yet-credited part: revenue + VAT
- // back out, receivable cleared for the pending part, collected money
- // becomes a refund payable until it is handed back.
- const reversible=total-credited;
- if(reversible>0){
-  const taxPart=total>0?Math.round(Number(inv.tax||0)*reversible/total):0;
-  const jl=[{code:'4000',debit:reversible-taxPart}];
+ // back out, receivable cleared, collected money becomes a refund
+ // payable until it is handed back. Every credit note (applied or
+ // issued) already reversed its revenue/VAT share, so reversible uses
+ // credited_all; the part of credits that landed in refund payable
+ // (issued-not-applied, or applied excess over pending) is already
+ // owed back, so the void only adds the rest of the collected money.
+ // The old algebra (pending clamped at 0 + full paidNet payable)
+ // unbalanced and threw "Journal entry must balance" when voiding a
+ // paid invoice with a credit note, leaving GL AR at -57.50.
+ const creditedAll=Math.round(Number(inv.credited_all??credited));
+ const issuedCredit=Math.max(0,creditedAll-credited);
+ const rawPending=total-paidNet-credited;
+ const excessPayable=issuedCredit+Math.max(0,-rawPending);
+ const reversible=total-creditedAll;
+ if(reversible>0||pending>0){
+  const taxPart=total>0?Math.round(Number(inv.tax||0)*Math.max(0,reversible)/total):0;
+  const jl=[];
+  if(reversible-taxPart>0)jl.push({code:'4000',debit:reversible-taxPart});
   if(taxPart>0)jl.push({code:'2100',debit:taxPart});
   if(pending>0)jl.push({code:'1100',credit:pending});
-  if(paidNet>0)jl.push({code:'2000',credit:paidNet});
-  else if(paidNet<0)jl.push({code:'2000',debit:-paidNet}); // refunds exceeded payments
-  await postJournal(identity,{description:`Invoice ${inv.number} ${verb==='void'?'voided':'deleted'} — sale reversal`,
+  const payableDelta=paidNet-excessPayable;
+  if(payableDelta>0)jl.push({code:'2000',credit:payableDelta});
+  else if(payableDelta<0)jl.push({code:'2000',debit:-payableDelta});
+  // Balance guard: debits-credits must net to zero by construction;
+  // any legacy residue (pre-fix credit journals) goes to 2000 so the
+  // void can never fail on an unbalanced reversal again.
+  const net=jl.reduce((n,x)=>n+(x.debit||0)-(x.credit||0),0);
+  if(net>0)jl.push({code:'2000',credit:net});
+  else if(net<0)jl.push({code:'2000',debit:-net});
+  if(jl.some(x=>(x.debit||x.credit)>0))await postJournal(identity,{description:`Invoice ${inv.number} ${verb==='void'?'voided':'deleted'} — sale reversal`,
    sourceType:`invoice_${verb}`,sourceId:inv.id,lines:jl.filter(x=>(x.debit||x.credit)>0)});
  }
  return {restocked,pending,paidNet,credited,total};
@@ -736,7 +767,7 @@ async function recordPosSale(identity,data,options={}){
  const drawer=(await db.execute({sql:"SELECT id FROM pos_drawer_sessions WHERE company_id=? AND opened_by=? AND status='open' LIMIT 1",args:[identity.companyId,identity.sub]})).rows[0];
  const paidNow=tenderTotal,balance=total-paidNow,status=total===0||balance===0?'paid':paidNow>0?'partial':'unpaid';
  if(paidNow>0){
-  await db.batch([...tenders.map(t=>({sql:'INSERT INTO payments(id,company_id,invoice_id,amount,method,received_by,drawer_session_id) VALUES(?,?,?,?,?,?,?)',args:[randomUUID(),identity.companyId,invoice.id,cents(t.amount),t.method,identity.sub,t.method==='cash'?(drawer?.id||null):null]})),{sql:'UPDATE invoices SET paid=?,status=? WHERE id=? AND company_id=?',args:[paidNow,status,invoice.id,identity.companyId]}],'write');
+  await db.batch([...tenders.map(t=>({sql:'INSERT INTO payments(id,company_id,invoice_id,amount,method,payment_date,received_by,drawer_session_id) VALUES(?,?,?,?,?,?,?,?)',args:[randomUUID(),identity.companyId,invoice.id,cents(t.amount),t.method,riyadhDate(),identity.sub,drawer?.id||null]})),{sql:'UPDATE invoices SET paid=?,status=? WHERE id=? AND company_id=?',args:[paidNow,status,invoice.id,identity.companyId]}],'write');
   await postJournal(identity,{description:offline?`Point of sale receipt (offline ${offline.provisionalNumber})`:'Point of sale receipt',sourceType:'pos_payment',sourceId:invoice.id,lines:[{code:'1000',debit:paidNow},{code:'1100',credit:paidNow}]});
  }else if(total===0){
   await db.execute({sql:'UPDATE invoices SET paid=0,status=\'paid\' WHERE id=? AND company_id=?',args:[invoice.id,identity.companyId]});
@@ -1034,7 +1065,7 @@ app.post('/api/inventory/movements',auth,permit('owner','admin','manager','accou
 
 const baseAccounts=[['1000','Cash','asset'],['1100','Accounts receivable','asset'],['1150','Input VAT recoverable','asset'],['1200','Inventory','asset'],['2000','Accounts payable','liability'],['2010','Goods received not invoiced','liability'],['2100','Tax payable (ZATCA VAT)','liability'],['3000','Retained earnings','equity'],['4000','Sales revenue','revenue'],['4100','Other income','revenue'],['5000','Cost of goods sold','expense'],['6000','Operating expenses','expense'],['6100','Payroll expense','expense'],['2200','Payroll payable','liability'],['2210','GOSI payable','liability'],['2220','Payroll deductions payable','liability']];
 async function ensureChart(companyId){await db.batch(baseAccounts.map(([code,name,type])=>({sql:'INSERT OR IGNORE INTO accounts(id,company_id,code,name,type,is_system) VALUES(?,?,?,?,?,1)',args:[randomUUID(),companyId,code,name,type]})),'write');const r=await db.execute({sql:'SELECT id,code,name,type FROM accounts WHERE company_id=? AND is_active=1 ORDER BY code',args:[companyId]});return r.rows}
-async function postJournal(identity,{date,description,sourceType,sourceId,lines}){const totalDebit=lines.reduce((n,l)=>n+Number(l.debit||0),0),totalCredit=lines.reduce((n,l)=>n+Number(l.credit||0),0);if(totalDebit<=0||totalDebit!==totalCredit)throw Object.assign(new Error('Journal entry must balance.'),{status:400});const accounts=await ensureChart(identity.companyId),byCode=new Map(accounts.map(a=>[a.code,a]));if(lines.some(l=>!byCode.has(l.code)))throw Object.assign(new Error('A required ledger account is missing.'),{status:400});const id=randomUUID(),ops=[{sql:'INSERT INTO journal_entries(id,company_id,branch_id,entry_date,description,source_type,source_id,status,created_by,posted_at) VALUES(?,?,?,?,?,?,?,\'posted\',?,CURRENT_TIMESTAMP)',args:[id,identity.companyId,identity.branchId||null,date||new Date().toISOString().slice(0,10),description,sourceType,sourceId||null,identity.sub]},...lines.map(l=>({sql:'INSERT INTO journal_lines(id,journal_entry_id,account_id,debit,credit,memo) VALUES(?,?,?,?,?,?)',args:[randomUUID(),id,byCode.get(l.code).id,l.debit||0,l.credit||0,l.memo||'']}))];await db.batch(ops,'write');return id}
+async function postJournal(identity,{date,description,sourceType,sourceId,lines}){const totalDebit=lines.reduce((n,l)=>n+Number(l.debit||0),0),totalCredit=lines.reduce((n,l)=>n+Number(l.credit||0),0);if(totalDebit<=0||totalDebit!==totalCredit)throw Object.assign(new Error('Journal entry must balance.'),{status:400});const accounts=await ensureChart(identity.companyId),byCode=new Map(accounts.map(a=>[a.code,a]));if(lines.some(l=>!byCode.has(l.code)))throw Object.assign(new Error('A required ledger account is missing.'),{status:400});const id=randomUUID(),ops=[{sql:'INSERT INTO journal_entries(id,company_id,branch_id,entry_date,description,source_type,source_id,status,created_by,posted_at) VALUES(?,?,?,?,?,?,?,\'posted\',?,CURRENT_TIMESTAMP)',args:[id,identity.companyId,identity.branchId||null,date||riyadhDate(),description,sourceType,sourceId||null,identity.sub]},...lines.map(l=>({sql:'INSERT INTO journal_lines(id,journal_entry_id,account_id,debit,credit,memo) VALUES(?,?,?,?,?,?)',args:[randomUUID(),id,byCode.get(l.code).id,l.debit||0,l.credit||0,l.memo||'']}))];await db.batch(ops,'write');return id}
 const supplierSchema=z.object({name:z.string().trim().min(2).max(160),email:z.string().trim().email().max(254).or(z.literal('')).optional(),phone:z.string().trim().max(40).optional(),paymentTerms:z.string().trim().max(120).optional()});
 const buyLineSchema=z.object({productId:z.string().uuid(),quantity:z.number().positive().max(1000000),unitCost:z.number().finite().nonnegative().max(100000000),discount:z.number().finite().nonnegative().max(100000000).optional()});
 app.get('/api/suppliers',auth,async(req,res)=>{const r=await db.execute({sql:'SELECT id,name,email,phone,payment_terms,is_active,created_at FROM suppliers WHERE company_id=? AND is_active=1 ORDER BY name',args:[req.identity.companyId]});res.json({suppliers:r.rows})});
@@ -1150,9 +1181,9 @@ app.get('/api/reports/financial',auth,permit('owner','admin','accountant'),async
  // value.js), the same basis every stock journal posts at — not
  // qty x current cost_price, which drifted from GL 1200 on every cost edit.
  const branchId=req.identity.branchId||(req.identity.role==='owner'||req.identity.role==='admin'?null:'__null__');
- const reconcile=await inventoryReconcile(req.identity.companyId,branchId);
+ const [reconcile,arRec]=await Promise.all([inventoryReconcile(req.identity.companyId,branchId),arReconcile(req.identity.companyId,branchId)]);
  const debits=journals.rows.reduce((n,a)=>n+Number(a.debit),0),credits=journals.rows.reduce((n,a)=>n+Number(a.credit),0);
- res.json({accounts:journals.rows,inventoryValue:reconcile.stockValue,inventoryGlBalance:reconcile.glBalance,inventoryDifference:reconcile.difference,inventoryReconciled:reconcile.reconciled,grniPayable:reconcile.grniPayable,balanced:debits===credits,totals:{debits,credits}})}catch(e){console.error('financial report failed',e);res.status(500).json({error:'Could not build the financial report.'})}});
+ res.json({accounts:journals.rows,inventoryValue:reconcile.stockValue,inventoryGlBalance:reconcile.glBalance,inventoryDifference:reconcile.difference,inventoryReconciled:reconcile.reconciled,grniPayable:reconcile.grniPayable,arSubledger:arRec.subledger,arGlBalance:arRec.glBalance,arDifference:arRec.difference,arReconciled:arRec.reconciled,balanced:debits===credits,totals:{debits,credits}})}catch(e){console.error('financial report failed',e);res.status(500).json({error:'Could not build the financial report.'})}});
 // Phase 1 money P0: inventory reconcile report + repair. Report compares
 // FIFO stock value with GL 1200 and lists per-product layer drift; repair
 // posts ONE alignment journal (Dr/Cr 1200 vs other income/COGS) so legacy
@@ -1179,6 +1210,29 @@ app.post('/api/accounting/reconcile-inventory',auth,permit('owner','admin','acco
  res.json({ok:true,created,before:{stockValue:before.stockValue,glBalance:before.glBalance,difference:before.difference},after:{stockValue:after.stockValue,glBalance:after.glBalance,difference:after.difference,reconciled:after.reconciled},
   message:created?'Inventory GL aligned to stock value.':'Inventory already reconciles — no adjustment posted.'});
 }catch(e){console.error('inventory reconcile repair failed',e);res.status(500).json({error:'Could not reconcile inventory.'})}});
+// Phase 3 retest: AR subledger vs GL 1100 report + repair, mirroring
+// inventory. Legacy drift (pre-fix credit/refund journals, manual 1100
+// entries) aligns with ONE journal; running repair again is a no-op.
+app.get('/api/reports/ar-reconcile',auth,permit('owner','admin','accountant'),async(req,res)=>{try{
+ await ensureChart(req.identity.companyId);
+ res.json(await arReconcile(req.identity.companyId,req.identity.branchId||null));
+}catch(e){console.error('ar reconcile failed',e);res.status(500).json({error:'Could not build the AR reconciliation.'})}});
+app.post('/api/accounting/reconcile-ar',auth,permit('owner','admin','accountant'),async(req,res)=>{try{
+ if(req.identity.branchId)return res.status(403).json({error:'AR reconciliation is workspace-wide. Switch to all branches first.'});
+ await ensureChart(req.identity.companyId);
+ const before=await arReconcile(req.identity.companyId,null);
+ let created=0;
+ if(before.difference!==0){
+  const amount=Math.abs(before.difference);
+  await postJournal(req.identity,{description:`AR reconciliation adjustment (subledger ${before.subledger} vs GL ${before.glBalance})`,sourceType:'ar_reconcile',sourceId:randomUUID(),
+   lines:before.difference>0?[{code:'1100',debit:amount},{code:'4100',credit:amount}]:[{code:'5000',debit:amount},{code:'1100',credit:amount}]});
+  created=1;
+  await audit(req.identity,'ar_reconciled','accounts',null,`subledger=${before.subledger} gl=${before.glBalance} difference=${before.difference}`);
+ }
+ const after=await arReconcile(req.identity.companyId,null);
+ res.json({ok:true,created,before:{subledger:before.subledger,glBalance:before.glBalance,difference:before.difference},after:{subledger:after.subledger,glBalance:after.glBalance,difference:after.difference,reconciled:after.reconciled},
+  message:created?'AR GL aligned to the customer subledger.':'AR already reconciles — no adjustment posted.'});
+}catch(e){console.error('ar reconcile repair failed',e);res.status(500).json({error:'Could not reconcile AR.'})}});
 app.get('/api/budgets',auth,permit('owner','admin','accountant'),async(req,res)=>{const scope=branchClause(req.identity,'j.'),r=await db.execute({sql:`SELECT b.id,b.month,b.amount,a.code,a.name,COALESCE((SELECT SUM(l.debit-l.credit) FROM journal_lines l JOIN journal_entries j ON j.id=l.journal_entry_id WHERE l.account_id=b.account_id AND j.company_id=b.company_id AND j.status='posted' AND substr(j.entry_date,1,7)=b.month${scope.sql}),0) AS actual FROM budgets b JOIN accounts a ON a.id=b.account_id WHERE b.company_id=? ORDER BY b.month DESC,a.code`,args:[...scope.args,req.identity.companyId]});res.json({budgets:r.rows})});
 app.get('/api/reports/cash-flow',auth,permit('owner','admin','accountant'),async(req,res)=>{const scope=branchClause(req.identity,'j.'),r=await db.execute({sql:`SELECT substr(j.entry_date,1,7) AS month,SUM(l.debit-l.credit) AS net_change FROM journal_entries j JOIN journal_lines l ON l.journal_entry_id=j.id JOIN accounts a ON a.id=l.account_id AND a.company_id=j.company_id WHERE j.company_id=? AND j.status='posted' AND a.code='1000'${scope.sql} GROUP BY substr(j.entry_date,1,7) ORDER BY month DESC LIMIT 24`,args:[req.identity.companyId,...scope.args]});res.json({cashFlow:r.rows})});
 app.get('/api/reports/ap-aging',auth,permit('owner','admin','accountant'),async(req,res)=>{const scope=branchClause(req.identity,'b.'),r=await db.execute({sql:`SELECT b.id,b.number,b.due_date,b.total-b.paid AS balance,s.name AS supplier_name,CASE WHEN b.due_date IS NULL OR julianday(date('now'))-julianday(b.due_date)<=0 THEN 'current' WHEN julianday(date('now'))-julianday(b.due_date)<=30 THEN '1-30' WHEN julianday(date('now'))-julianday(b.due_date)<=60 THEN '31-60' ELSE '61+' END AS bucket FROM supplier_bills b JOIN suppliers s ON s.id=b.supplier_id AND s.company_id=b.company_id WHERE b.company_id=? AND b.status IN ('open','partial') AND b.total>b.paid${scope.sql} ORDER BY b.due_date`,args:[req.identity.companyId,...scope.args]});const buckets={current:0,'1-30':0,'31-60':0,'61+':0};for(const bill of r.rows)buckets[bill.bucket]+=Number(bill.balance);res.json({bills:r.rows,buckets,total:Object.values(buckets).reduce((n,x)=>n+x,0)})});
@@ -1234,7 +1288,19 @@ app.post('/api/accounting/repair-journals',auth,permit('owner','admin','accounta
    created++;
   }
  }
- res.json({ok:true,created,inventoryDifference,message:created?`${created} missing journal entr${created===1?'y':'ies'} posted.`:'No missing journals — ledger already complete.'});
+ // Phase 3 retest: same alignment for AR (GL 1100 vs subledger).
+ let arDifference=0;
+ if(!req.identity.branchId){
+  const arRec=await arReconcile(cid,null);
+  arDifference=arRec.difference;
+  if(arRec.difference!==0){
+   const amount=Math.abs(arRec.difference);
+   await postJournal(req.identity,{description:`AR reconciliation adjustment (repair, subledger ${arRec.subledger} vs GL ${arRec.glBalance})`,sourceType:'ar_reconcile',sourceId:randomUUID(),
+    lines:arRec.difference>0?[{code:'1100',debit:amount},{code:'4100',credit:amount}]:[{code:'5000',debit:amount},{code:'1100',credit:amount}]});
+   created++;
+  }
+ }
+ res.json({ok:true,created,inventoryDifference,arDifference,message:created?`${created} missing journal entr${created===1?'y':'ies'} posted.`:'No missing journals — ledger already complete.'});
 }catch(e){console.error('journal repair failed',e);res.status(500).json({error:'Could not repair journals.'})}});
 app.post('/api/budgets',auth,permit('owner','admin','accountant'),async(req,res)=>{const p=z.object({accountId:z.string().uuid(),month:z.string().regex(/^\d{4}-\d{2}$/),amount:z.number().nonnegative().max(100000000)}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Enter a valid month, account and budget amount.'});const a=await db.execute({sql:'SELECT id FROM accounts WHERE id=? AND company_id=?',args:[p.data.accountId,req.identity.companyId]});if(!a.rows.length)return res.status(400).json({error:'Choose an account in this workspace.'});try{await db.execute({sql:'INSERT INTO budgets(id,company_id,account_id,month,amount,created_by) VALUES(?,?,?,?,?,?) ON CONFLICT(company_id,account_id,month) DO UPDATE SET amount=excluded.amount',args:[randomUUID(),req.identity.companyId,p.data.accountId,p.data.month,cents(p.data.amount),req.identity.sub]});res.status(201).json({ok:true})}catch(e){res.status(500).json({error:'Could not save the budget.'})}});
 app.get('/api/manufacturing/boms',auth,async(req,res)=>{const r=await db.execute({sql:`SELECT b.id,b.version,p.id AS product_id,p.name AS product_name,COUNT(c.id) AS component_count FROM bills_of_materials b JOIN products p ON p.id=b.product_id LEFT JOIN bom_components c ON c.bom_id=b.id WHERE b.company_id=? AND b.is_active=1 GROUP BY b.id ORDER BY p.name`,args:[req.identity.companyId]});res.json({boms:r.rows})});
@@ -1276,7 +1342,7 @@ app.post('/api/manufacturing/orders/:id/complete',auth,permit('owner','admin','m
   const prodCost=(await db.execute({sql:'SELECT cost_price FROM products WHERE id=? AND company_id=?',args:[c.product_id,req.identity.companyId]})).rows[0];
   componentCost+=await fifoConsume(req.identity.companyId,c.product_id,wo.warehouse_id,Number(c.quantity)*Number(wo.quantity),Number(prodCost?.cost_price||0));
  }
- await addCostLayer(req.identity.companyId,wo.product_id,wo.warehouse_id,Number(wo.quantity),Number(wo.quantity)>0?componentCost/Number(wo.quantity):0,wo.number);
+ await addCostLayerValue(req.identity.companyId,wo.product_id,wo.warehouse_id,Number(wo.quantity),componentCost,wo.number);
  res.json({ok:true,status:'completed',componentCost,tracking:receiveSummary(outputPlan,Number(wo.quantity))});
 });
 app.get('/api/quality/checks',auth,async(req,res)=>{const scope=branchClause(req.identity,'q.');const r=await db.execute({sql:`SELECT q.*,u.name AS inspector_name FROM quality_checks q LEFT JOIN users u ON u.id=q.inspected_by WHERE q.company_id=?${scope.sql} ORDER BY q.created_at DESC LIMIT 200`,args:[req.identity.companyId,...scope.args]});res.json({checks:r.rows})});
@@ -1315,7 +1381,7 @@ app.post('/api/inventory/transfers',auth,permit('owner','admin','manager'),async
  // valuation must follow the physical stock.
  const prodCost=(await db.execute({sql:'SELECT cost_price FROM products WHERE id=? AND company_id=?',args:[product.id,req.identity.companyId]})).rows[0];
  const movedValue=await fifoConsume(req.identity.companyId,product.id,a.rows[0].id,p.data.quantity,Number(prodCost?.cost_price||0));
- await addCostLayer(req.identity.companyId,product.id,b.rows[0].id,p.data.quantity,p.data.quantity>0?movedValue/p.data.quantity:0,ref);
+ await addCostLayerValue(req.identity.companyId,product.id,b.rows[0].id,p.data.quantity,movedValue,ref);
  res.status(201).json({ok:true,reference:ref,trackingMode:trackingModeOf(product),tracking:consumptionSummary(trackingPlan)});
 });
 app.get('/api/inbox',auth,async(req,res)=>{await sweepInvoiceReminders(req.identity.companyId).catch(e=>console.error('reminder sweep failed',e));const scope=branchClause(req.identity,'t.');const r=await db.execute({sql:`SELECT t.id,t.channel,t.subject,t.status,t.updated_at,c.name AS contact_name,(SELECT body FROM inbox_messages m WHERE m.thread_id=t.id ORDER BY m.created_at DESC LIMIT 1) AS last_message FROM inbox_threads t LEFT JOIN contacts c ON c.id=t.contact_id AND c.company_id=t.company_id WHERE t.company_id=?${scope.sql} ORDER BY t.updated_at DESC LIMIT 200`,args:[req.identity.companyId,...scope.args]});res.json({threads:r.rows,providerConnected:false})});
@@ -1379,6 +1445,7 @@ registerCommissions(app,{auth,permit,branchClause});
 registerHrSaudi(app,{auth,permit,branchClause});
 registerOnlinePayments(app,{auth,permit,branchClause,createDocument,getCompanySettings,postJournal});
 registerZatcaPhase2(app,{auth,permit,branchClause,getCompanySettings,notifyRoles,audit});
+registerBackup(app,{auth,permit});
 app.use('/api',(req,res)=>res.status(404).json({error:'API route not found.'}));
 app.use((err,req,res,next)=>{console.error('unhandled API error',err);res.status(500).json({error:'Something went wrong. Please try again.'})});
 await initializeDatabase();

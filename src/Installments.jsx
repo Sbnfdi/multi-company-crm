@@ -8,7 +8,7 @@ import { confirmDialog, promptDialog } from './ConfirmDialog.jsx';
 
 const sanitizeMoneyInput = v => { let x = String(v ?? '').replace(/[^0-9.]/g, ''); const i = x.indexOf('.'); if (i >= 0) x = x.slice(0, i + 1) + x.slice(i + 1).replaceAll('.', '').slice(0, 2); return x; };
 const round2 = v => Math.round(Number(v || 0) * 100) / 100;
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Riyadh', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 const plusDays = n => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
 const statusChip = s => ({ paid: 'green', overdue: 'red', partial: 'amber', pending: 'neutral', cancelled: 'neutral' }[s] || 'neutral');
 const statusLabel = s => ({ paid: 'Paid', overdue: 'Overdue', partial: 'Partially paid', pending: 'Pending', cancelled: 'Cancelled' }[s] || s);
