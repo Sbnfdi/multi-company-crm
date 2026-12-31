@@ -1946,3 +1946,53 @@ body,.record-main b,.settings-card-copy b{font-size:var(--fs-body)}
   .sidebar{background:var(--sidebar,#121a15)}
   .toast{background:#253629}
 }
+
+/* ============================================================
+   Stock control table fit (Abdullah screenshot 2026-12-31):
+   fixed grid columns so the header stays one line, product/SKU
+   meta ellipsises instead of wrapping rows tall, numbers right
+   tabular, actions one compact grouped block (max 2 rows).
+   Root cause was minmax(150px,auto) actions + flex-wrap: the
+   auto track starved every other column and buttons scattered
+   over 3 rows. Same treatment audited for record/installment/
+   doc tables. Mobile card layout (<=800px) unchanged. */
+@media (min-width:801px){
+  .inventory-table{overflow-x:auto}
+  .inventory-head,.inventory-row{
+    grid-template-columns:minmax(208px,1.45fr) minmax(176px,1.15fr) 88px 108px 120px 100px 216px;
+    gap:var(--sp-2);min-width:1112px;align-items:center}
+  .inventory-head{height:auto;padding:var(--sp-1) var(--sp-1);letter-spacing:.08em}
+  .inventory-head>span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .inventory-select-head{display:inline-flex;align-items:center;gap:var(--sp-1)}
+  .inventory-row{min-height:64px;padding:var(--sp-1) var(--sp-1)}
+  .inventory-product{min-width:0}
+  .inventory-product b,.inventory-meta b,.inventory-meta small{
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;overflow-wrap:normal}
+  .inventory-meta{min-width:0}
+  .inventory-qty{justify-content:flex-end;text-align:end;white-space:nowrap}
+  .inventory-price{justify-items:end;text-align:end}
+  .inventory-row .status-pill{justify-self:start;max-width:100%}
+  /* Actions: fixed 3-col group, Print label spans 2, then
+     Adjust / Edit / Archive / Delete — never more than 2 rows,
+     right-aligned, equal heights. Fewer-permission variants
+     flow into the same grid. */
+  .inventory-actions{justify-self:end;width:216px;display:grid;
+    grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--sp-1)}
+  .inventory-actions .row-action{width:100%;min-height:32px;padding:0 4px;
+    font-size:var(--fs-caption);white-space:nowrap}
+  .inventory-actions .inv-act-label{grid-column:span 2}
+  /* Other tables, same scatter pattern: rows stay one line on
+     desktop, main text ellipsises, values/actions never wrap. */
+  .record-row{flex-wrap:nowrap}
+  .record-row>*{flex:none}
+  .record-row .record-main{flex:1 1 auto;min-width:0}
+  .record-main b,.record-main small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .record-row .row-action{white-space:nowrap}
+  .installment-head,.installment-row{
+    grid-template-columns:36px minmax(0,1.3fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1.2fr)}
+  .installment-head>span,.installment-row>span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .installment-head>span:nth-child(n+3):nth-child(-n+5),
+  .installment-row>span:nth-child(n+3):nth-child(-n+5){text-align:end;font-variant-numeric:tabular-nums}
+  .doc-lines th{white-space:nowrap}
+  .contact-head>span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+}

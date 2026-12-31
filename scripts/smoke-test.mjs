@@ -5074,6 +5074,13 @@ try {
     && bfStyles.includes('prefers-reduced-transparency'),
     'ui plan static');
 
+  check('stock table fit: fixed grid, one-line header, grouped 2-row actions',
+    bfStyles.includes('Stock control table fit')
+    && bfStyles.includes('minmax(208px,1.45fr) minmax(176px,1.15fr) 88px 108px 120px 100px 216px')
+    && bfStyles.includes('.inventory-actions .inv-act-label{grid-column:span 2}')
+    && bfAllJsx.includes('inv-act-label') && bfAllJsx.includes('title={p.name}'),
+    'inventory table static');
+
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }
   check('auth rate limiting returns 429', rateLimited, 'no 429 within 40 attempts');
