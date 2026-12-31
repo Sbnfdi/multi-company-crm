@@ -2341,3 +2341,35 @@ table{max-width:100%}
   .doc-row .invoice-balance small{white-space:normal}
   .doc-row .row-actions .row-action{flex:1 1 auto}
 }
+
+/* Invoice row overlap fix (2026-12-31): amounts/chips can never
+   spill into neighbouring columns at any width or browser zoom.
+   Root cause: balance sub-line was nowrap inside a 150px track,
+   so long Paid/Pending text overflowed left over the meta chips. */
+.record-row>*{min-width:0;max-width:100%}
+.record-row .record-main{overflow:hidden}
+.record-row .invoice-balance,.record-row .record-value{max-width:100%;overflow:hidden;overflow-wrap:anywhere}
+.record-row .invoice-balance>b,.record-row .invoice-balance small{display:block;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.record-row .countdown-row{display:flex;flex-wrap:wrap;width:100%;max-width:100%}
+.record-row .countdown-chip,.record-row .status-pill{max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:center}
+.record-row .row-actions{min-width:0;max-width:100%}
+.doc-head,.record-row.doc-row{grid-template-columns:40px minmax(0,1.05fr) minmax(200px,.72fr) 104px minmax(0,1fr)}
+.doc-row .record-main b,.doc-row .record-main small{display:block;max-width:100%}
+.doc-row .invoice-balance{width:100%;justify-self:stretch}
+.doc-row .invoice-balance small{text-align:end;line-height:1.45}
+@media(max-width:1240px){
+  .doc-head{display:none}
+  .record-row.doc-row{grid-template-columns:40px minmax(0,1fr) minmax(180px,auto) auto;
+    grid-template-areas:"icon main balance status" "icon actions actions actions";row-gap:8px}
+  .doc-row .pipeline-symbol{grid-area:icon}
+  .doc-row .record-main{grid-area:main}
+  .doc-row .invoice-balance,.doc-row .record-value{grid-area:balance}
+  .doc-row .status-pill{grid-area:status}
+  .doc-row .row-actions{grid-area:actions;justify-content:flex-start}
+}
+@media(max-width:760px){
+  .record-row.doc-row{grid-template-columns:32px minmax(0,1fr) auto;
+    grid-template-areas:"icon main status" "icon balance balance" "icon actions actions"}
+  .doc-row .invoice-balance,.doc-row .record-value{text-align:start;justify-self:stretch}
+  .doc-row .invoice-balance small{text-align:start}
+}

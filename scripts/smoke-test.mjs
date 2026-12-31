@@ -5131,6 +5131,14 @@ try {
     && !bfAllJsx.includes('>Paid in full</span>'),
     'invoice list static');
 
+  check('invoice row overlap fix: balance wraps in own column, chips own row',
+    bfStyles.includes('Invoice row overlap fix')
+    && bfStyles.includes('minmax(200px,.72fr)')
+    && bfStyles.includes('.record-row .invoice-balance>b,.record-row .invoice-balance small{display:block;max-width:100%;white-space:normal')
+    && bfStyles.includes('@media(max-width:1240px)')
+    && bfStyles.lastIndexOf('Invoice row overlap fix') > bfStyles.lastIndexOf('.doc-row .invoice-balance small{white-space:nowrap}'),
+    'overlap static');
+
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }
   check('auth rate limiting returns 429', rateLimited, 'no 429 within 40 attempts');
