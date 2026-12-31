@@ -202,7 +202,7 @@ export function Payroll({ req, money, token, refresh, t = x => x }) {
         }).then(r => `Payroll ${r.run.month}: ${r.run.employees} employee(s), net ${money(r.run.totalNet)}, employer GOSI ${money(r.run.totalGosiEmployer || 0)}.`), load)}>{t('Run payroll')}</button>
       </div>
       {employees.filter(e => e.status !== 'left').map(e => <div className="ops-form" key={e.id}>
-        <span style={{ minWidth: 160 }}><b>{e.name}</b> <small>{e.employee_code || ''} · {e.nationality_type === 'saudi' ? 'Saudi' : 'Non-Saudi'}</small></span>
+        <span style={{ minWidth: 'min(160px,100%)' }}><b>{e.name}</b> <small>{e.employee_code || ''} · {e.nationality_type === 'saudi' ? 'Saudi' : 'Non-Saudi'}</small></span>
         <input type="number" min="0" placeholder="Overtime hours" aria-label="Overtime hours" value={adj[e.id]?.overtimeHours || ''}
           onChange={ev => setAdjField(e.id, 'overtimeHours', ev.target.value)} />
         <input placeholder="Allowance label" aria-label="Allowance label" value={adj[e.id]?.allowanceLabel || ''}

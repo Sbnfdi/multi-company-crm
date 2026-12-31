@@ -5081,6 +5081,16 @@ try {
     && bfAllJsx.includes('inv-act-label') && bfAllJsx.includes('title={p.name}'),
     'inventory table static');
 
+  check('responsiveness guard: settings invoice preview fits, no h-overflow 320-1440',
+    bfStyles.includes('Responsiveness guard layer')
+    && bfStyles.includes('html,body{overflow-x:clip')
+    && bfStyles.includes('.settings-layout{grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr)}')
+    && bfStyles.includes('.doc-lines{display:table;width:100%;min-width:0;table-layout:fixed}')
+    && bfStyles.includes('.settings-preview{min-width:0;max-width:100%;top:88px')
+    && bfStyles.lastIndexOf('.doc-lines{display:table') > bfStyles.indexOf('.doc-lines{min-width:540px}')
+    && !bfAllJsx.includes('minWidth: 240') && !bfAllJsx.includes('minWidth: 160'),
+    'responsiveness static');
+
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }
   check('auth rate limiting returns 429', rateLimited, 'no 429 within 40 attempts');

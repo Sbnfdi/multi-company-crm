@@ -82,7 +82,7 @@ export function CommissionSettings({ req, money, user }) {
             ? <input type="number" min="0" max="100" step="0.1" value={form.flatRatePct}
                 onChange={e => set('flatRatePct', e.target.value)} placeholder="Rate %" aria-label="Flat rate percent" />
             : <input value={form.tiersText} onChange={e => set('tiersText', e.target.value)}
-                placeholder="Tiers threshold:rate%, e.g. 0:2, 100000:5" aria-label="Tiers threshold colon rate percent" style={{ minWidth: 240 }} />}
+                placeholder="Tiers threshold:rate%, e.g. 0:2, 100000:5" aria-label="Tiers threshold colon rate percent" style={{ minWidth: 'min(240px,100%)' }} />}
           <label>From <input type="date" value={form.activeFrom} onChange={e => set('activeFrom', e.target.value)} /></label>
           <label>To (optional) <input type="date" value={form.activeTo} onChange={e => set('activeTo', e.target.value)} /></label>
           <button className="primary-action" onClick={() => act('Add rule', async () => {
