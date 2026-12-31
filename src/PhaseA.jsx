@@ -140,7 +140,7 @@ export function Operations({ req, data, money, token, user, refresh }) {
         <button className="primary-action" onClick={() => act('Refund', () => post('/api/pos/refunds', { invoiceId: form.refundInvoice, amount: Number(form.refundAmount), method: 'cash', restock: true, ...(form.refundSerials?.trim() ? { serialNumbers: form.refundSerials } : {}) }))}>Refund cash (restock)</button>
         <button className="row-action" onClick={() => act('Receipt', async () => { const r = await req(`/api/pos/sales/${form.refundInvoice}/receipt`); setReceipt(r.receipt); setMsg(`Receipt ${r.receipt.invoice.number}: total ${money(r.receipt.invoice.total)} incl. VAT ${money(r.receipt.invoice.tax)}`); })}><Printer size={13} /> Receipt</button>
       </div>
-      {receipt && <div className="print-area" style={{ marginTop: 12 }}>
+      {receipt && <div className="print-area" style={{ marginTop: 16 }}>
         <b>{receipt.settings.sellerLegalName || receipt.settings.displayName}</b>
         {receipt.invoice.seller_vat_number && <div><small>VAT No. / الرقم الضريبي: {receipt.invoice.seller_vat_number}</small></div>}
         <div><small>{receipt.invoice.number} · {receipt.invoice.created_at ? new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Riyadh', dateStyle: 'medium', timeStyle: 'short' }).format(new Date(String(receipt.invoice.created_at).replace(' ', 'T') + (String(receipt.invoice.created_at).endsWith('Z') ? '' : 'Z'))) + ' (Riyadh)' : ''}</small></div>
@@ -159,7 +159,7 @@ export function Operations({ req, data, money, token, user, refresh }) {
           <Row main="UNPAID" />
           {receipt.invoice.payment_deadline && <Row main="Please pay by" value={String(receipt.invoice.payment_deadline).slice(0, 10)} />}
         </>}
-        {receipt.invoice.zatca_qr_image && <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+        {receipt.invoice.zatca_qr_image && <div style={{ display: 'flex', gap: 16, alignItems: 'center' }}>
           <img src={receipt.invoice.zatca_qr_image} alt="ZATCA QR code" width="110" height="110" />
           <small>ZATCA QR code / رمز الاستجابة السريعة — scan to verify. VAT payable to ZATCA: {money(receipt.invoice.tax)} (filed via ZATCA portal).</small>
         </div>}

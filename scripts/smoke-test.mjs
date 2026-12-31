@@ -2051,7 +2051,7 @@ try {
     'css/meta audit');
   check('phase-o mobile: 16px inputs, 44px tap targets, bottom-sheet modal, sticky POS actions',
     oCss.includes('input,select,textarea{font-size:16px!important}')
-    && oCss.includes('.row-action{padding:10px 14px')
+    && oCss.includes('.row-action{padding:8px 16px')
     && oCss.includes('border-radius:22px 22px 0 0')
     && oCss.includes('.modal-actions{position:sticky')
     && oCss.includes('.pos-pay-mode{flex:1 1 28%'),
@@ -2093,8 +2093,8 @@ try {
     && !gTracking.includes('panel-heading lower') && !gTracking.includes('className="small-link" type="submit"')
     && gCss.includes('.status-pill,.countdown-chip{overflow:visible')
     && gCss.includes('.ops-form{display:grid') && gCss.includes('.ops-empty{')
-    && gCss.includes('.inventory-product b{font-size:14px') && gCss.includes('.inventory-meta small{font-size:12.5px')
-    && gCss.includes('.record-main b{font-size:14px'),
+    && gCss.includes('.inventory-product b{font-size:var(--fs-body)') && gCss.includes('.inventory-meta small{font-size:var(--fs-caption)')
+    && gCss.includes('.record-main b{font-size:var(--fs-body)'),
     'css audit');
   check('blank-guard: top-level RootErrorBoundary wraps App in main.jsx',
     bMain.includes('RootErrorBoundary') && bMain.includes('<App />'),
@@ -4287,8 +4287,8 @@ try {
   check('sidebar polish: dark switcher popover (no white buttons), smaller modern nav text',
     settingsCss.includes('.company-pop button{background:transparent;color:#e8ece4')
     && settingsCss.includes('.company-pop{background:linear-gradient(180deg,#1e2a21,#17211a)')
-    && settingsCss.includes('.nav-items .nav-item{height:34px;font-size:12.5px')
-    && settingsCss.includes('.nav-group-head{height:38px;font-size:13px'),
+    && settingsCss.includes('.nav-items .nav-item{height:34px;font-size:var(--fs-caption)')
+    && settingsCss.includes('.nav-group-head{height:38px;font-size:var(--fs-body)'),
     'sidebar polish');
 
   check('sign-out: one entry, clear sidebar button, in-app confirm popup, topbar avatar mobile-only',
@@ -4357,7 +4357,7 @@ try {
   check('panel alignment: grid boxes share top edge, no inline marginTop on ops panels, stacked gap consistent',
     settingsCss.includes('.ops-grid>.panel,.ops-grid>.ops-panel')
     && settingsCss.includes('margin:0!important;align-self:stretch')
-    && settingsCss.includes('.panel+.panel{margin-top:18px}')
+    && settingsCss.includes('.panel+.panel{margin-top:16px}')
     && !readFileSync(new URL('../src/Commissions.jsx', import.meta.url), 'utf8').includes('ops-panel" style'),
     'panel alignment');
   check('no AI-looking icons: no Sparkles/Wand/Bot/Brain/Cpu/Stars anywhere in src',
@@ -5066,6 +5066,13 @@ try {
     && bfAllJsx.includes('top-search-toggle') && bfAllJsx.includes('HoldConfirmButton')
     && bfAllJsx.includes('onPointerMove={onMove}') && bfAllJsx.includes('data-label="Remaining"'),
     'mobile/ui static');
+  check('UI plan enforced: 4-size type scale + glass/ambient every surface',
+    (bfStyles.match(/font-size:var\(--fs-(display|title|body|caption)\)/g) || []).length > 300
+    && !/font-size:(7|8|9|10|13|15|17|18|19|21|22|25|29|30|34)px/.test(bfStyles)
+    && bfStyles.includes('UI plan enforcement') && bfStyles.includes('.sidebar{background:')
+    && bfStyles.includes('.auth-form-wrap{padding:var(--sp-3)')
+    && bfStyles.includes('prefers-reduced-transparency'),
+    'ui plan static');
 
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }

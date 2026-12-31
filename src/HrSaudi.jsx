@@ -16,10 +16,10 @@ export function HrExpiryBanner({ alerts }) {
   if (!alerts?.length) return null;
   const urgent = alerts.filter(a => a.bucket === 'expired' || a.bucket === '7').length;
   return <div role="alert" style={{ border: `1px solid ${urgent ? '#b3261e' : '#b26a00'}`,
-    borderRadius: 10, padding: '10px 14px', marginBottom: 14, background: urgent ? '#fdecea' : '#fff8e1' }}>
+    borderRadius: 10, padding: '8px 16px', marginBottom: 16, background: urgent ? '#fdecea' : '#fff8e1' }}>
     <b>Document expiry alerts ({alerts.length})</b>
-    <div style={{ fontSize: 13, marginTop: 4 }}>
-      {alerts.slice(0, 8).map((a, i) => <span key={i} style={{ marginRight: 14, color: expiryTone(a.bucket) }}>
+    <div style={{ fontSize: 14, marginTop: 4 }}>
+      {alerts.slice(0, 8).map((a, i) => <span key={i} style={{ marginRight: 16, color: expiryTone(a.bucket) }}>
         {a.employeeName}{a.employeeCode ? ` (${a.employeeCode})` : ''}: {expiryBadge(a)} · {a.expiry}
       </span>)}
       {alerts.length > 8 && <span>and {alerts.length - 8} more…</span>}

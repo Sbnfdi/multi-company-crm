@@ -68,12 +68,12 @@ export class RootErrorBoundary extends Component {
     if (!this.state.error) return this.props.children;
     return <main style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', background: '#f6f4ee', color: '#202920', fontFamily: 'system-ui,sans-serif', textAlign: 'center', padding: 24 }}>
       <div>
-        <div style={{ fontSize: 22, fontWeight: 700 }}>fieldnote.</div>
+        <div style={{ fontSize: 20, fontWeight: 700 }}>fieldnote.</div>
         <h1 style={{ fontSize: 20 }}>Something went wrong opening the app</h1>
         <p style={{ color: '#6b7268' }}>Your data is safe. Reload to continue; if it keeps happening, reset the app data on this device and sign in again.</p>
         <p>
-          <button type="button" onClick={() => window.location.reload()} style={{ padding: '12px 20px', border: 0, borderRadius: 10, background: '#405c3d', color: '#fff', fontWeight: 700, marginRight: 8 }}>Reload page</button>
-          <button type="button" onClick={this.resetApp} style={{ padding: '12px 20px', border: '1px solid #c9cec2', borderRadius: 10, background: '#fff', fontWeight: 700 }}>Reset &amp; reload</button>
+          <button type="button" onClick={() => window.location.reload()} style={{ padding: '16px 24px', border: 0, borderRadius: 10, background: '#405c3d', color: '#fff', fontWeight: 700, marginRight: 8 }}>Reload page</button>
+          <button type="button" onClick={this.resetApp} style={{ padding: '16px 24px', border: '1px solid #c9cec2', borderRadius: 10, background: '#fff', fontWeight: 700 }}>Reset &amp; reload</button>
         </p>
       </div>
     </main>;

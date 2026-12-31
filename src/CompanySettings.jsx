@@ -590,10 +590,10 @@ export function DocumentSheet({ kind, doc, settings, t, money, date }) {
         <span className="doc-total"><small>{t('Total')} ({doc.currency})</small><b>{money(doc.total, doc.currency)}</b></span>
       </div>
       {kind === 'invoice' && settings.zatcaEnabled !== false && (
-        <div className="doc-zatca" style={{ display: 'flex', gap: 14, alignItems: 'center', marginTop: 14 }}>
+        <div className="doc-zatca" style={{ display: 'flex', gap: 16, alignItems: 'center', marginTop: 16 }}>
           {doc.zatca_qr_image
             ? <img src={doc.zatca_qr_image} alt="ZATCA QR code" width="110" height="110" />
-            : <span style={{ width: 110, height: 110, border: '1px dashed #999', display: 'grid', placeItems: 'center', fontSize: 11, textAlign: 'center' }}>ZATCA QR</span>}
+            : <span style={{ width: 110, height: 110, border: '1px dashed #999', display: 'grid', placeItems: 'center', fontSize: 12, textAlign: 'center' }}>ZATCA QR</span>}
           <span>
             <b>ZATCA QR code / رمز الاستجابة السريعة</b>
             <small style={{ display: 'block' }}>Scan to verify seller, VAT number, total and VAT amount. / امسح للتحقق من البائع والرقم الضريبي والإجمالي وقيمة الضريبة.</small>

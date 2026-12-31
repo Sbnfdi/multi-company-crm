@@ -577,7 +577,7 @@ export function PortalPublic({ token }) {
           sub={`Total ${moneyFmt(i.total, i.currency)} · Paid ${moneyFmt(i.paymentSummary?.paidSoFar ?? i.paid, i.currency)} · ${Number(i.paymentSummary?.pending ?? Math.max(0, i.total - i.paid - (i.credited || 0))) > 0 ? `Pending ${moneyFmt(i.paymentSummary?.pending ?? Math.max(0, i.total - i.paid - (i.credited || 0)), i.currency)}` : 'Paid in full'} · VAT (${(Number(i.tax_rate_bps || 0) / 100).toFixed(2).replace(/\.00$/, '')}%) / ضريبة القيمة المضافة ${moneyFmt(i.tax, i.currency)}${i.due_date ? ` · due ${i.due_date}` : ''}${i.seller_vat_number ? ` · Seller VAT No. ${i.seller_vat_number}` : ''}`}
           value={moneyFmt(i.total, i.currency)}
           actions={<a className="row-action" href={`/api/portal/${encodeURIComponent(token)}/invoices/${i.id}/pdf`}>PDF</a>} />
-        {i.zatca_qr_image && <div style={{ display: 'flex', gap: 12, alignItems: 'center', padding: '4px 0 10px' }}>
+        {i.zatca_qr_image && <div style={{ display: 'flex', gap: 16, alignItems: 'center', padding: '8px 0 8px' }}>
           <img src={i.zatca_qr_image} alt="ZATCA QR code" width="96" height="96" />
           <small>ZATCA QR code / رمز الاستجابة السريعة — scan to verify seller, VAT number, total and VAT amount.</small>
         </div>}

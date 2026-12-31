@@ -75,7 +75,7 @@ export function ZatcaPhase2Settings({ req, user }) {
       {z.complianceCsidHint ? ` · Compliance CSID ${z.complianceCsidHint}` : ''}
       {` · Documents in chain (ICV): ${z.lastIcv}`}</p>
     {z.missingSetup.length > 0 && <p className="ops-msg" role="status" aria-live="polite">Still needed for live Phase 2: {z.missingSetup.join('; ')}.</p>}
-    <ol className="ops-empty" style={{ paddingLeft: 18 }}>
+    <ol className="ops-empty" style={{ paddingLeft: 16 }}>
       {z.onboardingSteps.map(s => <li key={s.key}>{s.done ? '✓' : '○'} {s.label}</li>)}
     </ol>
 
@@ -107,7 +107,7 @@ export function ZatcaPhase2Settings({ req, user }) {
       {field('postalCode', 'Seller postal code *', '12212')}
       {field('countrySubentity', 'Region (optional)', 'Riyadh')}
     </div>
-    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
+    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
       <button className="row-action" disabled={busy} onClick={() => act('Save ZATCA settings', async () => {
         const d = await req('/api/zatca/settings', { method: 'PUT', body: JSON.stringify(form) });
         return d.warning || 'ZATCA settings saved.';
@@ -121,13 +121,13 @@ export function ZatcaPhase2Settings({ req, user }) {
           act('Regenerate key pair', () => req('/api/zatca/onboarding/csr', { method: 'POST', body: JSON.stringify({ regenerate: true }) }));
       }}>Regenerate key pair</button>
     </div>
-    {z.csrPem && <details style={{ marginTop: 10 }}><summary>CSR (public — safe to share with ZATCA/support)</summary>
+    {z.csrPem && <details style={{ marginTop: 8 }}><summary>CSR (public — safe to share with ZATCA/support)</summary>
       <textarea readOnly rows={6} value={z.csrPem} style={{ width: '100%' }} /></details>}
-    <div className="ops-form" style={{ marginTop: 10 }}>
+    <div className="ops-form" style={{ marginTop: 8 }}>
       <label className="work-field"><span>2. Fatoora portal OTP (valid 1 hour, never stored)</span>
         <input value={otp} onChange={e => setOtp(e.target.value)} placeholder="OTP from fatoora.zatca.gov.sa" autoComplete="one-time-code" /></label>
     </div>
-    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
+    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
       <button className="row-action" disabled={busy || !otp} onClick={() => act('Compliance CSID', async () => {
         await req('/api/zatca/onboarding/compliance-csid', { method: 'POST', body: JSON.stringify({ otp }) });
         setOtp(''); return 'Compliance CSID issued. Run the compliance checks next.';
@@ -146,7 +146,7 @@ export function ZatcaPhase2Settings({ req, user }) {
           act('Reset onboarding', () => req('/api/zatca/onboarding/reset', { method: 'POST', body: JSON.stringify({ confirm: true }) }));
       }}>Reset onboarding</button>
     </div>
-    {z.complianceResults.length > 0 && <div style={{ marginTop: 10 }}>
+    {z.complianceResults.length > 0 && <div style={{ marginTop: 8 }}>
       <h3>Compliance check results</h3>
       {z.complianceResults.map((r, i) => <p className="ops-empty" key={i}>
         {r.status === 'pass' ? '✓' : '✗'} {r.subtype} {r.documentType.replace('_', ' ')}
@@ -220,7 +220,7 @@ export function ZatcaInvoicePanel({ req, invoice, token }) {
     } finally { setBusy(false); }
   }
   const doc = state.document;
-  return <div className="ops-form" aria-label="ZATCA Phase 2 status" style={{ marginTop: 12 }}>
+  return <div className="ops-form" aria-label="ZATCA Phase 2 status" style={{ marginTop: 16 }}>
     <span><b>ZATCA:</b> {state.phase === 'phase2'
       ? `${DOC_STATUS[state.status] || state.status}${doc ? ` · ${doc.subtype} · ICV ${doc.icv} · attempts ${doc.attempts}` : ''}`
       : 'Phase 1 (VAT + QR only) — Phase 2 clearance/reporting starts after Fatoora onboarding in Settings.'}</span>

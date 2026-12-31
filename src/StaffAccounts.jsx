@@ -132,7 +132,7 @@ export default function TeamManagement({ req, user, t = x => x }) {
         </select>
         <input type="text" placeholder="Temporary password (blank = generate)" value={form.password} onChange={e => set('password', e.target.value)} />
         {branches.map(b => (
-          <label key={b.id} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          <label key={b.id} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             <input type="checkbox" checked={form.branchIds.includes(b.id)}
               onChange={() => set('branchIds', toggleBranch(form.branchIds, b.id))} />{b.name}
           </label>
@@ -155,7 +155,7 @@ export default function TeamManagement({ req, user, t = x => x }) {
             </small>
           </span>
           {m.id !== user.id && (
-            <span style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+            <span style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
               <select value={m.role} aria-label={`Role for ${m.name}`}
                 onChange={e => act('Change role', () => req(`/api/team/${m.id}`, { method: 'PATCH', body: JSON.stringify({ role: e.target.value }) }).then(() => `${m.name} is now ${roleLabel(e.target.value)}.`))}>
                 {[...(user.role === 'owner' ? ['owner'] : []), ...STAFF_ROLES].map(r => <option key={r} value={r}>{roleLabel(r)}</option>)}
@@ -168,11 +168,11 @@ export default function TeamManagement({ req, user, t = x => x }) {
                 : <button className="row-action" onClick={() => act('Reactivate', () => req(`/api/team/${m.id}/reactivate`, { method: 'POST', body: '{}' }).then(() => `${m.name}'s login reactivated.`))}>Reactivate</button>}
               <button className="row-action" onClick={async () => { if (await confirmDialog({ title: `Remove ${m.name}?`, message: `${m.name} will lose access to this company. Their records stay.`, confirmLabel: 'Remove', danger: true })) act('Remove', () => req(`/api/team/${m.id}`, { method: 'DELETE' }).then(() => `${m.name} removed from this company.`)); }}>Remove</button>
               {branches.length > 0 && (
-                <span style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                <span style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                   {branches.map(b => {
                     const current = branchEdit[m.id] ?? m.branches.map(x => x.id);
                     return (
-                      <label key={b.id} style={{ display: 'flex', gap: 4, alignItems: 'center', fontSize: 13 }}>
+                      <label key={b.id} style={{ display: 'flex', gap: 4, alignItems: 'center', fontSize: 14 }}>
                         <input type="checkbox" checked={current.includes(b.id)}
                           onChange={() => setBranchEdit(prev => ({ ...prev, [m.id]: toggleBranch(current, b.id) }))} />{b.name}
                       </label>);

@@ -57,7 +57,7 @@ export function PaymentGatewaySettings({ req, user }) {
     {msg && <p className="ops-msg" role="status" aria-live="polite">{msg}</p>}
     {GATEWAY_UI.map(({ gateway, label, hint, fields }) => {
       const s = data.gateways[gateway];
-      return <div key={gateway} style={{ marginTop: 14 }}>
+      return <div key={gateway} style={{ marginTop: 16 }}>
         <h3>{label} — {s.ready ? `ready · ${modeBadge(s.mode)}` : s.configured && !s.enabled ? `keys saved, not enabled · ${modeBadge(s.mode)}`
           : `not set up${s.missing.length ? ` (missing: ${s.missing.join(', ')})` : ''}`}</h3>
         <p className="ops-empty">{hint}</p>
@@ -87,7 +87,7 @@ export function PaymentGatewaySettings({ req, user }) {
         </div>
       </div>;
     })}
-    <h3 style={{ marginTop: 18 }}>Payment attempts</h3>
+    <h3 style={{ marginTop: 16 }}>Payment attempts</h3>
     {attempts.slice(0, 20).map(a => <div className="record-row" key={a.id}>
       <span className="record-main"><b>{a.invoiceNumber} · {moneyFmt(a.amount, a.currency)} · {a.status}</b>
         <small>{a.gatewayLabel} ({modeBadge(a.mode)}) · via {a.source.replace('_', ' ')} · {String(a.createdAt).slice(0, 16)}
@@ -160,7 +160,7 @@ export function InvoicePaymentLinkPanel({ doc, req, money }) {
     } catch (e) { setMsg(e.message || 'Could not create the payment link.'); }
     finally { setBusy(false); }
   }
-  return <div style={{ marginTop: 14 }}>
+  return <div style={{ marginTop: 16 }}>
     <h4>Online payment link</h4>
     <p className="ops-empty">Shareable link for this invoice (pending {money(pending, doc.currency)}).
       The customer can pay in full or part through your Moyasar/Stripe checkout.</p>
