@@ -5091,6 +5091,14 @@ try {
     && !bfAllJsx.includes('minWidth: 240') && !bfAllJsx.includes('minWidth: 160'),
     'responsiveness static');
 
+  check('no horizontal scroll anywhere: tables fit, mobile nav grid',
+    bfStyles.includes('No horizontal scroll anywhere')
+    && bfStyles.lastIndexOf('.inventory-table{overflow-x:clip}') > bfStyles.lastIndexOf('.inventory-table{overflow-x:auto}')
+    && bfStyles.includes('.mobile-nav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr))')
+    && bfStyles.includes('grid-template-areas:"product qty status"')
+    && bfStyles.includes('.perm-table{overflow-x:clip}'),
+    'no h-scroll static');
+
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }
   check('auth rate limiting returns 429', rateLimited, 'no 429 within 40 attempts');

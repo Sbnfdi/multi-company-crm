@@ -2200,3 +2200,104 @@ input,select,textarea,button{max-width:100%}
   .settings-preview{max-height:none;overflow:visible}
   .doc-lines{display:table;width:100%;min-width:0;table-layout:fixed}
 }
+
+/* ============================================================
+   No horizontal scroll anywhere (Abdullah 2026-12-31):
+   layout/alignment fits the width instead — tables wrap,
+   compact or become cards; mobile nav is a wrapping grid.
+   Supersedes the inner scrollers the responsiveness guard
+   kept (inventory table, permission table, mobile nav) and
+   every other overflow-x:auto / overflow:auto container:
+   horizontal scrolling is clipped off, vertical stays where
+   a list/modal genuinely needs it. Print untouched. */
+html,body{overflow-x:clip}
+.inventory-table,.perm-table,.records-table,.doc-sheet,
+.settings-card-content .perm-table{overflow-x:clip;max-width:100%}
+.work-modal,.doc-modal,.installment-modal,.bell-pop,.toast,
+.sf-products,.serial-picker,.label-copies,.label-preview,
+.credential-modal,.sign-out-modal,.settings-preview{
+  overflow-x:clip;overflow-y:auto}
+.doc-lines{overflow:visible}
+/* Inventory: fluid columns, no 1112px floor. Product/SKU
+   ellipsise, numbers tabular right, actions compact group
+   that wraps inside its own column. */
+@media(min-width:801px){
+  .inventory-table{overflow-x:clip}
+  .inventory-head,.inventory-row{min-width:0;width:100%;
+    grid-template-columns:minmax(0,1.45fr) minmax(0,1.1fr)
+      minmax(0,.55fr) minmax(0,.72fr) minmax(0,.82fr)
+      minmax(0,.68fr) minmax(0,1.35fr);
+    gap:var(--sp-2)}
+  .inventory-head>span{white-space:normal;overflow-wrap:break-word}
+  .inventory-actions{width:100%;min-width:0}
+  .inventory-actions .row-action{white-space:normal;
+    overflow-wrap:break-word;line-height:1.25;padding:4px}
+  .inventory-price,.inventory-qty{min-width:0}
+  .inventory-price b,.inventory-qty b{overflow-wrap:anywhere}
+}
+@media(min-width:801px) and (max-width:1080px){
+  /* Narrow desktop/tablet: two-line card rows, still no scroll */
+  .inventory-head{display:none}
+  .inventory-row{grid-template-columns:minmax(0,1fr) auto auto;
+    grid-template-areas:"product qty status" "meta cost selling"
+      "actions actions actions";row-gap:var(--sp-1)}
+  .inventory-product{grid-area:product}
+  .inventory-meta{grid-area:meta}
+  .inventory-qty{grid-area:qty}
+  .inv-cost{grid-area:cost}
+  .inv-selling{grid-area:selling}
+  .inventory-row .status-pill{grid-area:status;justify-self:end}
+  .inventory-actions{grid-area:actions;justify-self:stretch;
+    grid-template-columns:repeat(5,minmax(0,1fr))}
+  .inventory-actions .inv-act-label{grid-column:span 1}
+  .inventory-price small{display:block}
+}
+/* Permission table: rows already fluid; guarantee fit + wrap */
+.perm-table{overflow-x:clip}
+.perm-row{min-width:0}
+.perm-row>span:first-child{min-width:0;overflow-wrap:break-word}
+.perm-row label{min-width:0;flex-wrap:wrap}
+/* Records / installments / contacts: wrap, never scroll */
+.records-table{overflow-x:clip}
+.record-row{flex-wrap:wrap}
+.record-row>*{min-width:0}
+.record-row .record-main{flex:1 1 160px}
+.record-main b,.record-main small{white-space:normal;
+  overflow-wrap:break-word}
+.record-value,.row-action{white-space:normal;overflow-wrap:break-word}
+.installment-head,.installment-row{min-width:0}
+.installment-head>span,.installment-row>span{white-space:normal;
+  overflow-wrap:break-word}
+.contact-head,.contact-row{min-width:0}
+.contact-head>span,.contact-row>span{white-space:normal;
+  overflow-wrap:break-word;min-width:0}
+/* Tabs / filter bars / toolbars wrap instead of scrolling */
+.pos-tabs,.pos-pay-modes,.graphs-period,.sf-filters,
+.inventory-tools,.label-bulk-bar,.tracking-badges,
+.doc-modal-actions,.modal-actions{flex-wrap:wrap;max-width:100%}
+.pos-tabs>button,.graphs-period>button{min-width:0;
+  white-space:normal;overflow-wrap:break-word}
+/* Mobile nav: wrapping grid, all modules visible by vertical
+   scroll inside the bar only — never sideways. Content gets
+   bottom room so the taller bar never covers records. */
+@media(max-width:800px){
+  .mobile-nav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));
+    overflow-x:clip;overflow-y:auto;height:auto;
+    max-height:min(34dvh,168px);align-content:start;justify-content:stretch;
+    gap:4px;scrollbar-width:thin;
+    padding:6px 8px max(6px,env(safe-area-inset-bottom))}
+  .mobile-nav button{flex:none;width:auto;min-width:0;min-height:48px;
+    padding:6px 2px}
+  .mobile-nav button span{max-width:100%;white-space:normal;
+    overflow-wrap:break-word;text-align:center;line-height:1.2}
+  .content{padding-bottom:calc(min(34dvh,168px) + 24px)}
+}
+@media(max-width:430px){
+  .mobile-nav{grid-template-columns:repeat(4,minmax(0,1fr))}
+}
+@media print{
+  .inventory-table,.perm-table,.records-table{overflow:visible}
+  .inventory-head,.inventory-row{min-width:0}
+}
+.sidebar,.nav-section,.company-pop,.topbar{overflow-x:clip}
+table{max-width:100%}
