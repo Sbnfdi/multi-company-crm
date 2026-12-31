@@ -20,8 +20,18 @@
  *   cache-first. Boot files (boot-watchdog.js, boot.css) and the
  *   manifest/icons are NETWORK-FIRST with cache fallback — cache-first
  *   boot files meant watchdog fixes never reached stuck users.
+ * - Shell/asset coherence (2026-12-31 unstyled screenshot): the cached
+ *   fallback shell is only updated once every hashed asset it points
+ *   at is cached with the right content type, and it is only SERVED
+ *   when those assets are still in cache. Before this, navigation
+ *   cached a new shell without its CSS; a later deploy deleted that
+ *   CSS, the timeout fallback served the shell, JS loaded from cache
+ *   but CSS 404'd — React mounted completely unstyled and the head
+ *   stylesheet's error fired before the watchdog script even ran.
+ *   Asset responses with a wrong content type (SPA HTML for a .css)
+ *   are never cached and surface as 504 so recovery can trigger.
  */
-const SW_VERSION = 'v3';
+const SW_VERSION = 'v4';
 const SHELL_CACHE = `fieldnote-shell-${SW_VERSION}`;
 const ASSET_CACHE = `fieldnote-assets-${SW_VERSION}`;
 const SHELL_KEY = '/__fieldnote_shell__';
@@ -35,6 +45,64 @@ function fetchWithTimeout(request, ms) {
     .finally(() => clearTimeout(timer));
 }
 
+// A .css/.js asset answered with HTML (SPA fallback / deploy window)
+// must never be cached or handed to the page as if it loaded — the
+// browser silently drops it and the app boots unstyled.
+function assetTypeOk(pathname, response) {
+  if (!response || !response.ok) return false;
+  const type = (response.headers.get('content-type') || '').toLowerCase();
+  if (pathname.endsWith('.css')) return type.includes('text/css');
+  if (pathname.endsWith('.js')) return type.includes('javascript') || type.includes('ecmascript');
+  return !type.includes('text/html');
+}
+
+function shellAssetUrls(html) {
+  return [...new Set([...html.matchAll(/\/assets\/[A-Za-z0-9._-]+/g)].map(m => m[0]))];
+}
+
+async function cacheAsset(url) {
+  const cache = await caches.open(ASSET_CACHE);
+  const cached = await cache.match(url);
+  if (cached && assetTypeOk(url, cached)) return true;
+  if (cached) await cache.delete(url); // poisoned entry (HTML as CSS)
+  try {
+    const fresh = await fetchWithTimeout(new Request(url, { cache: 'no-store' }), NAV_TIMEOUT_MS);
+    if (!assetTypeOk(url, fresh)) return false;
+    await cache.put(url, fresh);
+    return true;
+  } catch { return false; }
+}
+
+// Only promote an index to the fallback shell once every asset it
+// references is cached coherently — shell and assets move as a version.
+async function cacheShellCoherent(indexResponse) {
+  try {
+    const html = await indexResponse.clone().text();
+    const urls = shellAssetUrls(html);
+    const results = await Promise.all(urls.map(cacheAsset));
+    if (results.some(ok => !ok)) return false;
+    const shell = await caches.open(SHELL_CACHE);
+    await shell.put(SHELL_KEY, indexResponse);
+    return true;
+  } catch { return false; }
+}
+
+// Serve the fallback shell only if its assets are still cached;
+// otherwise it would boot unstyled/broken — caller falls through to
+// the network error or the offline page instead.
+async function coherentShell() {
+  const shell = await caches.match(SHELL_KEY);
+  if (!shell) return null;
+  try {
+    const html = await shell.clone().text();
+    for (const url of shellAssetUrls(html)) {
+      const cached = await caches.match(url);
+      if (!cached || !assetTypeOk(url, cached)) return null;
+    }
+    return shell;
+  } catch { return null; }
+}
+
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
     // Take over immediately; open pages are not force-reloaded.
@@ -46,13 +114,7 @@ self.addEventListener('install', event => {
       // so the very first offline reload already works. Online
       // navigations stay network-first; this copy is fallback-only.
       const index = await fetchWithTimeout(new Request('/', { cache: 'no-store' }), NAV_TIMEOUT_MS);
-      if (index.ok) {
-        const html = await index.clone().text();
-        const shell = await caches.open(SHELL_CACHE);
-        await shell.put(SHELL_KEY, index);
-        const urls = [...new Set([...html.matchAll(/\/assets\/[A-Za-z0-9._-]+/g)].map(m => m[0]))];
-        await Promise.all(urls.map(u => assets.add(u).catch(() => {})));
-      }
+      if (index.ok) await cacheShellCoherent(index);
     } catch { /* install must never fail the app; runtime caching still applies */ }
   })());
 });
@@ -73,8 +135,7 @@ self.addEventListener('message', event => {
     // The page reports the hashed chunks it actually loaded (incl. lazy
     // workspace chunk) so an offline reload can rebuild the same shell.
     const urls = event.data.urls.filter(u => typeof u === 'string' && u.startsWith('/assets/'));
-    event.waitUntil(caches.open(ASSET_CACHE).then(cache =>
-      Promise.all(urls.map(u => cache.add(u).catch(() => {})))));
+    event.waitUntil(Promise.all(urls.map(u => cacheAsset(u).catch(() => {}))));
   }
 });
 
@@ -102,14 +163,15 @@ self.addEventListener('fetch', event => {
       try {
         const fresh = await fetchWithTimeout(request, NAV_TIMEOUT_MS);
         if (fresh.ok) {
-          const copy = fresh.clone();
-          caches.open(SHELL_CACHE).then(cache => cache.put(SHELL_KEY, copy)).catch(() => {});
+          // Promote to fallback shell only with its assets cached too
+          // (background; never delays this navigation).
+          event.waitUntil(cacheShellCoherent(fresh.clone()).catch(() => {}));
           return fresh;
         }
-        const shell = await caches.match(SHELL_KEY);
+        const shell = await coherentShell();
         return shell || fresh;
       } catch {
-        const shell = await caches.match(SHELL_KEY);
+        const shell = await coherentShell();
         if (shell) return shell;
         return new Response(OFFLINE_HTML, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
       }
@@ -118,16 +180,30 @@ self.addEventListener('fetch', event => {
   }
 
   if (url.pathname.startsWith('/assets/')) {
-    // Hashed, immutable build assets: cache-first.
+    // Hashed, immutable build assets: cache-first, but only entries
+    // with the right content type. A deleted asset (stale shell) or an
+    // HTML answer for a .css/.js becomes a loud 504 after one no-store
+    // retry, so the watchdog recovery fires instead of a silent
+    // unstyled boot.
     event.respondWith((async () => {
       const cached = await caches.match(request);
-      if (cached) return cached;
-      const fresh = await fetch(request);
-      if (fresh.ok) {
+      if (cached && assetTypeOk(url.pathname, cached)) return cached;
+      if (cached) {
+        const cache = await caches.open(ASSET_CACHE);
+        await cache.delete(request).catch(() => {});
+      }
+      let fresh = await fetch(request).catch(() => null);
+      if (!assetTypeOk(url.pathname, fresh)) {
+        fresh = await fetch(new Request(request, { cache: 'no-store' })).catch(() => null);
+      }
+      if (assetTypeOk(url.pathname, fresh)) {
         const copy = fresh.clone();
         caches.open(ASSET_CACHE).then(cache => cache.put(request, copy)).catch(() => {});
+        return fresh;
       }
-      return fresh;
+      return new Response('Asset unavailable (stale shell)', {
+        status: 504, headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      });
     })());
     return;
   }

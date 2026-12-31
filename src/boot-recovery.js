@@ -26,6 +26,20 @@ export function writeAttempts(key, n) {
   try { sessionStorage.setItem(key, JSON.stringify({ n, t: Date.now() })); } catch { /* noop */ }
 }
 
+// Unstyled-boot sentinel (2026-12-31): styles.css sets
+// --fn-styles-loaded on :root. If a production /assets/*.css link is
+// present but the sentinel is missing, the shell pointed at a deleted
+// CSS file and React mounted unstyled — boot must NOT count as success
+// (clearing the counters would let the watchdog recovery loop forever).
+export function stylesLoaded() {
+  try {
+    const links = document.querySelectorAll('link[rel="stylesheet"][href*="/assets/"]');
+    if (!links.length) return true; // dev: Vite injects styles via JS
+    return getComputedStyle(document.documentElement)
+      .getPropertyValue('--fn-styles-loaded').trim() === '1';
+  } catch { return true; }
+}
+
 export function clearBootAttempts() {
   try {
     sessionStorage.removeItem('fieldnote-boot-retry');

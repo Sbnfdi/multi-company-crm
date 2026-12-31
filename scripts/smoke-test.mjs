@@ -2116,12 +2116,29 @@ try {
     && bBoundary.includes('purgeAndReload') && bBoundary.includes('readAttempts')
     && !bBoundary.includes("!== '1'"),
     'boot recovery audit');
-  check('boot-recovery: SW v3 skipWaiting/claim, nav timeout+shell fallback, boot files network-first, tap-only reload',
-    bSw.includes("SW_VERSION = 'v3'") && bSw.includes('self.skipWaiting()') && bSw.includes('clients.claim')
+  check('boot-recovery: SW v4 skipWaiting/claim, nav timeout+shell fallback, boot files network-first, tap-only reload',
+    bSw.includes("SW_VERSION = 'v4'") && bSw.includes('self.skipWaiting()') && bSw.includes('clients.claim')
     && bSw.includes('NAV_TIMEOUT_MS') && bSw.includes('AbortController')
     && bOffline.includes("updateViaCache: 'none'") && bOffline.includes('updateApplied')
     && bOffline.includes('visibilitychange'),
     'sw audit');
+  // Unstyled-boot fix (2026-12-31 screenshot): stale shell -> deleted
+  // hashed CSS, JS cached so React mounted with no styles and the head
+  // stylesheet error fired before the watchdog ran. Sentinel poll in
+  // the watchdog, styled-only counter clear in main, SW shell/asset
+  // coherence + content-type validation with loud 504s.
+  check('unstyled-guard: CSS sentinel poll auto-recovers, main clears counters only when styled',
+    gCss.includes('--fn-styles-loaded:1')
+    && bBootJs.includes('--fn-styles-loaded') && bBootJs.includes('stylesLoaded')
+    && bBootJs.includes('fn-style-banner') && bBootJs.includes("'/assets/'")
+    && bRecovery.includes('export function stylesLoaded')
+    && bMain.includes('if (stylesLoaded()) clearBootAttempts()'),
+    'unstyled audit');
+  check('unstyled-guard: SW coherent shell promotion/serve, asset type validation, 504 on stale asset',
+    bSw.includes('cacheShellCoherent') && bSw.includes('coherentShell')
+    && bSw.includes('assetTypeOk') && bSw.includes('text/css')
+    && bSw.includes('status: 504') && !bSw.includes('cache.put(SHELL_KEY, copy)'),
+    'sw coherence audit');
   check('blank-guard: shell cache versioned + shape-validated, storage guarded',
     bCache.includes('SHELL_VERSION') && bCache.includes('validShell') && bCache.includes('storageGet'),
     'cache audit');
