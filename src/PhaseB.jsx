@@ -53,7 +53,20 @@ const MemberSelect = ({ members, value, onChange, placeholder = 'Unassigned' }) 
 
 /* ---------------- Contracts (recurring billing) ---------------- */
 
-export function Contracts({ req, data, money, user, refresh }) {
+// Contract VAT hint uses the SAME rule as billing (computeDocumentTax):
+// company prices-include-VAT extracts VAT from the entered amount,
+// otherwise VAT is added on top. Net / VAT / total always shown.
+function contractVat(amountCents, rateBps, inclusive) {
+  const entered = Math.round(Number(amountCents) || 0);
+  const rate = Math.max(0, Number(rateBps) || 0);
+  if (inclusive && rate > 0) {
+    const net = Math.round(entered * 10000 / (10000 + rate));
+    return { net, vat: entered - net, total: entered, rate };
+  }
+  const vat = Math.round(entered * rate / 10000);
+  return { net: entered, vat, total: entered + vat, rate };
+}
+export function Contracts({ req, data, money, user, refresh, settings }) {
   const { msg, form, set, post, act } = useOps(req, refresh);
   const [contracts, setContracts] = useState([]), [renewals, setRenewals] = useState([]);
   const load = useCallback(async () => {
@@ -93,15 +106,20 @@ export function Contracts({ req, data, money, user, refresh }) {
         <input placeholder="Title (e.g. Monthly retainer)" aria-label="Title (e.g. Monthly retainer)" value={form.title || ''} onChange={e => set('title', e.target.value)} />
         <select value={form.cycle || 'monthly'} onChange={e => set('cycle', e.target.value)}>
           <option value="monthly">Monthly</option><option value="quarterly">Quarterly</option><option value="yearly">Yearly</option></select>
-        <input type="number" min="0" step="0.01" placeholder="Amount per cycle" aria-label="Amount per cycle" value={form.amount || ''} onChange={e => set('amount', e.target.value)} />
+        <input type="number" min="0" step="0.01" placeholder={settings?.pricesIncludeVat && settings?.zatcaEnabled !== false ? 'Amount per cycle (incl. VAT)' : 'Amount per cycle (ex-VAT)'} aria-label="Amount per cycle" value={form.amount || ''} onChange={e => set('amount', e.target.value)} />
         <input type="number" min="0" step="0.01" placeholder="Tax % (blank = company VAT, 15% ZATCA)" aria-label="Tax % (blank = company VAT, 15% ZATCA)" value={form.taxPct || ''} onChange={e => set('taxPct', e.target.value)} />
         <label>Start <input type="date" value={form.startDate || today()} onChange={e => set('startDate', e.target.value)} /></label>
         <label>Next billing <input type="date" value={form.nextBillingDate || ''} onChange={e => set('nextBillingDate', e.target.value)} /></label>
         <label>Renewal <input type="date" value={form.renewalDate || ''} onChange={e => set('renewalDate', e.target.value)} /></label>
         <button className="primary-action" onClick={() => act('New contract', create, load, ['title','amount','taxPct','nextBillingDate','renewalDate'])}>Create contract</button>
-        {Number(form.amount) > 0 && <span>{form.taxPct === '' || form.taxPct === undefined
-          ? `Amount ${money(Math.round(Number(form.amount) * 100))} + company VAT will be added on each invoice.`
-          : `Amount ${money(Math.round(Number(form.amount) * 100))} + VAT ${form.taxPct}% = ${money(Math.round(Number(form.amount) * (1 + Number(form.taxPct) / 100) * 100))} per cycle.`}</span>}
+        {Number(form.amount) > 0 && (() => {
+          const inclusive = !!settings?.pricesIncludeVat && settings?.zatcaEnabled !== false;
+          const rateBps = form.taxPct === '' || form.taxPct === undefined
+            ? (settings?.zatcaEnabled !== false ? Number(settings?.zatcaRateBps ?? 1500) : Number(settings?.taxRateBps || 0))
+            : Math.round(Number(form.taxPct) * 100);
+          const v = contractVat(Math.round(Number(form.amount) * 100), rateBps, inclusive);
+          return <span>{`Per cycle — Net ${money(v.net)} · VAT ${(v.rate / 100)}% ${money(v.vat)} · Total ${money(v.total)} (amount entered ${inclusive ? 'incl.' : 'ex-'} VAT)`}</span>;
+        })()}
       </div>
       <div className="ops-form">
         <label>Run billing as of <input type="date" value={form.asOf || ''} onChange={e => set('asOf', e.target.value)} /></label>
@@ -110,7 +128,11 @@ export function Contracts({ req, data, money, user, refresh }) {
     </Section>
     <Section title="Contracts" sub="Pause, resume, renew or cancel recurring agreements.">
       {contracts.map(c => <Row key={c.id} main={`${c.number || ''} · ${c.title}`}
-        sub={`${c.contact_name || 'Customer'} · ${label(c.cycle)} · ${label(c.status)} · ${Number(c.tax_rate_explicit) === 1 || Number(c.tax_rate_bps) > 0 ? `VAT ${(Number(c.tax_rate_bps) / 100)}% · total incl. VAT ${money(Math.round(Number(c.amount) * (1 + Number(c.tax_rate_bps) / 10000)))}` : 'company VAT on invoice'} · next billing ${dOnly(c.next_billing_date)} · renewal ${dOnly(c.renewal_date)}${c.last_billed_period ? ` · last billed ${c.last_billed_period}` : ''}`}
+        sub={(() => { const inclusive = !!settings?.pricesIncludeVat && settings?.zatcaEnabled !== false;
+          const rateBps = Number(c.tax_rate_explicit) === 1 || Number(c.tax_rate_bps) > 0 ? Number(c.tax_rate_bps)
+            : (settings?.zatcaEnabled !== false ? Number(settings?.zatcaRateBps ?? 1500) : Number(settings?.taxRateBps || 0));
+          const v = contractVat(c.amount, rateBps, inclusive);
+          return `${c.contact_name || 'Customer'} · ${label(c.cycle)} · ${label(c.status)} · Net ${money(v.net)} · VAT ${(v.rate / 100)}% ${money(v.vat)} · Total ${money(v.total)} · next billing ${dOnly(c.next_billing_date)} · renewal ${dOnly(c.renewal_date)}${c.last_billed_period ? ` · last billed ${c.last_billed_period}` : ''}`; })()}
         value={money(c.amount)}
         actions={<>
           {c.status === 'active' && <button className="row-action" onClick={() => transition(c, 'pause')}>Pause</button>}

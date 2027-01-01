@@ -337,7 +337,7 @@ try {
   check('unbalanced journal rejected', unbalanced.status === 400, unbalanced.status);
   const financial = await req('/api/reports/financial', { token: A });
   check('trial balance balanced', financial.data.balanced === true, JSON.stringify(financial.data.totals));
-  const statements = await req('/api/reports/statements?from=2026-01-01&to=2026-12-31', { token: A });
+  const statements = await req('/api/reports/statements?from=2026-01-01&to=2027-12-31', { token: A });
   check('P&L + balance sheet balanced', statements.status === 200 && statements.data.balanceSheet.balanced === true && typeof statements.data.profitLoss.netIncome === 'number', JSON.stringify(statements.data).slice(0, 300));
   const cashFlow = await req('/api/reports/cash-flow', { token: A });
   check('cash flow report', cashFlow.status === 200 && Array.isArray(cashFlow.data.cashFlow), JSON.stringify(cashFlow.data).slice(0, 200));
@@ -2171,7 +2171,7 @@ try {
     pMe1.status === 200 && pMe2.status === 200 && pMe2.data.user.companyId === companyA,
     `${pMe1.status}/${pMe2.status}`);
   const pFin = await req('/api/reports/financial', { token: A });
-  const pStmt = await req('/api/reports/statements?from=2026-01-01&to=2026-12-31', { token: A });
+  const pStmt = await req('/api/reports/statements?from=2026-01-01&to=2027-12-31', { token: A });
   check('phase-p: reports reflect sales (non-zero, trial balance balanced)',
     pFin.data.balanced === true && pFin.data.totals.debits > 0
     && pStmt.data.profitLoss.revenue > 0 && pStmt.data.balanceSheet.balanced === true,
@@ -3141,7 +3141,7 @@ try {
   //   other deduction 200; net 13625-1218.75-200 = 12206.25.
   // Expat: basic 60000 + housing 10000 = 70000, GOSI base capped 45000 ->
   //   employee 0, employer 2%=900; net 70000.
-  const vRun = await req('/api/payroll/runs', { method: 'POST', token: U, body: { month: '2027-01',
+  const vRun = await req('/api/payroll/runs', { method: 'POST', token: U, body: { month: '2027-06',
     adjustments: [{ employeeId: vSaudi.data.employee.id, overtimeHours: 10,
       allowances: [{ label: 'Transport', amount: 500 }], deductions: [{ label: 'Loan', amount: 200 }] }] } });
   check('phase-q5: payroll totals (gross/net/GOSI employee+employer/allowances/overtime)',
@@ -5155,6 +5155,43 @@ try {
     && bfStyles.includes('@media(max-width:1240px)')
     && bfStyles.lastIndexOf('Invoice row overlap fix') > bfStyles.lastIndexOf('.doc-row .invoice-balance small{white-space:nowrap}'),
     'overlap static');
+
+  // Batch 3 (2027-01-01): duplicate contact name rules, contract VAT
+  // hint consistency, partial-payment fresh remaining + double guard.
+  const b3NameOnly = await req('/api/contacts', { method: 'POST', token: P3, body: { name: 'Dup One', stage: 'lead' } });
+  const b3NamePhone = await req('/api/contacts', { method: 'POST', token: P3, body: { name: 'Dup One', phone: '0551234567', stage: 'lead' } });
+  check('batch3: name-only duplicate soft warning + saved; name+phone blocked with existing',
+    b3NameOnly.status === 201 && /already exists/.test(b3NameOnly.data.warning || '')
+    && b3NamePhone.status === 409 && b3NamePhone.data.existing?.name === 'Dup One',
+    JSON.stringify({ b3NameOnly: b3NameOnly.data, b3NamePhone: b3NamePhone.data }));
+  check('batch3: contract VAT hint net/VAT/total inclusive+exclusive consistent',
+    bfAllJsx.includes('function contractVat(')
+    && bfAllJsx.includes('Per cycle — Net')
+    && bfAllJsx.includes("amount entered ${inclusive ? 'incl.' : 'ex-'} VAT")
+    && bfAllJsx.includes('settings={settings}')
+    && !bfAllJsx.includes('+ company VAT will be added on each invoice'),
+    'contract hint static');
+  const b3Inv = await req('/api/invoices', { method: 'POST', token: P3, body: { contactId: p3Contact.data.contact.id, lines: [{ description: 'Batch3 item', quantity: 1, unitPrice: 100 }] } });
+  const b3InvId = b3Inv.data.invoice?.id;
+  const b3Pay1 = await req(`/api/invoices/${b3InvId}/payments`, { method: 'POST', token: P3, body: { amount: 40, method: 'cash', idempotencyKey: 'batch3-pay-1' } });
+  const b3PayDup = await req(`/api/invoices/${b3InvId}/payments`, { method: 'POST', token: P3, body: { amount: 40, method: 'cash', idempotencyKey: 'batch3-pay-1' } });
+  const [b3Race1, b3Race2] = await Promise.all([
+    req(`/api/invoices/${b3InvId}/payments`, { method: 'POST', token: P3, body: { amount: 75, method: 'cash', idempotencyKey: 'batch3-race-1' } }),
+    req(`/api/invoices/${b3InvId}/payments`, { method: 'POST', token: P3, body: { amount: 75, method: 'cash', idempotencyKey: 'batch3-race-2' } }),
+  ]);
+  const b3Fresh = await req(`/api/invoices/${b3InvId}`, { token: P3 });
+  check('batch3: partial payment fresh remaining, idempotent replay, concurrent double-pay blocked',
+    b3Inv.data.invoice?.total === 11500 && b3Pay1.data.pending === 7500
+    && b3PayDup.data.duplicate === true && b3PayDup.data.pending === 7500
+    && [b3Race1.status, b3Race2.status].filter(x => x === 201).length === 1
+    && b3Fresh.data.invoice?.paymentSummary?.pending === 0
+    && b3Fresh.data.invoice?.paymentSummary?.paidSoFar === 11500,
+    JSON.stringify({ b3Inv: b3Inv.data, b3Pay1: b3Pay1.data, b3PayDup: b3PayDup.data, race: [b3Race1.status, b3Race2.status], fresh: b3Fresh.data.invoice?.paymentSummary }));
+  check('batch3: payment forms never carry amount, fresh remaining + in-flight guard',
+    bfAllJsx.includes('payingRef') && bfAllJsx.includes('collectBusyRef')
+    && bfAllJsx.includes('placeholder="Type amount received"')
+    && !bfAllJsx.includes('placeholder={(sum.pending / 100).toFixed(2)}'),
+    'payment form static');
 
   let rateLimited = false;
   for (let i = 0; i < 40; i++) { const r = await req('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.test', password: 'wrong-password' } }); if (r.status === 429) { rateLimited = true; break; } }

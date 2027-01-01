@@ -636,7 +636,9 @@ export function PaymentSummarySection({ doc, money, req, canPay, onChanged, user
   const [form, setForm] = useState({ amount: '', method: 'cash', paymentDate: new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Riyadh', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()), reference: '', note: '' });
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
-  useEffect(() => { setCurrent(doc); }, [doc]);
+  const busyRef = useRef(false);
+  const idemRef = useRef(null);
+  useEffect(() => { setCurrent(doc); setForm(f => ({ ...f, amount: '' })); idemRef.current = null; }, [doc]);
   const sum = current.paymentSummary || {
     total: Number(current.total || 0), paidSoFar: Number(current.paid || 0),
     credited: Number(current.credited || 0),
@@ -646,7 +648,8 @@ export function PaymentSummarySection({ doc, money, req, canPay, onChanged, user
   const history = current.paymentHistory || [];
   async function record(e) {
     e.preventDefault();
-    if (!req || busy) return;
+    if (!req || busy || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true); setMsg('');
     try {
       await req(`/api/invoices/${current.id}/payments`, {
@@ -655,16 +658,16 @@ export function PaymentSummarySection({ doc, money, req, canPay, onChanged, user
           amount: round2(form.amount), method: form.method,
           paymentDate: form.paymentDate || undefined,
           reference: form.reference || undefined, note: form.note || undefined,
-          idempotencyKey: 'detail-' + (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2)),
+          idempotencyKey: idemRef.current || (idemRef.current = 'detail-' + (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2))),
         }),
       });
       const fresh = await req(`/api/invoices/${current.id}`, { fresh: true });
       setCurrent(fresh.invoice);
-      setForm(f => ({ ...f, amount: '', reference: '', note: '' }));
+      setForm(f => ({ ...f, amount: '', reference: '', note: '' })); idemRef.current = null;
       setMsg('Payment recorded — Paid / Pending updated.');
       onChanged?.();
     } catch (err) { setMsg(err.message || 'Could not record the payment.'); }
-    finally { setBusy(false); }
+    finally { busyRef.current = false; setBusy(false); }
   }
   return (
     <section className="payment-summary" aria-label="Payment summary">
@@ -713,9 +716,9 @@ export function PaymentSummarySection({ doc, money, req, canPay, onChanged, user
           <div className="payment-record-grid">
             <label>Amount received
               <input required type="number" min="0.01" step="0.01" max={(sum.pending / 100).toFixed(2)}
-                value={form.amount} onChange={e => setForm({ ...form, amount: sanitizeMoneyInput(e.target.value) })}
+                value={form.amount} onChange={e => { idemRef.current = null; setForm({ ...form, amount: sanitizeMoneyInput(e.target.value) }); }}
                 onBlur={e => setForm(f => ({ ...f, amount: e.target.value === '' ? '' : round2(e.target.value).toFixed(2) }))}
-                placeholder={(sum.pending / 100).toFixed(2)} />
+                placeholder="Type amount received" />
             </label>
             <label>Method
               <select value={form.method} onChange={e => setForm({ ...form, method: e.target.value })}>
