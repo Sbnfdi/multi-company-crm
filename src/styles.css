@@ -2414,3 +2414,19 @@ h1,h2,h3,h4,.section-overline,.eyebrow,.date-line,.stat-head,
   .panel-heading>div,.section-head>div,.graphs-head>div,
   .tracking-section-head>div{flex-basis:100%;min-width:0}
 }
+
+/* Invoice preview headings + seller name (Nomika retest): the sheet
+   header shared .doc-head with the invoice/quote LIST header, whose
+   <=1240px display:none hid the seller name (TEST) on big screens.
+   Sheet header is now .doc-sheet-head, always visible. Table headings
+   wrap at word boundaries only (never letter-by-letter), and the
+   settings preview column keeps a readable minimum width. */
+.doc-sheet-head{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;
+  border-bottom:3px solid var(--brand-primary,#405c3d);padding-bottom:16px}
+.doc-sheet-head .doc-brand{flex:1 1 220px;min-width:min(220px,100%)}
+.doc-sheet-head .doc-brand b{word-break:normal;overflow-wrap:break-word}
+.doc-sheet-head .doc-title{flex:0 0 auto}
+.doc-lines th{word-break:normal;overflow-wrap:break-word;hyphens:none;letter-spacing:.04em}
+@media(min-width:1051px){
+  .settings-layout{grid-template-columns:minmax(0,1.05fr) minmax(400px,.95fr)}
+}

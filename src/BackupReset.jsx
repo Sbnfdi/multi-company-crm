@@ -101,6 +101,7 @@ export default function BackupResetPanel({ req, active }) {
     <p className="settings-card-note">
       Owner-only. Covers every company you own: <b>{preview.companies.map(c => c.name).join(', ') || 'none'}</b>.
       {preview.excludedCompanyCount > 0 && <> {preview.excludedCompanyCount} company(ies) you do not own will <b>not</b> be exported, reset or restored.</>}
+      {preview.archivedCompanyCount > 0 && <> {preview.archivedCompanyCount} archived company(ies) ({preview.archivedCompanies.map(c => c.name).join(', ')}) are hidden here and excluded by default — unarchive from Companies &amp; branches to include them.</>}
     </p>
     <p className="settings-card-note">
       <b>Kept:</b> companies, users &amp; logins, memberships/roles, branches, company settings, module

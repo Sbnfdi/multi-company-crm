@@ -540,7 +540,7 @@ export function DocumentSheet({ kind, doc: rawDoc, settings, t, money, date }) {
   const contact = doc.contact_name || t('Walk-in customer');
   return (
     <article className="doc-sheet" style={{ '--brand-primary': settings.primaryColor, '--brand-accent': settings.accentColor }}>
-      <header className="doc-head">
+      <header className="doc-sheet-head">
         <div className="doc-brand">
           {settings.logoDataUrl
             ? <img className="doc-logo" src={settings.logoDataUrl} alt={settings.displayName} />

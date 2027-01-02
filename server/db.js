@@ -16,7 +16,7 @@ export const db = createClient({ url, authToken: process.env.TURSO_AUTH_TOKEN ||
 // take several seconds and intermittently blow the function time limit
 // (Vercel then returns an HTML error page, and the app shows "Failed to
 // fetch" / "returned a web page instead of API JSON").
-export const SCHEMA_VERSION = 'schema_init_v19';
+export const SCHEMA_VERSION = 'schema_init_v20';
 
 export async function initializeDatabase() {
   try {
@@ -668,6 +668,16 @@ async function runSchemaMigrations() {
   await db.execute(`CREATE TABLE IF NOT EXISTS company_name_guards (owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, name_key TEXT NOT NULL, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(owner_id,name_key))`);
   const allCompanies=await db.execute('SELECT id,name,name_key,archived_at FROM companies ORDER BY created_at,id');
   for (const c of allCompanies.rows){
+    // Legacy manual archive: a duplicate copy renamed
+    // "... (duplicate — archived)" before the dedupe tool existed is
+    // archived for real now, so it leaves switcher/Companies/backup
+    // and can no longer be switched into. Nothing is deleted; the
+    // owner can unarchive it from Companies & branches.
+    if(!c.archived_at&&/\(duplicate\s*[\u2014-]\s*archived\)\s*$/i.test(c.name)){
+      await db.execute({sql:'UPDATE companies SET archived_at=CURRENT_TIMESTAMP WHERE id=? AND archived_at IS NULL',args:[c.id]});
+      await db.execute({sql:'DELETE FROM company_name_guards WHERE company_id=?',args:[c.id]});
+      c.archived_at='migrated';
+    }
     const key=normalizeCompanyName(c.name);
     if(c.name_key!==key)await db.execute({sql:'UPDATE companies SET name_key=? WHERE id=?',args:[key,c.id]});
     if(c.archived_at||!key)continue;

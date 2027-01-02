@@ -201,6 +201,51 @@ export function registerCompanyDedupe(app, { auth, db, recordActivity, settingsC
     }
   });
 
+  // Owner-only unarchive: brings an archived company back into the
+  // switcher/Companies/backup. Refused if an active company with the
+  // same normalised name now exists (rename that one first).
+  app.post('/api/workspaces/duplicates/unarchive', auth, async (req, res) => {
+    const p = z.object({ companyId: z.string().uuid() }).safeParse(req.body);
+    if (!p.success) return res.status(400).json({ error: 'Choose the archived company to restore.' });
+    try {
+      const archived = await ownedCompanies(db, req.identity.sub, { archived: true });
+      const company = archived.find(c => c.id === p.data.companyId);
+      if (!company)
+        return res.status(403).json({ error: 'Only the owner can unarchive a company, and it must be one of your archived companies.' });
+      const owners = await companyOwners(db, company.id);
+      for (const ownerId of owners) {
+        const clash = await findOwnedDuplicate(db, ownerId, company.name, company.id);
+        if (clash) return res.status(409).json({
+          error: `You already have an active company named "${clash.name}". Rename it first, then unarchive this copy.`,
+          code: 'DUPLICATE_COMPANY',
+        });
+      }
+      try {
+        await db.batch([
+          { sql: 'UPDATE companies SET archived_at = NULL, archived_by = NULL WHERE id = ? AND archived_at IS NOT NULL', args: [company.id] },
+          ...owners.map(ownerId => ({
+            sql: 'INSERT INTO company_name_guards(owner_id, name_key, company_id) VALUES(?,?,?)',
+            args: [ownerId, normalizeCompanyName(company.name), company.id],
+          })),
+          { sql: 'INSERT INTO audit_log(id, company_id, user_id, action, entity_type, entity_id, details) VALUES(?,?,?,?,?,?,?)',
+            args: [randomUUID(), req.identity.companyId, req.identity.sub, 'company_unarchived', 'company', company.id,
+              `Unarchived company "${company.name}" (${company.id}) by its owner.`] },
+        ], 'write');
+      } catch (e) {
+        if (isConstraintError(e)) return res.status(409).json({
+          error: `You already have an active company named "${company.name}". Rename it first, then unarchive this copy.`,
+          code: 'DUPLICATE_COMPANY',
+        });
+        throw e;
+      }
+      settingsCache?.delete(company.id);
+      return res.json({ ok: true, company: { id: company.id, name: company.name, archived: false } });
+    } catch (e) {
+      console.error('company unarchive failed', e);
+      res.status(500).json({ error: 'Could not unarchive this company. Nothing was changed.' });
+    }
+  });
+
   app.post('/api/workspaces/duplicates/resolve', auth, async (req, res) => {
     const p = resolveSchema.safeParse(req.body);
     if (!p.success) return res.status(400).json({ error: 'Choose the copy to keep, the duplicate, and archive or rename.' });

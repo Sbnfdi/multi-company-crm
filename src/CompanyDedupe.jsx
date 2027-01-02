@@ -59,6 +59,25 @@ export default function CompanyDedupe({ req, user, workspaces, onChanged }) {
     if (ok) resolve(keep, duplicate, 'archive');
   }
 
+  async function unarchive(company) {
+    const ok = await confirmDialog({
+      title: `Unarchive "${company.name}"?`,
+      message: 'It will reappear in your workspace switcher, Companies and backup, and you will be able to switch into it again.',
+      confirmLabel: 'Unarchive',
+    });
+    if (!ok) return;
+    setBusy(company.id + 'unarchive');
+    try {
+      await req('/api/workspaces/duplicates/unarchive', {
+        method: 'POST', body: JSON.stringify({ companyId: company.id }),
+      });
+      load(); onChanged?.();
+    } catch (e) {
+      await alertDialog({ title: 'Not unarchived', message: e.message || 'Nothing was changed.' });
+      load();
+    } finally { setBusy(''); }
+  }
+
   async function rename(keep, duplicate) {
     const newName = await promptDialog({
       title: `Rename duplicate "${duplicate.name}"`,
@@ -74,7 +93,7 @@ export default function CompanyDedupe({ req, user, workspaces, onChanged }) {
       <div className="panel-heading">
         <div>
           <div className="section-overline">DUPLICATE COMPANIES</div>
-          <h2>Same name, more than one workspace</h2>
+          <h2>{data.groups?.length ? 'Same name, more than one workspace' : 'Archived workspaces'}</h2>
           <p>Keep one copy. An empty duplicate can be archived (nothing is deleted); a copy with records can be renamed so its data is preserved.</p>
         </div>
       </div>
@@ -117,6 +136,9 @@ export default function CompanyDedupe({ req, user, workspaces, onChanged }) {
                 <small>Archived {String(company.archivedAt || '').slice(0, 10)} · preserved in backups, hidden from the switcher</small>
               </span>
               <span className="status-pill draft">Archived</span>
+              <button className="row-action" disabled={!!busy} onClick={() => unarchive(company)}>
+                {busy === company.id + 'unarchive' ? 'Unarchiving…' : 'Unarchive'}
+              </button>
             </div>
           ))}
         </div>

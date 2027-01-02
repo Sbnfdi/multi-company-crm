@@ -204,16 +204,32 @@ function deleteOrder(tables, meta) {
   return { order: [...order, ...cycle], cycle };
 }
 
-async function ownedCompanies(userId) {
-  const [owned, total] = await Promise.all([
+// Archived companies are hidden from backup/reset/restore by default:
+// they are preserved in the database and the owner can unarchive them
+// (Companies & branches) before backing them up. includeArchived is an
+// explicit opt-in for export only.
+async function ownedCompanies(userId, { includeArchived = false } = {}) {
+  const [owned, archived, total] = await Promise.all([
     db.execute({
       sql: `SELECT c.id, c.name, c.slug FROM memberships m JOIN companies c ON c.id = m.company_id
-        WHERE m.user_id = ? AND m.role = 'owner' AND m.is_active = 1 ORDER BY c.name`,
+        WHERE m.user_id = ? AND m.role = 'owner' AND m.is_active = 1
+          ${includeArchived ? '' : 'AND c.archived_at IS NULL'} ORDER BY c.name`,
+      args: [userId],
+    }),
+    db.execute({
+      sql: `SELECT c.id, c.name, c.archived_at FROM memberships m JOIN companies c ON c.id = m.company_id
+        WHERE m.user_id = ? AND m.role = 'owner' AND m.is_active = 1
+          AND c.archived_at IS NOT NULL ORDER BY c.name`,
       args: [userId],
     }),
     db.execute('SELECT COUNT(*) AS n FROM companies'),
   ]);
-  return { companies: owned.rows.map(plainRow), excludedCompanyCount: Math.max(0, Number(total.rows[0].n) - owned.rows.length) };
+  return {
+    companies: owned.rows.map(plainRow),
+    archivedCompanies: archived.rows.map(plainRow),
+    archivedCompanyCount: archived.rows.length,
+    excludedCompanyCount: Math.max(0, Number(total.rows[0].n) - owned.rows.length - (includeArchived ? 0 : archived.rows.length)),
+  };
 }
 
 async function scopedCounts(meta, ownedIds) {
@@ -283,13 +299,13 @@ export function registerBackup(app, { auth, permit }) {
 
   app.get('/api/backup/preview', ...ownerOnly, async (req, res) => {
     try {
-      const [{ companies, excludedCompanyCount }, meta] = await Promise.all([ownedCompanies(req.identity.sub), tableMeta()]);
+      const [{ companies, excludedCompanyCount, archivedCompanies, archivedCompanyCount }, meta] = await Promise.all([ownedCompanies(req.identity.sub), tableMeta()]);
       const ownedIds = companies.map(c => c.id);
       const { preserved, zeroed, unclassified } = classify(meta);
       const counts = await scopedCounts(meta, ownedIds);
       const last = await lastBackupAt(req.identity.sub, ownedIds);
       res.json({
-        companies, excludedCompanyCount, counts,
+        companies, excludedCompanyCount, archivedCompanies, archivedCompanyCount, counts,
         preservedTables: preserved, zeroedTables: zeroed, unclassifiedTables: unclassified,
         unscopableTables: Object.entries(counts).filter(([, n]) => n === null).map(([t]) => t),
         totalRowsToZero: zeroed.reduce((a, t) => a + (counts[t] || 0), 0),
@@ -302,8 +318,9 @@ export function registerBackup(app, { auth, permit }) {
 
   app.post('/api/backup/export', ...ownerOnly, async (req, res) => {
     try {
-      const [{ companies, excludedCompanyCount }, meta, me] = await Promise.all([
-        ownedCompanies(req.identity.sub), tableMeta(),
+      const includeArchived = req.body?.includeArchived === true;
+      const [{ companies, excludedCompanyCount, archivedCompanyCount }, meta, me] = await Promise.all([
+        ownedCompanies(req.identity.sub, { includeArchived }), tableMeta(),
         db.execute({ sql: 'SELECT id,email,username,name FROM users WHERE id = ?', args: [req.identity.sub] }),
       ]);
       const ownedIds = companies.map(c => c.id);
@@ -327,7 +344,7 @@ export function registerBackup(app, { auth, permit }) {
         format: 'fieldnote-backup', version: 1, exportedAt,
         exportedBy: me.rows[0] ? plainRow(me.rows[0]) : { id: req.identity.sub },
         schemaVersion: SCHEMA_VERSION,
-        companies, excludedCompanyCount,
+        companies, excludedCompanyCount, archivedCompanyCount, includeArchived,
         tableCounts, totalRows: Object.values(tableCounts).reduce((a, n) => a + n, 0),
         preservedTables: preserved, zeroedTables: zeroed, unclassifiedTables: unclassified,
         excludedTables, redactedColumns,

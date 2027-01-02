@@ -191,6 +191,27 @@ try {
   const deadToken = await req('/api/workspaces', { token: inDup.data.token });
   check('archived workspace token no longer authenticates', deadToken.status === 401, JSON.stringify(deadToken).slice(0, 200));
 
+  // Archived: hidden from backup by default, switch blocked with code,
+  // unarchive owner-only (clash refused, unique name restores access).
+  check('switch archived carries ARCHIVED_COMPANY code', switchArchived.data.code === 'ARCHIVED_COMPANY', JSON.stringify(switchArchived));
+  const backupPreview = await req('/api/backup/preview', { token: O });
+  check('backup preview excludes archived by default',
+    backupPreview.status === 200 && !backupPreview.data.companies.some(c => c.id === emptyDupId)
+      && backupPreview.data.archivedCompanyCount >= 2,
+    JSON.stringify(backupPreview.data.companies));
+  const unarchiveClash = await req('/api/workspaces/duplicates/unarchive', { method: 'POST', token: O, body: { companyId: emptyDupId } });
+  check('unarchive into duplicate name refused', unarchiveClash.status === 409, JSON.stringify(unarchiveClash));
+  const soloId = await seedLegacyDuplicate('Solo Archived Co');
+  await raw.execute({ sql: 'UPDATE companies SET archived_at = CURRENT_TIMESTAMP WHERE id = ?', args: [soloId] });
+  check('archived unique copy hidden from switcher', !(await workspaces(O)).some(w => w.id === soloId));
+  const unarchiveByAdmin = await req('/api/workspaces/duplicates/unarchive', { method: 'POST', token: admin.data.token, body: { companyId: soloId } });
+  check('non-owner unarchive refused', unarchiveByAdmin.status === 403, JSON.stringify(unarchiveByAdmin));
+  const unarchived = await req('/api/workspaces/duplicates/unarchive', { method: 'POST', token: O, body: { companyId: soloId } });
+  check('owner unarchive works', unarchived.status === 200 && unarchived.data.company?.archived === false, JSON.stringify(unarchived));
+  check('unarchived copy back in switcher', (await workspaces(O)).some(w => w.id === soloId));
+  const switchSolo = await req('/api/workspaces/switch', { method: 'POST', token: O, body: { companyId: soloId } });
+  check('switch into unarchived copy works', switchSolo.status === 200, JSON.stringify(switchSolo).slice(0, 200));
+
   raw.close();
 } catch (e) {
   check('harness completed without exception', false, e.stack || e.message);
