@@ -200,6 +200,7 @@ export function InstallmentPlanPanel({ req, money, date, invoice, canEdit, canMa
                 idempotencyKey: 'qist-' + (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2)),
               }),
             });
+            onChanged?.({ invoiceId: invoice.id, amountCents: Math.round(round2(payForm.amount) * 100), pending: r.pending, status: r.pending > 0 ? 'partial' : 'paid' });
             return `Payment recorded — allocated to qist ${r.allocations.map(a => `#${a.seq}`).join(', ') || 'plan'}; invoice pending ${money(r.pending, plan.currency)}.`;
           });
         }}>

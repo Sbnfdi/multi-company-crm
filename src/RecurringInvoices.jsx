@@ -126,7 +126,7 @@ export default function RecurringInvoices({ req, contacts, products, money, date
         <h2>{sourceInvoice ? `Make ${sourceInvoice.number} recurring` : editing ? `Edit ${editing.number}` : 'New recurring schedule'}</h2>
         <p>{sourceInvoice
           ? 'Copies the customer, line items, discount and WhatsApp number from this invoice.'
-          : 'Invoices generate automatically (daily job + when Invoices opens). VAT/ZATCA, stock and the payment countdown apply like a normal invoice.'}</p>
+          : 'Invoices generate automatically (daily job + when Invoices opens). VAT/ZATCA, stock and the reminder countdown apply like a normal invoice. Payment due after (days) sets each invoice payment due date; the reminder countdown is set in Settings.'}</p>
       </div></div>
       <div className="ops-form">
         <input placeholder="Title (e.g. Monthly rent)" value={form.title} onChange={e => set('title', e.target.value)} />
@@ -159,7 +159,7 @@ export default function RecurringInvoices({ req, contacts, products, money, date
         <label>First invoice <input type="date" value={form.startDate} onChange={e => set('startDate', e.target.value)} /></label>
         <label>End date (optional) <input type="date" value={form.endDate} onChange={e => set('endDate', e.target.value)} /></label>
         <input type="number" min="1" placeholder="Stop after N invoices (optional)" value={form.maxOccurrences} onChange={e => set('maxOccurrences', e.target.value)} />
-        <label>Due after (days) <input type="number" min="0" max="365" value={form.dueDays} onChange={e => set('dueDays', e.target.value)} /></label>
+        <label>Payment due after (days) <input type="number" min="0" max="365" value={form.dueDays} onChange={e => set('dueDays', e.target.value)} /></label>
         <input placeholder="Customer WhatsApp (snapshot)" value={form.customerPhone} onChange={e => set('customerPhone', e.target.value)} inputMode="tel" />
         <input placeholder="Customer email (snapshot)" value={form.customerEmail} onChange={e => set('customerEmail', e.target.value)} inputMode="email" />
         <label className="recurring-check"><input type="checkbox" checked={form.autoSend} onChange={e => set('autoSend', e.target.checked)} /> Auto-send each invoice</label>

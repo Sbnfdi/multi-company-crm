@@ -186,7 +186,7 @@ export default function TeamManagement({ req, user, t = x => x }) {
           )}
         </div>
       ))}
-      {!members.length && !msg && <p className="ops-empty">Loading team members…</p>}
+      {!members.length && !msg && <div className="list-skeleton" aria-label="Loading team members"><i /><i /><i /></div>}
       <CredentialSlip slip={slip} onClose={() => setSlip(null)} />
     </section>
   );

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bell, Camera, Check, Download, FileText, Printer, X } from 'lucide-react';
 import { DrawerPanel } from './MoneyActions.jsx';
+import { formatRiyadhDateTime, riyadhDateKey } from './riyadh-time.js';
 
 export async function downloadAuthed(token, path, filename) {
   const r = await fetch(path, { headers: { Authorization: `Bearer ${token}` } });
@@ -73,9 +74,12 @@ export function Operations({ req, data, money, token, user, refresh, onNavigate 
       reminders: '/api/invoices/reminders/list', reservations: '/api/inventory/reservations', lowStock: '/api/inventory/low-stock',
       drawer: '/api/pos/drawer/current', audit: '/api/audit-log', vatSummary: '/api/reports/vat-summary', qualityActions: '/api/quality/actions',
       maintenanceHistory: '/api/maintenance/history', queue: '/api/delivery-queue', costLayers: '/api/inventory/cost-layers' };
-    const out = {};
-    await Promise.all(Object.entries(paths).map(async ([k, p]) => { try { out[k] = await req(p); } catch { out[k] = {}; } }));
-    setState(out);
+    // Paint each section as its endpoint lands - never gate the whole
+    // screen (or flash empty sections) on the slowest of 13 requests.
+    await Promise.all(Object.entries(paths).map(async ([k, p]) => {
+      try { const d = await req(p); setState(prev => ({ ...prev, [k]: d })); }
+      catch { setState(prev => ({ ...prev, [k]: {} })); }
+    }));
   }, [req]);
   useEffect(() => { load(); }, [load]);
   async function act(label, fn) { try { const r = await fn(); setMsg(`${label}: done`); await load(); refresh?.(); return r; } catch (e) { setMsg(`${label}: ${e.message}`); } }
@@ -90,7 +94,7 @@ export function Operations({ req, data, money, token, user, refresh, onNavigate 
     <Section title="Notifications" sub="Assignments, follow-ups due and approval requests for you.">
       {(state.notifications?.notifications || []).slice(0, 8).map(n => <Row key={n.id} main={n.title} sub={n.body || n.kind}
         actions={!n.read_at && <button className="row-action" onClick={() => act('Mark read', () => post(`/api/notifications/${n.id}/read`))}>Mark read</button>} />)}
-      {!state.notifications?.notifications?.length && <p className="bell-empty">No notifications.</p>}
+      {!state.notifications ? <div className="list-skeleton" aria-label="Loading notifications"><i /><i /></div> : !state.notifications?.notifications?.length && <p className="bell-empty">No notifications.</p>}
     </Section>
     <Section title="Assign work" sub="Assign a contact, opportunity or follow-up to a team member.">
       <div className="ops-form">
@@ -139,7 +143,7 @@ export function Operations({ req, data, money, token, user, refresh, onNavigate 
       {receipt && <div className="print-area" style={{ marginTop: 16 }}>
         <b>{receipt.settings.sellerLegalName || receipt.settings.displayName}</b>
         {receipt.invoice.seller_vat_number && <div><small>VAT No. / الرقم الضريبي: {receipt.invoice.seller_vat_number}</small></div>}
-        <div><small>{receipt.invoice.number} · {receipt.invoice.created_at ? new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Riyadh', dateStyle: 'medium', timeStyle: 'short' }).format(new Date(String(receipt.invoice.created_at).replace(' ', 'T') + (String(receipt.invoice.created_at).endsWith('Z') ? '' : 'Z'))) + ' (Riyadh)' : ''}</small></div>
+        <div><small>{receipt.invoice.number} · {formatRiyadhDateTime(receipt.invoice.created_at)}</small></div>
         {receipt.invoice.status === 'void' && <Row main="VOID — nothing to collect" />}
         {receipt.lines.map((l, i) => <Row key={i} main={`${l.description} × ${Number(l.quantity)}`}
           sub={`net ${money(l.line_total)} · VAT ${money(l.tax_amount || 0)}`} value={money(Number(l.line_total) + Number(l.tax_amount || 0))} />)}
@@ -153,7 +157,7 @@ export function Operations({ req, data, money, token, user, refresh, onNavigate 
         <Row main="Total" value={money(receipt.invoice.total)} />
         {receipt.invoice.status !== 'void' && Number(receipt.paymentSummary?.pending ?? (Number(receipt.invoice.total) - Number(receipt.invoice.paid) - Number(receipt.invoice.credited || 0))) > 0 && <>
           <Row main="UNPAID" />
-          {receipt.invoice.payment_deadline && <Row main="Please pay by" value={String(receipt.invoice.payment_deadline).slice(0, 10)} />}
+          {(receipt.invoice.due_date || receipt.invoice.payment_deadline) && <Row main="Please pay by (payment due)" value={receipt.invoice.due_date || riyadhDateKey(receipt.invoice.payment_deadline)} />}
         </>}
         {receipt.invoice.zatca_qr_image && <div style={{ display: 'flex', gap: 16, alignItems: 'center' }}>
           <img src={receipt.invoice.zatca_qr_image} alt="ZATCA QR code" width="110" height="110" />

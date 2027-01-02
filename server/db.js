@@ -2,6 +2,7 @@ import { createClient } from '@libsql/client';
 import 'dotenv/config';
 import fs from 'node:fs';
 import path from 'node:path';
+import { normalizeCompanyName } from './company-dedupe.js';
 
 const url = process.env.TURSO_DATABASE_URL || 'file:./data/crm.db';
 if (process.env.VERCEL && url.startsWith('file:')) throw new Error('Vercel requires TURSO_DATABASE_URL and TURSO_AUTH_TOKEN for persistent data.');
@@ -15,7 +16,7 @@ export const db = createClient({ url, authToken: process.env.TURSO_AUTH_TOKEN ||
 // take several seconds and intermittently blow the function time limit
 // (Vercel then returns an HTML error page, and the app shows "Failed to
 // fetch" / "returned a web page instead of API JSON").
-export const SCHEMA_VERSION = 'schema_init_v17';
+export const SCHEMA_VERSION = 'schema_init_v19';
 
 export async function initializeDatabase() {
   try {
@@ -573,6 +574,11 @@ async function runSchemaMigrations() {
     `CREATE INDEX IF NOT EXISTS idx_zatca_doc_company ON zatca_documents(company_id,status,created_at DESC)`,
     `CREATE INDEX IF NOT EXISTS idx_zatca_doc_queue ON zatca_documents(company_id,status,next_retry_at)`,
   ], 'write');
+  // Phase 5: CSID certificate expiry (readiness warnings). Additive.
+  for (const name of ['compliance_csid_expires_at','production_csid_expires_at']) {
+    const info = new Set((await db.execute('PRAGMA table_info(zatca_phase2_settings)')).rows.map(r => r.name));
+    if (!info.has(name)) await db.execute(`ALTER TABLE zatca_phase2_settings ADD COLUMN ${name} TEXT NOT NULL DEFAULT ''`);
+  }
 
   // Contact relationship fields: city, address and shop name on leads/
   // customers. Idempotent ADD COLUMN-if-missing, safe on production.
@@ -649,4 +655,43 @@ async function runSchemaMigrations() {
   ], 'write');
   try { await db.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_reviews_employee_period ON performance_reviews(company_id,employee_id,lower(trim(period)))`); }
   catch { console.error('performance_reviews: duplicate employee+period rows exist; unique index skipped'); }
+
+  // Phase 1 duplicate companies: companies gain a normalised name_key and
+  // archive stamps; company_name_guards(owner_id, name_key) is the race
+  // backstop inserted in the same batch as company creation, so one owner
+  // can never create two active companies with the same normalised name.
+  // Backfill: name_key for every company; a guard for each active owner
+  // membership, oldest company first — legacy duplicates keep a guard on
+  // the oldest copy only and are resolved via /api/workspaces/duplicates.
+  const companyColumns=[['companies','name_key',"TEXT NOT NULL DEFAULT ''"],['companies','archived_at','TEXT'],['companies','archived_by','TEXT']];
+  for (const [table,name,type] of companyColumns){const info=new Set((await db.execute(`PRAGMA table_info(${table})`)).rows.map(r=>r.name));if(!info.has(name))await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);}
+  await db.execute(`CREATE TABLE IF NOT EXISTS company_name_guards (owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, name_key TEXT NOT NULL, company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(owner_id,name_key))`);
+  const allCompanies=await db.execute('SELECT id,name,name_key,archived_at FROM companies ORDER BY created_at,id');
+  for (const c of allCompanies.rows){
+    const key=normalizeCompanyName(c.name);
+    if(c.name_key!==key)await db.execute({sql:'UPDATE companies SET name_key=? WHERE id=?',args:[key,c.id]});
+    if(c.archived_at||!key)continue;
+    const owners=await db.execute({sql:"SELECT user_id FROM memberships WHERE company_id=? AND role='owner' AND is_active=1",args:[c.id]});
+    for (const o of owners.rows)
+      await db.execute({sql:'INSERT OR IGNORE INTO company_name_guards(owner_id,name_key,company_id) VALUES(?,?,?)',args:[o.user_id,key,c.id]});
+  }
+
+  // Phase 4 delivery reliability: claim/lease columns on delivery_queue
+  // (status stays pending_provider/sent/failed for compatibility; a live
+  // claim_token+claimed_at lease is what stops two workers sending the
+  // same row, next_attempt_at carries retry backoff, dead_letter_at marks
+  // a failed row that exhausted retries / hit a permanent error and can
+  // be manually requeued), an optional approved WhatsApp template per
+  // company, and cron_runs so every scheduled run persists its outcome
+  // (stale/missing runs are visible in Settings instead of silent).
+  const phase4Columns=[['delivery_queue','claim_token','TEXT'],['delivery_queue','claimed_at','TEXT'],
+    ['delivery_queue','next_attempt_at','TEXT'],['delivery_queue','dead_letter_at','TEXT'],
+    ['integration_settings','whatsapp_template_name',"TEXT NOT NULL DEFAULT ''"],
+    ['integration_settings','whatsapp_template_language',"TEXT NOT NULL DEFAULT ''"]];
+  for (const [table,name,type] of phase4Columns){const info=new Set((await db.execute(`PRAGMA table_info(${table})`)).rows.map(r=>r.name));if(!info.has(name))await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);}
+  await db.batch([
+    `CREATE INDEX IF NOT EXISTS idx_delivery_due ON delivery_queue(status,next_attempt_at,created_at)`,
+    `CREATE TABLE IF NOT EXISTS cron_runs (id TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'running' CHECK(status IN ('running','ok','partial','failed')), started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, finished_at TEXT, summary_json TEXT NOT NULL DEFAULT '{}', error TEXT NOT NULL DEFAULT '')`,
+    `CREATE INDEX IF NOT EXISTS idx_cron_runs_started ON cron_runs(started_at DESC)`,
+  ], 'write');
 }

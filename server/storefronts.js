@@ -391,12 +391,12 @@ export function registerStorefronts(app, H) {
   // ---------- public storefront website ----------
   async function resolveSlug(slug) {
     const direct = (await db.execute({ sql: `SELECT s.*,b.name AS branch_name,c.name AS company_name FROM storefronts s
-      JOIN companies c ON c.id=s.company_id LEFT JOIN branches b ON b.id=s.branch_id
+      JOIN companies c ON c.id=s.company_id AND c.archived_at IS NULL LEFT JOIN branches b ON b.id=s.branch_id
       WHERE s.slug=? COLLATE NOCASE`, args: [slug] })).rows[0];
     if (direct) return { row: direct, redirectedFrom: null };
     const redir = (await db.execute({ sql: `SELECT s.*,b.name AS branch_name,c.name AS company_name
       FROM storefront_slug_redirects r JOIN storefronts s ON s.id=r.storefront_id
-      JOIN companies c ON c.id=s.company_id LEFT JOIN branches b ON b.id=s.branch_id
+      JOIN companies c ON c.id=s.company_id AND c.archived_at IS NULL LEFT JOIN branches b ON b.id=s.branch_id
       WHERE r.slug=? COLLATE NOCASE`, args: [slug] })).rows[0];
     return redir ? { row: redir, redirectedFrom: slug } : { row: null, redirectedFrom: null };
   }

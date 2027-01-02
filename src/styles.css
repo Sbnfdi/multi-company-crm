@@ -2386,3 +2386,31 @@ table{max-width:100%}
 .drawer-history h3{margin:0 0 8px;font-size:14px}
 .report-exports{flex-wrap:wrap;gap:8px;margin-bottom:14px}
 .nav-count-skeleton{opacity:.45}
+
+/* Phase 3: headings must never break vertically (letter-by-letter /
+   word-per-line in a squeezed column). Root causes: overflow-wrap:
+   anywhere on table headings in narrow tracks, and flex heading rows
+   whose copy column could shrink to a few px beside a flex:none
+   action. Headings wrap at word boundaries only; the copy column
+   keeps a readable basis so the action wraps below it instead. */
+h1,h2,h3,h4,.section-overline,.eyebrow,.date-line,.stat-head,
+.settings-card-copy b,.graphs-head h2,.lead-stage-heading,
+.tracking-section-head h3,.doc-title b,.public-head h1,.sf-hero h1,
+.sf-section h2,.sf-why h3,.sf-steps h3{
+  word-break:normal;overflow-wrap:break-word;hyphens:none}
+.panel-heading>div,.section-head>div,.modal-heading>div,
+.workspace-heading .heading-copy,.graphs-head>div,
+.tracking-section-head>div,.settings-accordion-head>div{
+  flex:1 1 min(240px,100%);min-width:min(240px,100%)}
+.modal-heading>div{flex-basis:min(200px,calc(100% - 52px));
+  min-width:min(200px,calc(100% - 52px))}
+.doc-head>span,.inventory-head>span,.contact-head>span,
+.installment-head>span,.doc-lines th,.records-table th,.perm-table th{
+  /* break-word (not anywhere): wrap at spaces first, split a single
+     long word only when the track is narrower than the word, so a
+     heading never stacks letter-by-letter or spills sideways. */
+  word-break:normal;overflow-wrap:break-word;hyphens:none}
+@media(max-width:640px){
+  .panel-heading>div,.section-head>div,.graphs-head>div,
+  .tracking-section-head>div{flex-basis:100%;min-width:0}
+}

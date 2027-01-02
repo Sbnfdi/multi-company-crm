@@ -144,7 +144,7 @@ export function registerPhaseB(app, H) {
     const p = z.object({ asOf: z.string().date().optional() }).safeParse(req.body || {});
     const asOf = p.data?.asOf || today();
     const scope = branchClause(req.identity, 'c.');
-    const due = await db.execute({ sql: `SELECT c.*,ct.name AS contact_name,ct.email AS contact_email FROM contracts c
+    const due = await db.execute({ sql: `SELECT c.*,ct.name AS contact_name,ct.email AS contact_email,ct.email_opt_out AS contact_email_opt_out FROM contracts c
       LEFT JOIN contacts ct ON ct.id=c.contact_id AND ct.company_id=c.company_id
       WHERE c.company_id=? AND c.status='active' AND c.next_billing_date<=?${scope.sql} ORDER BY c.next_billing_date LIMIT 200`,
       args: [req.identity.companyId, asOf, ...scope.args] });
@@ -170,7 +170,9 @@ export function registerPhaseB(app, H) {
             args: [invoice.id, req.identity.companyId, c.id, period] });
           billed.push({ contractId: c.id, contractNumber: c.number, invoiceId: invoice.id, invoiceNumber: invoice.number, period });
           await audit(req.identity, 'contract_billed', 'contracts', c.id, `${c.number} period=${period} invoice=${invoice.number}`);
-          if (c.contact_email) await queueDelivery(req.identity, { channel: 'email', recipient: c.contact_email,
+          // Opt-out honoured at enqueue (and again at send time in the
+          // delivery worker): the invoice still bills, no email queues.
+          if (c.contact_email && Number(c.contact_email_opt_out || 0) !== 1) await queueDelivery(req.identity, { channel: 'email', recipient: c.contact_email,
             subject: `Invoice ${invoice.number} for ${c.title}`,
             body: `Hello ${c.contact_name || 'customer'}, invoice ${invoice.number} for your ${c.cycle} contract "${c.title}" is ready.`,
             kind: 'contract_invoice', referenceId: invoice.id, contactId: c.contact_id, dedupeKey: `contract:${c.id}:${period}` });
@@ -181,7 +183,7 @@ export function registerPhaseB(app, H) {
         args: [periodStart, c.next_billing_date, c.id, req.identity.companyId] });
     }
     // Renewal reminders (next 30 days) into notifications + queue, deduped.
-    const renewals = await db.execute({ sql: `SELECT c.*,ct.name AS contact_name,ct.email AS contact_email FROM contracts c
+    const renewals = await db.execute({ sql: `SELECT c.*,ct.name AS contact_name,ct.email AS contact_email,ct.email_opt_out AS contact_email_opt_out FROM contracts c
       LEFT JOIN contacts ct ON ct.id=c.contact_id AND ct.company_id=c.company_id
       WHERE c.company_id=? AND c.status='active' AND c.renewal_date IS NOT NULL AND c.renewal_date<=date(?,'+30 days')${scope.sql}`,
       args: [req.identity.companyId, asOf, ...scope.args] });
@@ -189,7 +191,7 @@ export function registerPhaseB(app, H) {
       await notifyRoles(req.identity.companyId, ['owner', 'admin', 'manager'], { kind: 'contract_renewal',
         title: `Contract ${c.number} renews ${c.renewal_date}`, body: c.title, linkView: 'Contracts',
         dedupeKey: `renewal:${c.id}:${c.renewal_date}`, branchId: c.branch_id });
-      if (c.contact_email) await queueDelivery(req.identity, { channel: 'email', recipient: c.contact_email,
+      if (c.contact_email && Number(c.contact_email_opt_out || 0) !== 1) await queueDelivery(req.identity, { channel: 'email', recipient: c.contact_email,
         subject: `Your contract renews on ${c.renewal_date}`,
         body: `Hello ${c.contact_name || 'customer'}, your contract "${c.title}" renews on ${c.renewal_date}.`,
         kind: 'contract_renewal', referenceId: c.id, contactId: c.contact_id, dedupeKey: `renewal:${c.id}:${c.renewal_date}` });
@@ -447,36 +449,36 @@ export function registerPhaseB(app, H) {
       const days = Number(rule.days);
       let candidates = [];
       if (rule.trigger === 'quote_unanswered') {
-        const r = await db.execute({ sql: `SELECT q.id,q.number,q.contact_id,q.branch_id,ct.name AS contact_name,ct.email,ct.phone
+        const r = await db.execute({ sql: `SELECT q.id,q.number,q.contact_id,q.branch_id,ct.name AS contact_name,ct.email,ct.phone,ct.email_opt_out,ct.sms_opt_out,ct.whatsapp_opt_out
           FROM quotes q LEFT JOIN contacts ct ON ct.id=q.contact_id AND ct.company_id=q.company_id
           WHERE q.company_id=? AND q.status='sent' AND q.updated_at<=datetime('now',?)`,
           args: [req.identity.companyId, `-${days} days`] });
         candidates = r.rows.map(x => ({ key: `quote:${x.id}`, contactId: x.contact_id, branchId: x.branch_id,
           title: `Follow up quote ${x.number}`, recipient: rule.channel === 'email' ? x.email : x.phone,
-          vars: { name: x.contact_name || 'customer', number: x.number } }));
+          optedOut: Number(x[{ email: 'email_opt_out', sms: 'sms_opt_out', whatsapp: 'whatsapp_opt_out' }[rule.channel]] || 0) === 1, vars: { name: x.contact_name || 'customer', number: x.number } }));
       } else if (rule.trigger === 'invoice_overdue') {
-        const r = await db.execute({ sql: `SELECT i.id,i.number,i.contact_id,i.branch_id,ct.name AS contact_name,ct.email,ct.phone
+        const r = await db.execute({ sql: `SELECT i.id,i.number,i.contact_id,i.branch_id,ct.name AS contact_name,ct.email,ct.phone,ct.email_opt_out,ct.sms_opt_out,ct.whatsapp_opt_out
           FROM invoices i LEFT JOIN contacts ct ON ct.id=i.contact_id AND ct.company_id=i.company_id
           WHERE i.company_id=? AND i.status IN ('unpaid','partial') AND i.due_date IS NOT NULL AND i.due_date<=date('now',?)`,
           args: [req.identity.companyId, `-${days} days`] });
         candidates = r.rows.map(x => ({ key: `invoice:${x.id}`, contactId: x.contact_id, branchId: x.branch_id,
           title: `Chase overdue invoice ${x.number}`, recipient: rule.channel === 'email' ? x.email : x.phone,
-          vars: { name: x.contact_name || 'customer', number: x.number } }));
+          optedOut: Number(x[{ email: 'email_opt_out', sms: 'sms_opt_out', whatsapp: 'whatsapp_opt_out' }[rule.channel]] || 0) === 1, vars: { name: x.contact_name || 'customer', number: x.number } }));
       } else if (rule.trigger === 'sale_completed') {
-        const r = await db.execute({ sql: `SELECT i.id,i.number,i.contact_id,i.branch_id,ct.name AS contact_name,ct.email,ct.phone
+        const r = await db.execute({ sql: `SELECT i.id,i.number,i.contact_id,i.branch_id,ct.name AS contact_name,ct.email,ct.phone,ct.email_opt_out,ct.sms_opt_out,ct.whatsapp_opt_out
           FROM invoices i LEFT JOIN contacts ct ON ct.id=i.contact_id AND ct.company_id=i.company_id
           WHERE i.company_id=? AND i.source='pos' AND i.status='paid' AND i.created_at>=datetime('now',?)`,
           args: [req.identity.companyId, `-${Math.max(days, 1)} days`] });
         candidates = r.rows.map(x => ({ key: `sale:${x.id}`, contactId: x.contact_id, branchId: x.branch_id,
           title: `Thank customer for sale ${x.number}`, recipient: rule.channel === 'email' ? x.email : x.phone,
-          vars: { name: x.contact_name || 'customer', number: x.number } }));
+          optedOut: Number(x[{ email: 'email_opt_out', sms: 'sms_opt_out', whatsapp: 'whatsapp_opt_out' }[rule.channel]] || 0) === 1, vars: { name: x.contact_name || 'customer', number: x.number } }));
       } else { // lead_idle
-        const r = await db.execute({ sql: `SELECT id,name,email,phone,branch_id FROM contacts
+        const r = await db.execute({ sql: `SELECT id,name,email,phone,branch_id,email_opt_out,sms_opt_out,whatsapp_opt_out FROM contacts
           WHERE company_id=? AND stage='lead' AND updated_at<=datetime('now',?)`,
           args: [req.identity.companyId, `-${days} days`] });
         candidates = r.rows.map(x => ({ key: `lead:${x.id}`, contactId: x.id, branchId: x.branch_id,
           title: `Re-engage idle lead ${x.name}`, recipient: rule.channel === 'email' ? x.email : x.phone,
-          vars: { name: x.name, number: '' } }));
+          optedOut: Number(x[{ email: 'email_opt_out', sms: 'sms_opt_out', whatsapp: 'whatsapp_opt_out' }[rule.channel]] || 0) === 1, vars: { name: x.name, number: '' } }));
       }
       for (const c of candidates) {
         // Idempotent: one action per (rule, trigger instance), ever.
@@ -490,13 +492,16 @@ export function registerPhaseB(app, H) {
         await notifyRoles(req.identity.companyId, ['owner', 'admin', 'manager', 'sales'], { kind: 'automation',
           title: c.title, body: `Automation: ${rule.name}`, linkView: 'Follow-ups',
           dedupeKey: `automation:${rule.id}:${c.key}`, branchId: c.branchId || null });
-        if (rule.channel !== 'none' && c.recipient) {
+        // Opt-out: task + bell still happen, the message never queues
+        // (send-time guard in the worker covers queued-before-opt-out).
+        if (rule.channel !== 'none' && c.recipient && !c.optedOut) {
           await queueDelivery(req.identity, { channel: rule.channel, recipient: c.recipient,
             subject: c.title, body: merge(rule.template || `Hello {{name}}, ${c.title}.`, c.vars),
             kind: 'automation', referenceId: rule.id, contactId: c.contactId,
             dedupeKey: `automation:${rule.id}:${c.key}` });
         }
-        actions.push({ ruleId: rule.id, triggerKey: c.key, kind: rule.trigger, title: c.title });
+        actions.push({ ruleId: rule.id, triggerKey: c.key, kind: rule.trigger, title: c.title,
+          messageQueued: rule.channel !== 'none' && !!c.recipient && !c.optedOut, optedOut: !!c.optedOut });
       }
     }
     const dueCampaigns = await db.execute({ sql: `SELECT * FROM campaigns WHERE company_id=? AND status='draft' AND scheduled_at IS NOT NULL AND scheduled_at<=datetime('now') LIMIT 50`, args: [req.identity.companyId] });
@@ -677,13 +682,19 @@ export function registerPhaseB(app, H) {
     await db.execute({ sql: `UPDATE helpdesk_tickets SET updated_at=CURRENT_TIMESTAMP${reopened ? ",status='open',resolved_at=NULL" : ''} WHERE id=? AND company_id=?`,
       args: [ticket.id, req.identity.companyId] });
     if (reopened) await audit(req.identity, 'ticket_reopened', 'helpdesk_tickets', ticket.id, `reply on ${ticket.status} ticket`);
+    let emailQueued = false, emailOptedOut = false;
     if (p.data.visibility === 'public' && ticket.contact_id) {
-      const c = await db.execute({ sql: 'SELECT email FROM contacts WHERE id=? AND company_id=?', args: [ticket.contact_id, req.identity.companyId] });
-      if (c.rows[0]?.email) await queueDelivery(req.identity, { channel: 'email', recipient: c.rows[0].email,
-        subject: `Re: ${ticket.subject} (${ticket.number})`, body: p.data.body, kind: 'ticket_reply',
-        referenceId: ticket.id, contactId: ticket.contact_id, dedupeKey: `ticket-reply:${id}` });
+      const c = await db.execute({ sql: 'SELECT email,email_opt_out FROM contacts WHERE id=? AND company_id=?', args: [ticket.contact_id, req.identity.companyId] });
+      emailOptedOut = Number(c.rows[0]?.email_opt_out || 0) === 1;
+      if (c.rows[0]?.email && !emailOptedOut) {
+        emailQueued = await queueDelivery(req.identity, { channel: 'email', recipient: c.rows[0].email,
+          subject: `Re: ${ticket.subject} (${ticket.number})`, body: p.data.body, kind: 'ticket_reply',
+          referenceId: ticket.id, contactId: ticket.contact_id, dedupeKey: `ticket-reply:${id}` });
+      }
     }
-    res.status(201).json({ reply: { id, body: p.data.body, visibility: p.data.visibility }, ticketStatus: reopened ? 'open' : ticket.status, reopened });
+    res.status(201).json({ reply: { id, body: p.data.body, visibility: p.data.visibility }, ticketStatus: reopened ? 'open' : ticket.status, reopened,
+      emailQueued, emailOptedOut,
+      ...(emailOptedOut ? { note: 'Reply saved, but no email was queued: this customer has opted out of email.' } : {}) });
   }));
   app.patch('/api/helpdesk/tickets/:id', auth, guard('helpdesk'), writers, wrap(async (req, res) => {
     const ticket = await loadTicket(req);

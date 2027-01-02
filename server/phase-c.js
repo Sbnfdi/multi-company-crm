@@ -21,6 +21,7 @@ import { sweepInstallmentReminders } from './installments.js';
 import { approvedCommissionForPayroll, markCommissionInPayroll, markPayrollCommissionPaid } from './commissions.js';
 import { getHrSettings, computeGosi, computeOvertime, maskId, employeeExpiryAlerts, sweepHrExpiryAlerts, HR_ADMIN_ROLES } from './hr-saudi.js';
 import { gatewayPublicState } from './online-payments.js';
+import { sweepZatcaQueue } from './zatca-phase2.js';
 
 const cents = n => Math.round(Number((Number(n) * 100).toFixed(6))); // 2dp money, float-safe
 const today = () => new Date().toISOString().slice(0, 10);
@@ -1071,12 +1072,36 @@ export function registerPhaseC(app, H) {
   // channel. A partially-configured company channel does NOT silently mix
   // with env values; it reports what is missing.
   const envStatus = () => ({
-    whatsapp: { connected: !!process.env.WHATSAPP_ACCESS_TOKEN, verifyTokenSet: !!process.env.WHATSAPP_VERIFY_TOKEN, appSecretSet: !!process.env.WHATSAPP_APP_SECRET },
-    email: { connected: !!(process.env.EMAIL_API_KEY && process.env.EMAIL_API_URL) },
-    sms: { connected: !!(process.env.SMS_API_KEY && process.env.SMS_API_URL) },
+    whatsapp: { connected: !!process.env.WHATSAPP_ACCESS_TOKEN, verifyTokenSet: !!process.env.WHATSAPP_VERIFY_TOKEN, appSecretSet: !!process.env.WHATSAPP_APP_SECRET, phoneNumberIdSet: !!process.env.WHATSAPP_PHONE_NUMBER_ID },
+    email: { connected: !!(process.env.EMAIL_API_KEY && process.env.EMAIL_API_URL), apiKeySet: !!process.env.EMAIL_API_KEY, apiUrlSet: !!process.env.EMAIL_API_URL, fromSet: !!process.env.EMAIL_FROM },
+    sms: { connected: !!(process.env.SMS_API_KEY && process.env.SMS_API_URL), apiKeySet: !!process.env.SMS_API_KEY, apiUrlSet: !!process.env.SMS_API_URL, senderSet: !!process.env.SMS_SENDER },
     cron: { configured: !!process.env.CRON_SECRET },
     encryptionKeySource: encryptionKeySource(),
   });
+  // Phase 4: bounded provider calls. A hung provider must never hang the
+  // queue worker / cron past the function budget: every provider fetch
+  // times out (PROVIDER_TIMEOUT_MS, default 10s) and one processQueue run
+  // stops claiming new rows after DELIVERY_PROCESS_BUDGET_MS (default
+  // 45s), reporting budgetExhausted instead of silently overrunning.
+  const clampMs = (v, dflt, lo, hi) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.min(hi, Math.max(lo, Math.round(n))) : dflt; };
+  const providerTimeoutMs = () => clampMs(process.env.PROVIDER_TIMEOUT_MS, 10000, 100, 30000);
+  const deliveryBudgetMs = () => clampMs(process.env.DELIVERY_PROCESS_BUDGET_MS, 45000, 100, 240000);
+  const deliveryMaxAttempts = () => clampMs(process.env.DELIVERY_MAX_ATTEMPTS, 5, 1, 10);
+  const deliveryRetryBaseMs = () => clampMs(process.env.DELIVERY_RETRY_BASE_MS, 60000, 10, 3600000);
+  const deliveryLeaseMs = () => clampMs(process.env.DELIVERY_LEASE_MS, 120000, 1000, 900000);
+  async function fetchWithTimeout(url, options = {}, timeoutMs = providerTimeoutMs()) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), timeoutMs);
+    try { return await fetch(url, { ...options, signal: ctl.signal }); }
+    catch (e) {
+      if (e?.name === 'AbortError') throw Object.assign(new Error(`Provider timed out after ${timeoutMs}ms`), { code: 'PROVIDER_TIMEOUT', retryable: true });
+      throw Object.assign(e, { retryable: true });
+    } finally { clearTimeout(timer); }
+  }
+  // Retryable = timeout/network/429/5xx (try again with backoff).
+  // Permanent = other 4xx (bad recipient, rejected template, auth) —
+  // retrying cannot fix it, so it dead-letters immediately for a human.
+  const isRetryableStatus = status => status === 429 || status >= 500;
   const SECRET_FIELDS = {
     whatsappAccessToken: 'whatsapp_access_token', whatsappVerifyToken: 'whatsapp_verify_token',
     whatsappAppSecret: 'whatsapp_app_secret', emailApiKey: 'email_api_key', smsApiKey: 'sms_api_key',
@@ -1110,6 +1135,7 @@ export function registerPhaseC(app, H) {
     };
     const out = {
       config: { whatsappNumber: row.whatsapp_number || '', whatsappPhoneNumberId: row.whatsapp_phone_number_id || '',
+        whatsappTemplateName: row.whatsapp_template_name || '', whatsappTemplateLanguage: row.whatsapp_template_language || '',
         emailFrom: row.email_from || '', emailFromName: row.email_from_name || '', emailApiUrl: row.email_api_url || '',
         smsSender: row.sms_sender || '', smsApiUrl: row.sms_api_url || '' },
       providers: envStatus(),
@@ -1127,33 +1153,142 @@ export function registerPhaseC(app, H) {
     };
     return out;
   }
-  // Phase 8: setup readiness with the exact missing inputs named, so
-  // the UI can warn precisely instead of a vague "not connected".
-  // Company credentials win; env credentials are the shared fallback.
-  function channelReadiness(row) {
-    const env = envStatus();
-    const waMissing = [];
-    if (!row.whatsapp_access_token_enc && !env.whatsapp.connected) waMissing.push('WhatsApp access token (company key below, or WHATSAPP_ACCESS_TOKEN env)');
-    if (row.whatsapp_access_token_enc && !row.whatsapp_phone_number_id) waMissing.push('WhatsApp phone number ID (Meta)');
-    if (!row.whatsapp_number && !env.whatsapp.connected) waMissing.push('your WhatsApp business number (+966…)');
-    const emailMissing = [];
-    if (!row.email_api_key_enc && !env.email.connected) emailMissing.push('email provider API key (company key below, or EMAIL_API_KEY + EMAIL_API_URL env)');
-    if (row.email_api_key_enc && !row.email_api_url) emailMissing.push('email provider API URL');
-    if (!row.email_from && !env.email.connected) emailMissing.push('email from address (verified domain)');
-    const smsMissing = [];
-    if (!row.sms_api_key_enc && !env.sms.connected) smsMissing.push('SMS provider API key (company key below, or SMS_API_KEY + SMS_API_URL env)');
-    if (row.sms_api_key_enc && !row.sms_api_url) smsMissing.push('SMS provider API URL');
-    if (!row.sms_sender && !env.sms.connected) smsMissing.push('approved SMS sender ID / number');
-    return {
-      whatsapp: { ready: waMissing.length === 0, missing: waMissing },
-      email: { ready: emailMissing.length === 0, missing: emailMissing },
-      sms: { ready: smsMissing.length === 0, missing: smsMissing },
-      cron: { ready: env.cron.configured,
-        missing: env.cron.configured ? [] : ['CRON_SECRET env on the server (Vercel project settings) — daily billing, reminders, renewals and queue delivery stay manual until set'] },
-      encryption: { ready: encryptionKeySource() === 'INTEGRATION_ENCRYPTION_KEY',
-        missing: encryptionKeySource() === 'INTEGRATION_ENCRYPTION_KEY' ? []
-          : ['INTEGRATION_ENCRYPTION_KEY env (16+ chars) — saved keys currently encrypt with the JWT_SECRET fallback; set it before rotating JWT_SECRET or saved keys become unreadable'] },
-    };
+  // Phase 4: ONE source of truth for "can this channel send, and if not
+  // exactly what is missing". channelGaps() is used by BOTH the readiness
+  // UI and resolveChannel() (the actual send path), so the two can never
+  // disagree again. blockers = the send path will refuse/pend;
+  // warnings = it can send, but something the company should fix
+  // (identity fields, no approved WhatsApp template, webhook gaps).
+  // missing = blockers + warnings (back-compatible field for the UI).
+  function providerContract(channel, apiUrl) {
+    let host = '';
+    try { host = new URL(apiUrl || '').hostname.toLowerCase(); } catch { /* generic */ }
+    if (channel === 'email') {
+      if (host === 'api.resend.com') return { name: 'Resend', detail: 'Resend adapter: POST {from, to[], subject, text}, Bearer API key.' };
+      if (host === 'api.sendgrid.com') return { name: 'SendGrid', detail: 'SendGrid adapter: POST /v3/mail/send personalizations/from/content, Bearer API key.' };
+      if (host.endsWith('api.mailgun.net')) return { name: 'Mailgun', detail: 'Mailgun adapter: form-encoded from/to/subject/text, Basic api:<key>.' };
+      return { name: 'generic', detail: 'Generic email contract: POST JSON {from, fromName, to, subject, text} with Authorization: Bearer <API key>; reply 2xx JSON {id} (or {messageId}). Other providers (e.g. a raw Resend/SendGrid/Mailgun URL) are auto-detected by host; anything else must implement this contract or sit behind a small relay that does.' };
+    }
+    if (channel === 'sms') {
+      if (host === 'api.twilio.com') return { name: 'Twilio', detail: 'Twilio adapter: form-encoded From/To/Body; save the API key as <AccountSID>:<AuthToken>.' };
+      return { name: 'generic', detail: 'Generic SMS contract: POST JSON {from, to, text} with Authorization: Bearer <API key>; reply 2xx JSON {id} (or {messageId}). A Twilio Messages URL is auto-detected; anything else must implement this contract or sit behind a small relay that does.' };
+    }
+    return { name: 'Meta WhatsApp Cloud API', detail: 'Meta Graph API text message, or the approved template below when one is configured.' };
+  }
+  function channelGaps(row, channel) {
+    const blockers = [], warnings = [];
+    const decryptOr = col => decryptSecret(row.company_id, col, row[`${col}_enc`]);
+    if (channel === 'whatsapp') {
+      if (!row.whatsapp_number) warnings.push('your WhatsApp business number (+966…) — customers see it and replies route by phone number ID');
+      if (!row.whatsapp_template_name)
+        warnings.push('no approved WhatsApp template configured — free-form text only delivers inside Meta\'s 24-hour customer-service window; outside it Meta may reject the message. Add an approved template name below to send template messages instead');
+      else if (!row.whatsapp_template_language)
+        warnings.push('WhatsApp template language not set — defaulting to en_US; set it to the template\'s approved language code');
+      const phoneNumberId = row.whatsapp_phone_number_id || process.env.WHATSAPP_PHONE_NUMBER_ID || '';
+      if (row.whatsapp_access_token_enc) {
+        const token = decryptOr('whatsapp_access_token');
+        if (!token) blockers.push('saved WhatsApp access token could not be decrypted (encryption key changed?) — re-enter it in Settings → Integrations');
+        if (!phoneNumberId) blockers.push('WhatsApp phone number ID (Meta)');
+        if (!blockers.length) return { blockers, warnings, cred: { source: 'company', token, phoneNumberId } };
+      } else if (process.env.WHATSAPP_ACCESS_TOKEN) {
+        if (!phoneNumberId) blockers.push('WhatsApp phone number ID (Meta, or WHATSAPP_PHONE_NUMBER_ID env) — the shared WHATSAPP_ACCESS_TOKEN alone cannot send');
+        if (!blockers.length) return { blockers, warnings, cred: { source: 'env', token: process.env.WHATSAPP_ACCESS_TOKEN, phoneNumberId } };
+      } else {
+        blockers.push('WhatsApp access token (company key below, or WHATSAPP_ACCESS_TOKEN env)');
+        if (!phoneNumberId) blockers.push('WhatsApp phone number ID (Meta)');
+      }
+      return { blockers, warnings, cred: null };
+    }
+    const isEmail = channel === 'email';
+    const keyCol = isEmail ? 'email_api_key' : 'sms_api_key';
+    const url = (isEmail ? row.email_api_url : row.sms_api_url) || '';
+    const label = isEmail ? 'Email' : 'SMS';
+    const envKey = isEmail ? process.env.EMAIL_API_KEY : process.env.SMS_API_KEY;
+    const envUrl = isEmail ? process.env.EMAIL_API_URL : process.env.SMS_API_URL;
+    const envKeyName = isEmail ? 'EMAIL_API_KEY' : 'SMS_API_KEY';
+    const envUrlName = isEmail ? 'EMAIL_API_URL' : 'SMS_API_URL';
+    if (isEmail && !row.email_from && !process.env.EMAIL_FROM)
+      warnings.push('email from address (verified domain, or EMAIL_FROM env) — many providers reject or spam-folder mail without it');
+    if (!isEmail && !row.sms_sender && !process.env.SMS_SENDER)
+      warnings.push('approved SMS sender ID / number (or SMS_SENDER env) — many providers reject messages without it');
+    if (row[`${keyCol}_enc`]) {
+      const apiKey = decryptOr(keyCol);
+      if (!apiKey) blockers.push(`saved ${label} API key could not be decrypted (encryption key changed?) — re-enter it in Settings → Integrations`);
+      if (!url) blockers.push(`${label.toLowerCase()} provider API URL`);
+      if (!blockers.length) return { blockers, warnings, cred: { source: 'company', apiKey, apiUrl: url } };
+    } else if (envKey && envUrl) {
+      return { blockers, warnings, cred: { source: 'env', apiKey: envKey, apiUrl: envUrl } };
+    } else if (envKey || envUrl) {
+      // Partial env fallback: name the exact missing variable.
+      if (!envKey) blockers.push(`${envKeyName} env (the shared ${label} fallback has ${envUrlName} set but no key) — or save a company ${label} API key + URL below`);
+      if (!envUrl) blockers.push(`${envUrlName} env (the shared ${label} fallback has ${envKeyName} set but no URL) — or save a company ${label} API key + URL below`);
+    } else {
+      blockers.push(`${label.toLowerCase()} provider API key (company key below, or ${envKeyName} + ${envUrlName} env)`);
+      if (!url) blockers.push(`${label.toLowerCase()} provider API URL`);
+    }
+    return { blockers, warnings, cred: null };
+  }
+  // Inbound WhatsApp webhook readiness (separate from outbound sending):
+  // verification needs a verify token, signature checks need the app
+  // secret; decrypt failures are named, never silently treated as unset.
+  function webhookGaps(row) {
+    const blockers = [], warnings = [];
+    if (row.whatsapp_verify_token_enc) {
+      if (!decryptSecret(row.company_id, 'whatsapp_verify_token', row.whatsapp_verify_token_enc))
+        blockers.push('saved WhatsApp webhook verify token could not be decrypted (encryption key changed?) — re-enter it');
+    } else if (!process.env.WHATSAPP_VERIFY_TOKEN)
+      blockers.push('WhatsApp webhook verify token (choose one below and enter the same in Meta, or WHATSAPP_VERIFY_TOKEN env) — Meta cannot verify the webhook without it');
+    if (row.whatsapp_app_secret_enc) {
+      if (!decryptSecret(row.company_id, 'whatsapp_app_secret', row.whatsapp_app_secret_enc))
+        blockers.push('saved WhatsApp app secret could not be decrypted (encryption key changed?) — re-enter it; incoming messages are rejected until then');
+    } else if (!process.env.WHATSAPP_APP_SECRET)
+      warnings.push('WhatsApp app secret (Meta app settings, or WHATSAPP_APP_SECRET env) — without it incoming messages for your number are rejected (fail-closed), so replies will not reach the Inbox');
+    return { ready: blockers.length === 0 && warnings.length === 0, blockers, warnings, missing: [...blockers, ...warnings] };
+  }
+  async function lastCronRun() {
+    try {
+      const r = await db.execute({ sql: 'SELECT id,status,started_at,finished_at,error FROM cron_runs ORDER BY started_at DESC LIMIT 1' });
+      return r.rows[0] || null;
+    } catch { return null; } // pre-migration DB: treat as never run
+  }
+  function cronReadiness(last) {
+    const configured = !!process.env.CRON_SECRET;
+    if (!configured) return { ready: false, configured, stale: false, lastRun: last,
+      blockers: ['CRON_SECRET env on the server (Vercel project settings) — daily billing, reminders, renewals and queue delivery stay manual until set'],
+      warnings: [], missing: ['CRON_SECRET env on the server (Vercel project settings) — daily billing, reminders, renewals and queue delivery stay manual until set'] };
+    const warnings = [], blockers = [];
+    let stale = false;
+    if (!last) {
+      stale = true;
+      blockers.push('no automatic daily-task (cron) run has been recorded yet — CRON_SECRET is set, but the scheduler (Vercel Cron / external cron calling POST /api/jobs/run) has not called in, or has not succeeded');
+    } else {
+      const startedMs = Date.parse(String(last.started_at).replace(' ', 'T') + (String(last.started_at).endsWith('Z') ? '' : 'Z'));
+      const ageMs = Date.now() - startedMs;
+      if (last.status === 'running' && ageMs > 15 * 60000) { stale = true; blockers.push(`last cron run started ${last.started_at} and never finished (stuck/killed) — check the scheduler and server logs`); }
+      else if (ageMs > 36 * 3600000) { stale = true; blockers.push(`last cron run was ${last.started_at} (over 36 hours ago; it should run daily) — the scheduler may be stopped or failing`); }
+      if (last.status === 'failed') blockers.push(`last cron run failed${last.error ? `: ${String(last.error).slice(0, 200)}` : ''}`);
+      else if (last.status === 'partial') warnings.push('last cron run finished with some jobs failing or messages still pending — see its recorded outcome; manual Process delivery queue / run-billing can catch up');
+    }
+    return { ready: blockers.length === 0, configured, stale, lastRun: last, blockers, warnings, missing: [...blockers, ...warnings] };
+  }
+  // Phase 8 readiness, now mirroring resolveChannel exactly (Phase 4).
+  function channelReadiness(row, cronLast = null) {
+    const out = {};
+    for (const channel of ['whatsapp', 'email', 'sms']) {
+      const g = channelGaps(row, channel);
+      const apiUrl = g.cred?.apiUrl || (channel === 'email' ? row.email_api_url : channel === 'sms' ? row.sms_api_url : '');
+      out[channel] = { ready: g.blockers.length === 0, blockers: g.blockers, warnings: g.warnings,
+        missing: [...g.blockers, ...g.warnings], source: g.cred?.source || 'none',
+        providerContract: providerContract(channel, apiUrl) };
+    }
+    out.whatsappWebhook = webhookGaps(row);
+    out.cron = cronReadiness(cronLast);
+    out.encryption = { ready: encryptionKeySource() === 'INTEGRATION_ENCRYPTION_KEY',
+      blockers: [], warnings: encryptionKeySource() === 'INTEGRATION_ENCRYPTION_KEY' ? []
+        : ['INTEGRATION_ENCRYPTION_KEY env (16+ chars) — saved keys currently encrypt with the JWT_SECRET fallback; set it before rotating JWT_SECRET or saved keys become unreadable'],
+      missing: encryptionKeySource() === 'INTEGRATION_ENCRYPTION_KEY' ? []
+        : ['INTEGRATION_ENCRYPTION_KEY env (16+ chars) — saved keys currently encrypt with the JWT_SECRET fallback; set it before rotating JWT_SECRET or saved keys become unreadable'] };
+    return out;
   }
   app.get('/api/integrations', auth, guard('integrations'), perm('integrations', 'view'), wrap(async (req, res) => {
     const row = await integrationRow(req.identity.companyId);
@@ -1162,7 +1297,7 @@ export function registerPhaseC(app, H) {
     // the module see config + provider connection state, never hints.
     res.json({ ...publicIntegrations({ company_id: req.identity.companyId, ...row },
       { includeCredentials: ['owner', 'admin'].includes(req.identity.role) }),
-      queue: counts.rows, readiness: channelReadiness(row) });
+      queue: counts.rows, readiness: channelReadiness({ company_id: req.identity.companyId, ...row }, await lastCronRun()) });
   }));
   const providerUrl = z.string().trim().max(500).refine(v => {
     if (!v) return true;
@@ -1172,6 +1307,8 @@ export function registerPhaseC(app, H) {
   app.put('/api/integrations', auth, guard('integrations'), permit('owner', 'admin'), credRateLimit(30), wrap(async (req, res) => {
     const d = parse(z.object({ whatsappNumber: z.string().trim().max(40).optional(),
       whatsappPhoneNumberId: z.string().trim().max(80).optional(),
+      whatsappTemplateName: z.string().trim().max(120).regex(/^[a-z0-9_]*$/, 'Template name is the Meta-approved name: lowercase letters, numbers and underscores.').optional(),
+      whatsappTemplateLanguage: z.string().trim().max(20).optional(),
       emailFrom: z.union([z.string().trim().email().max(254), z.literal('')]).optional(),
       emailFromName: z.string().trim().max(120).optional(), emailApiUrl: providerUrl.optional(),
       smsSender: z.string().trim().max(40).optional(), smsApiUrl: providerUrl.optional(),
@@ -1192,6 +1329,8 @@ export function registerPhaseC(app, H) {
     const values = {
       whatsapp_number: d.whatsappNumber ?? cur.whatsapp_number ?? '',
       whatsapp_phone_number_id: nextPhoneId,
+      whatsapp_template_name: d.whatsappTemplateName ?? cur.whatsapp_template_name ?? '',
+      whatsapp_template_language: d.whatsappTemplateLanguage ?? cur.whatsapp_template_language ?? '',
       email_from: d.emailFrom ?? cur.email_from ?? '',
       email_from_name: d.emailFromName ?? cur.email_from_name ?? '',
       email_api_url: d.emailApiUrl ?? cur.email_api_url ?? '',
@@ -1240,36 +1379,20 @@ export function registerPhaseC(app, H) {
   }));
   // Resolve the credentials a send for this company+channel should use.
   // Company credentials first; env only when the company saved none.
+  // Phase 4: this is channelGaps() verbatim — readiness and sending share
+  // the exact same missing-input list, including decrypt failures.
   function resolveChannel(row, channel) {
-    const decryptOr = col => decryptSecret(row.company_id, col, row[`${col}_enc`]);
-    const reentry = { pending: true, reason: 'Saved credentials could not be decrypted (encryption key changed?). Re-enter them in Settings → Integrations.' };
-    if (channel === 'whatsapp') {
-      if (row.whatsapp_access_token_enc) {
-        const token = decryptOr('whatsapp_access_token');
-        if (!token) return reentry;
-        if (!row.whatsapp_phone_number_id) return { pending: true, reason: 'WhatsApp access token saved, but the phone number ID is missing in Settings → Integrations.' };
-        return { source: 'company', token, phoneNumberId: row.whatsapp_phone_number_id };
-      }
-      if (process.env.WHATSAPP_ACCESS_TOKEN && row.whatsapp_phone_number_id)
-        return { source: 'env', token: process.env.WHATSAPP_ACCESS_TOKEN, phoneNumberId: row.whatsapp_phone_number_id };
-      return { pending: true, reason: 'WhatsApp not connected. Add your company WhatsApp number, phone number ID and access token in Settings → Integrations.' };
-    }
-    const isEmail = channel === 'email';
-    const keyCol = isEmail ? 'email_api_key' : 'sms_api_key';
-    const url = isEmail ? row.email_api_url : row.sms_api_url;
-    const label = isEmail ? 'Email' : 'SMS';
-    if (row[`${keyCol}_enc`]) {
-      const apiKey = decryptOr(keyCol);
-      if (!apiKey) return reentry;
-      if (!url) return { pending: true, reason: `${label} API key saved, but the provider API URL is missing in Settings → Integrations.` };
-      return { source: 'company', apiKey, apiUrl: url };
-    }
-    const envKey = isEmail ? process.env.EMAIL_API_KEY : process.env.SMS_API_KEY;
-    const envUrl = isEmail ? process.env.EMAIL_API_URL : process.env.SMS_API_URL;
-    if (envKey && envUrl) return { source: 'env', apiKey: envKey, apiUrl: envUrl };
-    return { pending: true, reason: `${label} not connected. Add your company ${label.toLowerCase()} provider API URL and key in Settings → Integrations.` };
+    const g = channelGaps(row, channel);
+    if (g.cred) return g.cred;
+    const label = channel === 'whatsapp' ? 'WhatsApp' : channel === 'email' ? 'Email' : 'SMS';
+    return { pending: true, blockers: g.blockers, warnings: g.warnings,
+      reason: `${label} not ready — still needed: ${g.blockers.join('; ')}. Add it in Settings → Integrations.` };
   }
   const scrub = (text, secret) => String(text || '').split(secret || '\0').join('[redacted]').slice(0, 500);
+  async function providerJson(r) {
+    const text = await r.text().catch(() => '');
+    try { return JSON.parse(text); } catch { return text ? { message: text.slice(0, 300) } : {}; }
+  }
   async function sendViaProvider(companyId, row) {
     // Auth tokens are sealed in the queue body (phase-a issueToken); decrypt
     // in memory only, for this send. A body that cannot be unsealed fails
@@ -1281,71 +1404,184 @@ export function registerPhaseC(app, H) {
         if (!plain) { failed = true; return ''; }
         return plain;
       });
-      if (failed) return { failed: true, error: 'Sealed message could not be decrypted (encryption key changed?). Ask the user to request a new link.' };
+      if (failed) return { failed: true, retryable: false, error: 'Sealed message could not be decrypted (encryption key changed?). Ask the user to request a new link.' };
       row = { ...row, body: unsealed };
     }
-    const cfg = { company_id: companyId, ...(await integrationRow(companyId)) };
+    const cfg = { company_id: companyId, ...(companyId ? await integrationRow(companyId) : {}) };
     const cred = resolveChannel(cfg, row.channel);
     if (cred.pending) return cred;
+    const fail = (status, data, secret, label) => ({ failed: true, retryable: isRetryableStatus(status),
+      error: scrub(data?.error?.message || data?.message || (typeof data?.error === 'string' ? data.error : '') || `${label} API ${status}`, secret) });
     if (row.channel === 'whatsapp') {
       const base = (process.env.WHATSAPP_GRAPH_BASE_URL || 'https://graph.facebook.com').replace(/\/$/, '');
-      const r = await fetch(`${base}/v21.0/${encodeURIComponent(cred.phoneNumberId)}/messages`, {
+      const to = String(row.recipient).replace(/[^0-9]/g, '');
+      // Approved template when configured (delivers outside the 24-hour
+      // window; the message text rides as the single body parameter —
+      // the template must be approved with one {{1}} body variable).
+      // Otherwise free-form text (24-hour window only; readiness warns).
+      const payload = cfg.whatsapp_template_name
+        ? { messaging_product: 'whatsapp', to, type: 'template',
+            template: { name: cfg.whatsapp_template_name,
+              language: { code: cfg.whatsapp_template_language || 'en_US' },
+              components: [{ type: 'body', parameters: [{ type: 'text',
+                text: String(row.body || row.subject || 'Notification').replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').slice(0, 1024) }] }] } }
+        : { messaging_product: 'whatsapp', to, type: 'text', text: { body: row.body } };
+      const r = await fetchWithTimeout(`${base}/v21.0/${encodeURIComponent(cred.phoneNumberId)}/messages`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cred.token}` },
-        body: JSON.stringify({ messaging_product: 'whatsapp', to: String(row.recipient).replace(/[^0-9]/g, ''), type: 'text', text: { body: row.body } }) });
-      const data = await r.json().catch(() => ({}));
-      if (!r.ok) return { failed: true, error: scrub(data?.error?.message || `WhatsApp API ${r.status}`, cred.token) };
+        body: JSON.stringify(payload) });
+      const data = await providerJson(r);
+      if (!r.ok) return fail(r.status, data, cred.token, 'WhatsApp');
       return { sent: true, providerMessageId: data?.messages?.[0]?.id || '' };
     }
     if (row.channel === 'email') {
-      const r = await fetch(cred.apiUrl, { method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cred.apiKey}` },
-        body: JSON.stringify({ from: cfg.email_from || undefined, fromName: cfg.email_from_name || undefined, to: row.recipient, subject: row.subject, text: row.body }) });
-      const data = await r.json().catch(() => ({}));
-      if (!r.ok) return { failed: true, error: scrub(data?.message || data?.error || `Email API ${r.status}`, cred.apiKey) };
-      return { sent: true, providerMessageId: data?.id || data?.messageId || '' };
+      const from = cfg.email_from || process.env.EMAIL_FROM || undefined;
+      const fromName = cfg.email_from_name || undefined;
+      const contract = providerContract('email', cred.apiUrl).name;
+      let req;
+      if (contract === 'Resend') req = { headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cred.apiKey}`, 'Idempotency-Key': row.id },
+        body: JSON.stringify({ from: fromName && from ? `${fromName} <${from}>` : from, to: [row.recipient], subject: row.subject, text: row.body }) };
+      else if (contract === 'SendGrid') req = { headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cred.apiKey}` },
+        body: JSON.stringify({ personalizations: [{ to: [{ email: row.recipient }] }], from: { email: from, name: fromName },
+          subject: row.subject, content: [{ type: 'text/plain', value: row.body }] }) };
+      else if (contract === 'Mailgun') req = { headers: { 'Content-Type': 'application/x-www-form-urlencoded',
+          Authorization: `Basic ${Buffer.from(`api:${cred.apiKey}`).toString('base64')}` },
+        body: new URLSearchParams({ from: fromName && from ? `${fromName} <${from}>` : (from || ''), to: row.recipient, subject: row.subject || '', text: row.body }).toString() };
+      else req = { headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cred.apiKey}`, 'X-Idempotency-Key': row.id },
+        body: JSON.stringify({ from, fromName, to: row.recipient, subject: row.subject, text: row.body }) };
+      const r = await fetchWithTimeout(cred.apiUrl, { method: 'POST', ...req });
+      const data = await providerJson(r);
+      if (!r.ok) return fail(r.status, data, cred.apiKey, 'Email');
+      return { sent: true, providerMessageId: data?.id || data?.messageId || r.headers.get('x-message-id') || '' };
     }
     if (row.channel === 'sms') {
-      const r = await fetch(cred.apiUrl, { method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cred.apiKey}` },
-        body: JSON.stringify({ from: cfg.sms_sender || undefined, to: row.recipient, text: row.body }) });
-      const data = await r.json().catch(() => ({}));
-      if (!r.ok) return { failed: true, error: scrub(data?.message || data?.error || `SMS API ${r.status}`, cred.apiKey) };
-      return { sent: true, providerMessageId: data?.id || data?.messageId || '' };
+      const from = cfg.sms_sender || process.env.SMS_SENDER || undefined;
+      const contract = providerContract('sms', cred.apiUrl).name;
+      let req;
+      if (contract === 'Twilio') {
+        const sep = cred.apiKey.indexOf(':');
+        const basic = sep > 0 ? cred.apiKey : `:${cred.apiKey}`;
+        req = { headers: { 'Content-Type': 'application/x-www-form-urlencoded',
+            Authorization: `Basic ${Buffer.from(basic).toString('base64')}` },
+          body: new URLSearchParams({ From: from || '', To: row.recipient, Body: row.body }).toString() };
+      } else req = { headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cred.apiKey}`, 'X-Idempotency-Key': row.id },
+        body: JSON.stringify({ from, to: row.recipient, text: row.body }) };
+      const r = await fetchWithTimeout(cred.apiUrl, { method: 'POST', ...req });
+      const data = await providerJson(r);
+      if (!r.ok) return fail(r.status, data, cred.apiKey, 'SMS');
+      return { sent: true, providerMessageId: data?.id || data?.messageId || data?.sid || '' };
     }
-    return { failed: true, error: `Unknown channel ${row.channel}` };
+    return { failed: true, retryable: false, error: `Unknown channel ${row.channel}` };
   }
-  async function processQueue(companyId = null, limit = 100, onlyId = null) {
-    const rows = await db.execute({ sql: `SELECT * FROM delivery_queue WHERE status='pending_provider'${companyId ? ' AND company_id=?' : ''}${onlyId ? ' AND id=?' : ''} ORDER BY created_at LIMIT ?`,
-      args: [...(companyId ? [companyId] : []), ...(onlyId ? [onlyId] : []), limit] });
-    const result = { examined: rows.rows.length, sent: 0, failed: 0, pending: 0, reasons: {}, outcomes: {} };
+  // Kinds that must still deliver to an opted-out contact: account-access
+  // and explicitly requested links/test sends. Everything else (campaigns,
+  // automation, contract invoices/renewals, helpdesk replies, reminders)
+  // honours the contact's per-channel opt-out at SEND time too, so a
+  // message queued before the opt-out still never goes out.
+  const OPT_OUT_EXEMPT_KINDS = new Set(['password_reset', 'email_verify', 'integration_test', 'portal_link', 'signature_request']);
+  async function processQueue(companyId = null, limit = 100, onlyId = null, { force = false } = {}) {
+    const nowIso = new Date().toISOString();
+    const dueClause = (force || onlyId) ? '' : ` AND (next_attempt_at IS NULL OR next_attempt_at<=?)`;
+    const rows = await db.execute({ sql: `SELECT * FROM delivery_queue WHERE status='pending_provider'${companyId ? ' AND company_id=?' : ''}${onlyId ? ' AND id=?' : ''}${dueClause}
+        AND (claim_token IS NULL OR claimed_at IS NULL OR claimed_at<=?) ORDER BY created_at LIMIT ?`,
+      args: [...(companyId ? [companyId] : []), ...(onlyId ? [onlyId] : []),
+        ...((force || onlyId) ? [] : [nowIso]),
+        new Date(Date.now() - deliveryLeaseMs()).toISOString(), Math.max(1, Math.min(500, limit))] });
+    const result = { examined: rows.rows.length, sent: 0, failed: 0, pending: 0, retried: 0,
+      deadLetter: 0, optedOut: 0, skippedClaimed: 0, budgetExhausted: false, reasons: {}, outcomes: {} };
+    const deadline = Date.now() + deliveryBudgetMs();
+    const redactBody = `body=CASE WHEN kind IN ('password_reset','email_verify') THEN '[auth token delivery ended — body redacted]' ELSE body END`;
     for (const row of rows.rows) {
+      if (Date.now() >= deadline) { result.budgetExhausted = true; break; }
+      // Atomic claim/lease: exactly one worker wins this row, even when
+      // cron + manual process + test-send race. Losers skip it — the
+      // same message can never be sent twice by concurrent workers.
+      const claimToken = randomUUID();
+      const claim = await db.execute({ sql: `UPDATE delivery_queue SET claim_token=?,claimed_at=?
+          WHERE id=? AND status='pending_provider'
+            AND (claim_token IS NULL OR claimed_at IS NULL OR claimed_at<=?)`,
+        args: [claimToken, new Date().toISOString(), row.id,
+          new Date(Date.now() - deliveryLeaseMs()).toISOString()] });
+      if (!claim.rowsAffected) { result.skippedClaimed++; result.outcomes[row.id] = { status: 'claimed_elsewhere' }; continue; }
+      const finish = async (sql, args) => db.execute({ sql: `${sql} WHERE id=? AND claim_token=?`, args: [...args, row.id, claimToken] });
       if (!row.recipient) {
-        await db.execute({ sql: "UPDATE delivery_queue SET status='failed',attempts=attempts+1,last_error='No recipient' WHERE id=?", args: [row.id] });
-        result.failed++; result.outcomes[row.id] = { status: 'failed', error: 'No recipient' }; continue;
+        await finish(`UPDATE delivery_queue SET status='failed',attempts=attempts+1,last_error='No recipient',dead_letter_at=CURRENT_TIMESTAMP,claim_token=NULL,claimed_at=NULL,next_attempt_at=NULL`, []);
+        result.failed++; result.deadLetter++; result.outcomes[row.id] = { status: 'dead_letter', error: 'No recipient' }; continue;
+      }
+      if (row.contact_id && row.company_id && !OPT_OUT_EXEMPT_KINDS.has(row.kind)) {
+        const optCol = { email: 'email_opt_out', sms: 'sms_opt_out', whatsapp: 'whatsapp_opt_out' }[row.channel];
+        const contact = optCol ? (await db.execute({ sql: `SELECT ${optCol} AS opted FROM contacts WHERE id=? AND company_id=?`,
+          args: [row.contact_id, row.company_id] })).rows[0] : null;
+        if (contact && Number(contact.opted) === 1) {
+          await finish(`UPDATE delivery_queue SET status='failed',last_error=?,claim_token=NULL,claimed_at=NULL,next_attempt_at=NULL`, [`Recipient has opted out of ${row.channel} messages — not sent.`]);
+          result.optedOut++; result.outcomes[row.id] = { status: 'opted_out', error: `Recipient has opted out of ${row.channel} messages — not sent.` }; continue;
+        }
       }
       let outcome;
       try { outcome = await sendViaProvider(row.company_id, row); }
-      catch (e) { outcome = { failed: true, error: String(e.message || e).slice(0, 300) }; }
+      catch (e) { outcome = { failed: true, retryable: e.retryable !== false, error: String(e.message || e).slice(0, 300) }; }
       if (outcome.sent) {
-        await db.execute({ sql: "UPDATE delivery_queue SET status='sent',attempts=attempts+1,sent_at=CURRENT_TIMESTAMP,provider_message_id=?,last_error='',body=CASE WHEN kind IN ('password_reset','email_verify') THEN '[auth token sent — body redacted]' ELSE body END WHERE id=?",
-          args: [outcome.providerMessageId || '', row.id] });
+        await finish(`UPDATE delivery_queue SET status='sent',attempts=attempts+1,sent_at=CURRENT_TIMESTAMP,provider_message_id=?,last_error='',claim_token=NULL,claimed_at=NULL,next_attempt_at=NULL,dead_letter_at=NULL,${redactBody}`,
+          [outcome.providerMessageId || '']);
         result.sent++; result.outcomes[row.id] = { status: 'sent', providerMessageId: outcome.providerMessageId || '' };
       } else if (outcome.pending) {
-        await db.execute({ sql: 'UPDATE delivery_queue SET last_error=? WHERE id=?', args: [String(outcome.reason || '').slice(0, 500), row.id] });
+        // Not configured yet: no attempt burned, brief backoff so cron
+        // does not hammer; a manual Process (force) retries immediately
+        // after the admin fixes the setup.
+        const next = new Date(Date.now() + 5 * 60000).toISOString();
+        await finish(`UPDATE delivery_queue SET last_error=?,claim_token=NULL,claimed_at=NULL,next_attempt_at=?`,
+          [String(outcome.reason || '').slice(0, 500), next]);
         result.pending++; result.reasons[row.channel] = outcome.reason;
-        result.outcomes[row.id] = { status: 'pending_provider', error: outcome.reason };
+        result.outcomes[row.id] = { status: 'pending_provider', error: outcome.reason, nextAttemptAt: next };
       } else {
-        await db.execute({ sql: "UPDATE delivery_queue SET status='failed',attempts=attempts+1,last_error=?,body=CASE WHEN kind IN ('password_reset','email_verify') THEN '[auth token delivery failed — body redacted]' ELSE body END WHERE id=?",
-          args: [String(outcome.error || 'Send failed').slice(0, 500), row.id] });
-        result.failed++; result.outcomes[row.id] = { status: 'failed', error: outcome.error || 'Send failed' };
+        const attempts = Number(row.attempts || 0) + 1;
+        const error = String(outcome.error || 'Send failed').slice(0, 500);
+        if (outcome.retryable && attempts < deliveryMaxAttempts()) {
+          const backoff = Math.min(3600000, deliveryRetryBaseMs() * 2 ** (attempts - 1));
+          const next = new Date(Date.now() + backoff + Math.floor(Math.random() * backoff * 0.1)).toISOString();
+          await finish(`UPDATE delivery_queue SET attempts=?,last_error=?,claim_token=NULL,claimed_at=NULL,next_attempt_at=?`,
+            [attempts, error, next]);
+          result.retried++; result.pending++;
+          result.outcomes[row.id] = { status: 'retry_scheduled', error, attempts, nextAttemptAt: next };
+        } else {
+          await finish(`UPDATE delivery_queue SET status='failed',attempts=?,last_error=?,dead_letter_at=CURRENT_TIMESTAMP,claim_token=NULL,claimed_at=NULL,next_attempt_at=NULL,${redactBody}`,
+            [attempts, error]);
+          result.failed++; result.deadLetter++;
+          result.outcomes[row.id] = { status: 'dead_letter', error, attempts };
+        }
       }
     }
     return result;
   }
   app.post('/api/integrations/process-queue', auth, guard('integrations'), permit('owner', 'admin', 'manager'), wrap(async (req, res) => {
-    const { outcomes, ...result } = await processQueue(req.identity.companyId);
+    // Manual processing is an explicit admin action: it retries rows
+    // that are waiting out a backoff/pending pause (force), unless the
+    // caller opts out. Cron never forces — it respects next_attempt_at.
+    const force = req.body?.force !== false;
+    const { outcomes, ...result } = await processQueue(req.identity.companyId, 100, null, { force });
     await audit(req.identity, 'delivery_queue_processed', 'delivery_queue', req.identity.companyId, JSON.stringify(result));
-    res.json({ ok: true, ...result, providers: envStatus() });
+    res.json({ ok: result.failed === 0, ...result, providers: envStatus() });
+  }));
+  // Dead-letter requeue: a failed row (retries exhausted / permanent
+  // provider error / no recipient) goes back to pending with a fresh
+  // attempt budget once a human has fixed the cause. Opted-out rows are
+  // refused — requeueing must never override a contact's opt-out (the
+  // send-time guard would block it again anyway).
+  const requeueSql = `UPDATE delivery_queue SET status='pending_provider',attempts=0,last_error='',claim_token=NULL,claimed_at=NULL,next_attempt_at=NULL,dead_letter_at=NULL`;
+  app.post('/api/integrations/queue/:id/requeue', auth, guard('integrations'), permit('owner', 'admin', 'manager'), wrap(async (req, res) => {
+    const row = (await db.execute({ sql: 'SELECT id,status,last_error FROM delivery_queue WHERE id=? AND company_id=?',
+      args: [req.params.id, req.identity.companyId] })).rows[0];
+    if (!row) return res.status(404).json({ error: 'Queued message not found.' });
+    if (row.status !== 'failed') return res.status(409).json({ error: `Only a failed (dead-letter) message can be requeued; this one is ${row.status}.` });
+    if (/opted out/i.test(row.last_error || '')) return res.status(409).json({ error: 'This recipient opted out — the message cannot be requeued unless they opt back in and a new message is created.' });
+    const r = await db.execute({ sql: `${requeueSql} WHERE id=? AND company_id=? AND status='failed'`, args: [row.id, req.identity.companyId] });
+    await audit(req.identity, 'delivery_requeued', 'delivery_queue', row.id, '');
+    res.json({ ok: true, requeued: r.rowsAffected });
+  }));
+  app.post('/api/integrations/queue/requeue-failed', auth, guard('integrations'), permit('owner', 'admin', 'manager'), wrap(async (req, res) => {
+    const r = await db.execute({ sql: `${requeueSql} WHERE company_id=? AND status='failed' AND last_error NOT LIKE '%opted out%'`,
+      args: [req.identity.companyId] });
+    await audit(req.identity, 'delivery_requeued', 'delivery_queue', req.identity.companyId, `bulk=${r.rowsAffected}`);
+    res.json({ ok: true, requeued: r.rowsAffected });
   }));
   // Test connection per channel (owner/admin). WhatsApp does a read-only
   // phone-number lookup; email/SMS validate completeness. A test message is
@@ -1362,23 +1598,29 @@ export function registerPhaseC(app, H) {
     const checks = [];
     if (channel === 'whatsapp') {
       checks.push({ name: 'WhatsApp number', ok: !!cfg.whatsapp_number, detail: cfg.whatsapp_number || 'not set' });
-      checks.push({ name: 'Phone number ID', ok: !!cfg.whatsapp_phone_number_id, detail: cfg.whatsapp_phone_number_id || 'not set' });
+      checks.push({ name: 'Phone number ID', ok: !!(cfg.whatsapp_phone_number_id || process.env.WHATSAPP_PHONE_NUMBER_ID), detail: cfg.whatsapp_phone_number_id || (process.env.WHATSAPP_PHONE_NUMBER_ID ? 'from server env' : 'not set') });
+      checks.push({ name: 'Approved template (outside 24-hour window)', ok: !!cfg.whatsapp_template_name,
+        detail: cfg.whatsapp_template_name ? `${cfg.whatsapp_template_name} (${cfg.whatsapp_template_language || 'en_US'})` : 'not set — free-form text only inside Meta 24-hour window' });
+      const wh = webhookGaps(cfg);
+      checks.push({ name: 'Webhook (incoming replies)', ok: wh.ready, detail: wh.ready ? 'verify token + app secret set' : wh.missing.join('; ') });
     } else if (channel === 'email') {
-      checks.push({ name: 'From address', ok: !!cfg.email_from, detail: cfg.email_from || 'not set' });
+      checks.push({ name: 'From address', ok: !!(cfg.email_from || process.env.EMAIL_FROM), detail: cfg.email_from || (process.env.EMAIL_FROM ? 'from server env' : 'not set') });
       checks.push({ name: 'Provider API URL', ok: !!(cred.apiUrl || cfg.email_api_url), detail: cred.apiUrl || cfg.email_api_url || 'not set' });
     } else {
-      checks.push({ name: 'SMS sender', ok: !!cfg.sms_sender, detail: cfg.sms_sender || 'not set' });
+      checks.push({ name: 'SMS sender', ok: !!(cfg.sms_sender || process.env.SMS_SENDER), detail: cfg.sms_sender || (process.env.SMS_SENDER ? 'from server env' : 'not set') });
       checks.push({ name: 'Provider API URL', ok: !!(cred.apiUrl || cfg.sms_api_url), detail: cred.apiUrl || cfg.sms_api_url || 'not set' });
     }
-    if (cred.pending) return res.json({ ok: false, channel, source: 'none', checks, message: cred.reason });
+    const contract = providerContract(channel, cred.apiUrl || cfg.email_api_url || cfg.sms_api_url || '');
+    checks.push({ name: 'Provider contract', ok: true, detail: contract.detail });
+    if (cred.pending) return res.json({ ok: false, channel, source: 'none', checks, message: cred.reason, blockers: cred.blockers, warnings: cred.warnings });
     checks.push({ name: 'Credentials', ok: true, detail: cred.source === 'company' ? 'your company credentials' : 'shared server (env) credentials' });
     let message = `${channel === 'whatsapp' ? 'WhatsApp' : channel === 'email' ? 'Email' : 'SMS'} configuration looks complete (${cred.source} credentials).`;
     if (channel === 'whatsapp' && !d.recipient) {
       try {
         const base = (process.env.WHATSAPP_GRAPH_BASE_URL || 'https://graph.facebook.com').replace(/\/$/, '');
-        const r = await fetch(`${base}/v21.0/${encodeURIComponent(cred.phoneNumberId)}?fields=display_phone_number,verified_name`,
+        const r = await fetchWithTimeout(`${base}/v21.0/${encodeURIComponent(cred.phoneNumberId)}?fields=display_phone_number,verified_name`,
           { headers: { Authorization: `Bearer ${cred.token}` } });
-        const data = await r.json().catch(() => ({}));
+        const data = await providerJson(r);
         if (r.ok) { checks.push({ name: 'Meta phone-number lookup', ok: true, detail: data.display_phone_number || data.verified_name || 'verified' });
           message = `WhatsApp connected: Meta verified ${data.display_phone_number || 'your number'}${data.verified_name ? ` (${data.verified_name})` : ''}.`; }
         else { checks.push({ name: 'Meta phone-number lookup', ok: false, detail: scrub(data?.error?.message || `WhatsApp API ${r.status}`, cred.token) });
@@ -1507,16 +1749,37 @@ export function registerPhaseC(app, H) {
     const provided = String(req.headers['x-cron-secret'] || req.headers.authorization?.replace(/^Bearer\s+/i, '') || '');
     const a = Buffer.from(provided), b = Buffer.from(process.env.CRON_SECRET);
     if (a.length !== b.length || !timingSafeEqual(a, b)) return res.status(403).json({ error: 'Invalid cron secret.' });
+    // Phase 4: every run is persisted (cron_runs) and overlapping runs
+    // are refused — a second scheduler/manual trigger while one is
+    // running gets an honest 409 instead of double-running jobs. A
+    // 'running' row older than 15 minutes is treated as killed/stale
+    // and no longer blocks (readiness flags it until the next run).
+    const runId = randomUUID();
+    const claimed = await db.execute({ sql: `INSERT INTO cron_runs(id,status,started_at)
+        SELECT ?, 'running', CURRENT_TIMESTAMP
+        WHERE NOT EXISTS (SELECT 1 FROM cron_runs WHERE status='running' AND started_at > datetime('now','-15 minutes'))`,
+      args: [runId] }).catch(() => ({ rowsAffected: 1 })); // pre-migration DB: run unrecorded rather than not at all
+    if (!claimed.rowsAffected)
+      return res.status(409).json({ ok: false, status: 'already_running', error: 'A scheduled-jobs run is already in progress. Wait for it to finish instead of starting another.' });
+    try {
     const origin = `${req.headers['x-forwarded-proto'] || req.protocol}://${req.headers.host}`;
-    const companies = await db.execute({ sql: `SELECT c.id,(SELECT m.user_id FROM memberships m WHERE m.company_id=c.id AND m.role='owner' LIMIT 1) AS owner_id FROM companies c` });
-    const summary = { companies: 0, billing: [], automation: [], queue: null, slaNotified: 0, renewalsNotified: 0, paymentReminders: [], recurringInvoices: [], expiryAlerts: [], installmentReminders: [], hrExpiryAlerts: [] };
+    const companies = await db.execute({ sql: `SELECT c.id,m.user_id AS owner_id,u.token_version AS owner_token_version
+        FROM companies c
+        LEFT JOIN memberships m ON m.company_id=c.id AND m.role='owner' AND m.is_active=1
+        LEFT JOIN users u ON u.id=m.user_id
+        WHERE c.archived_at IS NULL` });
+    const summary = { companies: 0, billing: [], automation: [], queue: null, slaNotified: 0, renewalsNotified: 0, paymentReminders: [], recurringInvoices: [], expiryAlerts: [], installmentReminders: [], hrExpiryAlerts: [], zatcaQueue: [] };
     for (const company of companies.rows) {
       if (!company.owner_id) continue;
       summary.companies++;
-      const token = tokenFor(company.owner_id, company.id, 'owner');
+      // Carry the owner's current token_version: a cron token minted
+      // with tv=0 401s for every owner who ever changed password, which
+      // silently killed their billing/automation (masked by ok:true).
+      const token = tokenFor(company.owner_id, company.id, 'owner', null, company.owner_token_version);
       for (const [path, key] of [['/api/contracts/run-billing', 'billing'], ['/api/automation/run', 'automation']]) {
         try {
-          const r = await fetch(origin + path, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: '{}' });
+          const r = await fetchWithTimeout(origin + path, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: '{}' },
+            clampMs(process.env.CRON_SUBJOB_TIMEOUT_MS, 30000, 1000, 120000));
           summary[key].push({ companyId: company.id, status: r.status });
         } catch (e) { summary[key].push({ companyId: company.id, error: String(e.message || e).slice(0, 200) }); }
       }
@@ -1536,6 +1799,11 @@ export function registerPhaseC(app, H) {
       // Phase Q5: Iqama/passport/contract expiry bell alerts (90/30/7/expired, deduped).
       try { summary.hrExpiryAlerts.push({ companyId: company.id, ...(await sweepHrExpiryAlerts(company.id, { force: true })) }); }
       catch (e) { summary.hrExpiryAlerts.push({ companyId: company.id, error: String(e.message || e).slice(0, 200) }); }
+      // Phase 5: ZATCA Phase 2 retry queue — due pending clearance/
+      // reporting documents resubmit automatically (simplified invoices
+      // have a 24-hour reporting window); rejected ones wait for a human.
+      try { summary.zatcaQueue.push({ companyId: company.id, ...(await sweepZatcaQueue(company.id, company.owner_id)) }); }
+      catch (e) { summary.zatcaQueue.push({ companyId: company.id, error: String(e.message || e).slice(0, 200) }); }
       const overdue = await db.execute({ sql: `SELECT id,number,subject FROM helpdesk_tickets
         WHERE company_id=? AND status IN ('open','in_progress','waiting') AND sla_due_at IS NOT NULL AND sla_due_at<CURRENT_TIMESTAMP`, args: [company.id] });
       for (const t of overdue.rows) {
@@ -1551,7 +1819,35 @@ export function registerPhaseC(app, H) {
         summary.renewalsNotified++;
       }
     }
-    summary.queue = await processQueue(null);
-    res.json({ ok: true, ...summary });
+    const queueResult = await processQueue(null);
+    const { outcomes: _queueOutcomes, ...queueSummary } = queueResult;
+    summary.queue = queueSummary;
+    // Honest outcome: ok only when every sub-job succeeded and nothing
+    // is left pending/failed. A billing/automation 4xx-5xx, a sweep
+    // error, dead-lettered mail or a still-pending queue all make the
+    // run 'partial' with the reasons named — never a blanket ok:true.
+    const errors = [];
+    for (const key of ['billing', 'automation'])
+      for (const e of summary[key]) if (e.error || e.status >= 400) errors.push(`${key} company=${e.companyId} ${e.error || `HTTP ${e.status}`}`);
+    for (const key of ['recurringInvoices', 'paymentReminders', 'installmentReminders', 'expiryAlerts', 'hrExpiryAlerts', 'zatcaQueue'])
+      for (const e of summary[key]) if (e.error) errors.push(`${key} company=${e.companyId} ${e.error}`);
+    for (const e of summary.zatcaQueue) {
+      if (e.waitingPending > 0) errors.push(`zatca queue company=${e.companyId}: ${e.waitingPending} document(s) still pending ZATCA clearance/reporting`);
+      if (e.waitingRejected > 0) errors.push(`zatca queue company=${e.companyId}: ${e.waitingRejected} document(s) rejected by ZATCA and waiting for correction`);
+    }
+    if (queueSummary.failed > 0) errors.push(`delivery queue: ${queueSummary.failed} message(s) dead-lettered`);
+    if (queueSummary.pending > 0) errors.push(`delivery queue: ${queueSummary.pending} message(s) still pending (provider not ready or retry scheduled)`);
+    if (queueSummary.budgetExhausted) errors.push('delivery queue: time budget exhausted, remaining messages wait for the next run');
+    const status = errors.length ? 'partial' : 'ok';
+    summary.errors = errors;
+    await db.execute({ sql: `UPDATE cron_runs SET status=?,finished_at=CURRENT_TIMESTAMP,summary_json=?,error=? WHERE id=?`,
+      args: [status, JSON.stringify(summary).slice(0, 20000), errors.join('; ').slice(0, 1000), runId] }).catch(() => {});
+    res.json({ ok: status === 'ok', status, runId, ...summary });
+    } catch (e) {
+      await db.execute({ sql: `UPDATE cron_runs SET status='failed',finished_at=CURRENT_TIMESTAMP,error=? WHERE id=?`,
+        args: [String(e.message || e).slice(0, 1000), runId] }).catch(() => {});
+      console.error('cron run failed', e);
+      res.status(500).json({ ok: false, status: 'failed', runId, error: 'Scheduled jobs failed. The failure was recorded; check Settings → Integrations readiness and server logs.' });
+    }
   }));
 }

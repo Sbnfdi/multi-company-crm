@@ -53,8 +53,13 @@ export function paymentDeadlineFor(settings, issuedAtIso, dueDate) {
 
 const moneyText = cents => (Number(cents || 0) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-export function renderReminder(template, { customer, invoice, amountCents, paidCents = 0, totalCents = 0, currency, company, deadline, now = new Date() }) {
-  const daysOverdue = Math.max(0, Math.ceil((now.getTime() - new Date(deadline).getTime()) / 86400000));
+export function renderReminder(template, { customer, invoice, amountCents, paidCents = 0, totalCents = 0, currency, company, deadline, dueDate = null, now = new Date() }) {
+  // Customer-facing dates are the PAYMENT DUE date. The reminder
+  // countdown deadline only decides when this message fires; using it
+  // for {due_date}/days_overdue told a customer due in 14 days that
+  // they were due (and barely overdue) at the 30-day reminder.
+  const dueInstant = dueDate ? new Date(`${String(dueDate).slice(0, 10)}T23:59:59.000Z`) : new Date(deadline);
+  const daysOverdue = Math.max(0, Math.ceil((now.getTime() - dueInstant.getTime()) / 86400000));
   return String(template || DEFAULT_REMINDER_TEMPLATE)
     .replaceAll('{customer}', customer || 'customer')
     .replaceAll('{invoice}', invoice || '')
@@ -65,7 +70,7 @@ export function renderReminder(template, { customer, invoice, amountCents, paidC
     .replaceAll('{currency}', currency || '')
     .replaceAll('{company}', company || '')
     .replaceAll('{days_overdue}', String(daysOverdue))
-    .replaceAll('{due_date}', String(deadline || '').slice(0, 10));
+    .replaceAll('{due_date}', String(dueDate || deadline || '').slice(0, 10));
 }
 
 async function companyRow(companyId) {
@@ -166,7 +171,7 @@ export async function sweepInvoiceReminders(companyId, now = new Date(), { force
     const customer = inv.contact_name || 'Walk-in customer';
     const phone = normalizePhone(inv.customer_phone || inv.contact_phone || '');
     const message = renderReminder(settings.paymentReminderTemplate, {
-      customer: inv.contact_name || 'customer', invoice: inv.number, amountCents: balance, paidCents: paymentSummaryFrom(inv).paidSoFar, totalCents: Number(inv.total||0), currency: inv.currency, company: companyName, deadline, now,
+      customer: inv.contact_name || 'customer', invoice: inv.number, amountCents: balance, paidCents: paymentSummaryFrom(inv).paidSoFar, totalCents: Number(inv.total||0), currency: inv.currency, company: companyName, deadline, dueDate: inv.due_date || null, now,
     });
     const reminderId = randomUUID();
     const inserted = await db.execute({
@@ -180,7 +185,7 @@ export async function sweepInvoiceReminders(companyId, now = new Date(), { force
 
     // Inbox: a system thread the team can open, plus bell notifications.
     const threadId = randomUUID();
-    const alert = `⚠ ${customer} hasn't cleared payment for invoice ${inv.number} — Paid ${inv.currency} ${moneyText(paymentSummaryFrom(inv).paidSoFar)} of ${inv.currency} ${moneyText(Number(inv.total||0))}, Pending ${inv.currency} ${moneyText(balance)} overdue since ${String(deadline).slice(0, 10)}.`;
+    const alert = `⚠ ${customer} hasn't cleared payment for invoice ${inv.number} — Paid ${inv.currency} ${moneyText(paymentSummaryFrom(inv).paidSoFar)} of ${inv.currency} ${moneyText(Number(inv.total||0))}, Pending ${inv.currency} ${moneyText(balance)}${inv.due_date ? `, payment due ${String(inv.due_date).slice(0, 10)}` : ''} — reminder countdown ended ${String(deadline).slice(0, 10)}.`;
     await db.batch([
       { sql: `INSERT INTO inbox_threads(id,company_id,branch_id,contact_id,channel,subject,status) VALUES(?,?,?,?,'manual',?,'open')`,
         args: [threadId, companyId, inv.branch_id || null, inv.contact_id || null, `Payment overdue · ${inv.number}`] },
@@ -232,7 +237,7 @@ export function registerPhaseL(app, H) {
   const reminderRow = async (req, id) => {
     const scope = branchClause(req.identity, 'r.');
     return (await db.execute({
-      sql: `SELECT r.*, i.number AS invoice_number, i.currency, i.total, ${paidDerivedSql('i')} AS paid, ${creditedDerivedSql('i')} AS credited, i.payment_deadline, i.customer_phone,
+      sql: `SELECT r.*, i.number AS invoice_number, i.currency, i.total, ${paidDerivedSql('i')} AS paid, ${creditedDerivedSql('i')} AS credited, i.payment_deadline, i.due_date, i.customer_phone,
           c.name AS contact_name, c.phone AS contact_phone, c.whatsapp_opt_out
         FROM invoice_payment_reminders r
         JOIN invoices i ON i.id=r.invoice_id AND i.company_id=r.company_id
@@ -248,7 +253,7 @@ export function registerPhaseL(app, H) {
     pending: Math.max(0, Number(r.total) - Number(r.paid || 0) - Number(r.credited || 0)),
     balance: Math.max(0, Number(r.total) - Number(r.paid || 0) - Number(r.credited || 0)),
     paymentSummary: paymentSummaryFrom(r),
-    paymentDeadline: r.payment_deadline, cycle: Number(r.cycle), status: r.status,
+    paymentDeadline: r.payment_deadline, dueDate: r.due_date || null, cycle: Number(r.cycle), status: r.status,
     whatsappStatus: r.whatsapp_status, phone: r.phone || normalizePhone(r.customer_phone || r.contact_phone || ''),
     hasNumber: validPhone(r.phone || r.customer_phone || r.contact_phone || ''),
     message: r.message, inboxThreadId: r.inbox_thread_id, deliveryQueueId: r.delivery_queue_id,
@@ -266,7 +271,7 @@ export function registerPhaseL(app, H) {
     const search = q ? ` AND (i.number LIKE ? ESCAPE '\\' OR c.name LIKE ? ESCAPE '\\' OR i.customer_phone LIKE ?)` : '';
     const like = `%${q.replace(/[%_\\]/g, '\\$&')}%`;
     const rows = (await db.execute({
-      sql: `SELECT i.id,i.number,i.source,i.status,i.currency,i.total,${paidDerivedSql('i')} AS paid,${creditedDerivedSql('i')} AS credited,i.due_date,i.created_at,i.contact_id,
+      sql: `SELECT i.id,i.number,i.source,i.status,i.currency,i.subtotal,i.discount,i.tax,i.tax_rate_bps,i.delivery_charges,i.prices_include_vat,i.total,${paidDerivedSql('i')} AS paid,${creditedDerivedSql('i')} AS credited,i.due_date,i.created_at,i.contact_id,
           i.payment_deadline,i.customer_phone,i.payment_reminder_count,
           (SELECT r.id FROM invoice_payment_reminders r WHERE r.invoice_id=i.id AND r.status IN ('open','snoozed') ORDER BY r.cycle DESC LIMIT 1) AS reminder_id,
           (SELECT r.whatsapp_status FROM invoice_payment_reminders r WHERE r.invoice_id=i.id ORDER BY r.cycle DESC LIMIT 1) AS reminder_whatsapp_status,
@@ -300,7 +305,7 @@ export function registerPhaseL(app, H) {
     await sweepInvoiceReminders(req.identity.companyId, new Date(), { force: true }) // reminders panel always sweeps fresh; list loads are throttled.catch(e => console.error('reminder sweep failed', e));
     const scope = branchClause(req.identity, 'r.');
     const rows = (await db.execute({
-      sql: `SELECT r.*, i.number AS invoice_number, i.currency, i.total, ${paidDerivedSql('i')} AS paid, ${creditedDerivedSql('i')} AS credited, i.payment_deadline, i.customer_phone,
+      sql: `SELECT r.*, i.number AS invoice_number, i.currency, i.total, ${paidDerivedSql('i')} AS paid, ${creditedDerivedSql('i')} AS credited, i.payment_deadline, i.due_date, i.customer_phone,
           c.name AS contact_name, c.phone AS contact_phone, c.whatsapp_opt_out
         FROM invoice_payment_reminders r
         JOIN invoices i ON i.id=r.invoice_id AND i.company_id=r.company_id
@@ -399,7 +404,7 @@ export function registerPhaseL(app, H) {
     const { name: companyName, settings, integration } = await companyRow(req.identity.companyId);
     const message = p.data.message || renderReminder(settings.paymentReminderTemplate, {
       customer: inv.contact_name || 'customer', invoice: inv.number, amountCents: balance, paidCents: paymentSummaryFrom(inv).paidSoFar, totalCents: Number(inv.total||0),
-      currency: inv.currency, company: companyName, deadline: inv.payment_deadline || new Date().toISOString(),
+      currency: inv.currency, company: companyName, deadline: inv.payment_deadline || new Date().toISOString(), dueDate: inv.due_date || null,
     });
     const connected = whatsappConnected(integration);
     const waMeUrl = `https://wa.me/${phone}?text=${encodeURIComponent(message)}`;

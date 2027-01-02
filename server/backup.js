@@ -55,6 +55,11 @@ export const PRESERVED_TABLES = new Set([
   'storefront_slug_redirects', 'shifts', 'leave_types', 'automation_rules',
   'commission_rules', 'rentable_resources', 'equipment', 'document_folders',
   'wiki_pages', 'biometric_api_keys', 'schema_migrations',
+  // Duplicate-company name guards: identity structure, like memberships —
+  // a reset must never drop them or duplicates could be recreated.
+  'company_name_guards',
+  // Cron run history: operational record, not company business data.
+  'cron_runs',
 ]);
 
 export const ZEROED_TABLES = new Set([
@@ -153,6 +158,9 @@ function scopeSql(table, meta, ownedIds, seen = new Set()) {
   const marks = placeholders(ownedIds.length);
   if (table === 'companies') return { sql: `id IN (${marks})`, args: [...ownedIds] };
   if (table === 'schema_migrations') return { sql: '1=1', args: [] };
+  // Cron history is global operational data (its summaries span every
+  // company): preserved across reset, never exported to a tenant.
+  if (table === 'cron_runs') return { sql: '1=0', args: [] };
   if (table === 'users') return { sql: `id IN (SELECT user_id FROM memberships WHERE company_id IN (${marks}))`, args: [...ownedIds] };
   if (t.columnSet.has('company_id')) return { sql: `company_id IN (${marks})`, args: [...ownedIds] };
   const candidates = [];

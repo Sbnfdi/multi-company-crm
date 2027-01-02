@@ -33,7 +33,7 @@ function TargetBar({ row, money }) {
 export function CommissionSettings({ req, money, user }) {
   const canManage = MANAGERS.includes(user?.role);
   const [people, setPeople] = useState([]);
-  const [rules, setRules] = useState([]);
+  const [rules, setRules] = useState(null);
   const [msg, setMsg] = useState('');
   const [form, setForm] = useState({
     userId: '', kind: 'flat', flatRatePct: '5',
@@ -111,7 +111,7 @@ export function CommissionSettings({ req, money, user }) {
           })}>Set monthly target</button>
         </div>
       </>}
-      {rules.length ? rules.map(r => (
+      {!rules ? <div className="list-skeleton" aria-label="Loading commission rules"><i /><i /></div> : rules.length ? rules.map(r => (
         <div className="record-row" key={r.id}>
           <span className="record-main">
             <b>{r.userName} — {ruleText(r, money)}</b>
@@ -138,7 +138,7 @@ export function CommissionSettings({ req, money, user }) {
 export default function Commissions({ req, money, user, t = x => x }) {
   const canManage = MANAGERS.includes(user?.role);
   const [month, setMonth] = useState(thisMonth());
-  const [rows, setRows] = useState([]);
+  const [rows, setRows] = useState(null);
   const [payouts, setPayouts] = useState([]);
   const [msg, setMsg] = useState('');
 
@@ -170,7 +170,7 @@ export default function Commissions({ req, money, user, t = x => x }) {
           <label>Month <input type="month" value={month} onChange={e => setMonth(e.target.value || thisMonth())} /></label>
           <button className="row-action" onClick={load}>Refresh</button>
         </div>
-        {rows.length ? rows.map((r, i) => (
+        {!rows ? <div className="list-skeleton" aria-label="Loading commissions"><i /><i /><i /></div> : rows.length ? rows.map((r, i) => (
           <div className="record-row commission-row" key={r.userId}>
             <span className="pipeline-symbol">{i + 1}</span>
             <span className="record-main">

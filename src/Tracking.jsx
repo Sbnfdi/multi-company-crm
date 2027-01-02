@@ -93,7 +93,7 @@ export default function TrackingPanel({ req, products, canManage, onChanged }) {
           <button className="row-action" type="submit">Search</button>
         </form>
       </div>
-      {batches.length ? (
+      {!alerts ? <div className="list-skeleton" aria-label="Loading batches"><i /><i /><i /></div> : batches.length ? (
         <div className="records-table">
           {batches.map(b => (
             <div className="record-row" key={b.id}>

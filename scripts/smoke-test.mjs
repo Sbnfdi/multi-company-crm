@@ -4049,7 +4049,7 @@ try {
   // suite is at the auth rate limit, so no new signups here.
   const Q8 = G;
   await req('/api/company-settings', { method: 'PUT', token: Q8,
-    body: { zatcaEnabled: true, pricesIncludeVat: false, vatNumber: '300000000000003', sellerLegalName: 'Q8 Trading Co', currencyCode: 'SAR', currencySymbol: 'SAR' } });
+    body: { zatcaEnabled: true, pricesIncludeVat: false, vatNumber: '300000000000003', sellerLegalName: 'Q8 Trading Co', crNumber: '1010123456', iban: 'SA0380000000608010167519', address: 'King Fahd Road, Riyadh', currencyCode: 'SAR', currencySymbol: 'SAR' } });
   const q8Settings0 = await req('/api/zatca/settings', { token: Q8 });
   check('q8 phase1 fallback: settings label Phase 1 before onboarding, CSID not started',
     q8Settings0.status === 200 && q8Settings0.data.zatca.phase === 'phase1'

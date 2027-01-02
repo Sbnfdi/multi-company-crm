@@ -19,7 +19,12 @@
     "test:phase5": "node scripts/phase5-discoverability-test.mjs",
     "test:phase6": "node scripts/phase6-performance-test.mjs",
     "test:phase7": "node scripts/phase7-i18n-test.mjs",
-    "test:phase8": "node scripts/phase8-readiness-test.mjs"
+    "test:phase8": "node scripts/phase8-readiness-test.mjs",
+    "test:company-dedupe": "node scripts/company-dedupe-test.mjs",
+    "test:phase2-ui": "node scripts/phase2-ui-sync-test.mjs",
+    "test:phase3": "node scripts/phase3-due-pos-headings-test.mjs",
+    "test:phase4": "node scripts/phase4-delivery-test.mjs",
+    "test:phase5-zatca": "node scripts/phase5-zatca-test.mjs"
   },
   "dependencies": {
     "@libsql/client": "^0.15.15",

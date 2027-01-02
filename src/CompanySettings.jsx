@@ -16,6 +16,8 @@ import { PaymentGatewaySettings, InvoicePaymentLinkPanel } from './OnlinePayment
 import { ZatcaPhase2Settings, ZatcaInvoicePanel } from './ZatcaPhase2.jsx';
 import BackupResetPanel from './BackupReset.jsx';
 import { CreditNoteButton } from './MoneyActions.jsx';
+import { hydrateDocVat, applyInvoiceMoney } from './ui-sync.js';
+import { formatRiyadhDateTime, riyadhDateKey } from './riyadh-time.js';
 
 const LOGO_MAX_BYTES = 512 * 1024;
 const CURRENCIES = [
@@ -26,9 +28,9 @@ const DATE_FORMATS = ['DD MMM YYYY', 'DD/MM/YYYY', 'MM/DD/YYYY', 'YYYY-MM-DD'];
 const OPEN_KEY = 'fieldnote-settings-open';
 
 function ModuleToggles({ req, canEdit, onModules }) {
-  const [modules, setModules] = useState([]);
+  const [modules, setModules] = useState(null);
   const [msg, setMsg] = useState('');
-  useEffect(() => { if (req) req('/api/modules').then(d => setModules(d.modules || [])).catch(() => {}); }, [req]);
+  useEffect(() => { if (req) req('/api/modules').then(d => setModules(d.modules || [])).catch(() => setModules([])); else setModules([]); }, [req]);
   async function flip(m) {
     if (!canEdit) return;
     const next = modules.map(x => x.key === m.key ? { ...x, enabled: !x.enabled, view: !x.enabled && x.view !== false ? x.view : (!x.enabled ? true : false), edit: !x.enabled ? x.edit : false } : x);
@@ -39,7 +41,8 @@ function ModuleToggles({ req, canEdit, onModules }) {
       setMsg(`${m.label} ${m.enabled ? 'turned off — hidden from navigation and blocked in the API.' : 'turned on.'}`);
     } catch (e) { setMsg(e.message); setModules(modules); onModules?.(modules); }
   }
-  if (!modules.length) return <p className="ops-empty">Loading modules…</p>;
+  if (!modules) return <div className="list-skeleton" aria-label="Loading modules"><i /><i /><i /></div>;
+  if (!modules.length) return <p className="ops-empty">No modules available for this workspace.</p>;
   const onCount = modules.filter(m => m.enabled).length;
   return <div>
     <p className="settings-card-note">Turn on only what your company uses ({onCount} of {modules.length} on). Disabled modules disappear from navigation and their API is blocked. Settings always stays available.</p>
@@ -135,7 +138,10 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
   const previewDoc = {
     number: 'INV-00001', status: 'unpaid', currency: form.currencyCode,
     contact_name: 'Sample Customer', created_at: new Date().toISOString(),
-    due_date: new Date(Date.now() + 14 * 864e5).toISOString().slice(0, 10),
+    // Sample payment due date follows the reminder-countdown setting
+    // below (never a separate fixed 14 days), so the preview cannot
+    // show two conflicting dates.
+    due_date: riyadhDateKey(new Date(Date.now() + (form.paymentCountdownEnabled === false ? 14 * 864e5 : (form.paymentCountdownValue ?? 7) * (form.paymentCountdownUnit === 'hours' ? 360e4 : 864e5)))),
     subtotal: previewNet, discount: 0, tax: previewTax, tax_rate_bps: previewRateBps,
     total: previewNet + previewTax, paid: 0,
     seller_name: form.sellerLegalName || form.displayName, seller_vat_number: form.vatNumber || '',
@@ -170,7 +176,7 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
   );
 
   const vatRate = Number(form.zatcaRateBps ?? 1500) / 100;
-  const vatMissing = form.zatcaEnabled !== false && (!form.vatNumber || form.vatNumber.length !== 15);
+  const vatMissing = form.zatcaEnabled !== false && !/^3\d{13}3$/.test(form.vatNumber || '');
 
   const cards = [
     {
@@ -319,11 +325,11 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
                 placeholder="SA03 8000 0000 6080 1016 7519" />
             </label>
           </div>
-          {(!form.sellerLegalName || !form.crNumber || !form.address || !form.iban) && (
-            <div className="form-error">Seller details missing: {[!form.sellerLegalName && 'seller legal name', !form.crNumber && 'CR number', !form.address && 'address', !form.iban && 'IBAN'].filter(Boolean).join(', ')}. ZATCA tax invoices must show the seller legal name, VAT number, CR and address, and customers pay to the IBAN — add them here (address is under Invoice details) before issuing invoices.</div>
+          {(!form.sellerLegalName || !/^\d{10}$/.test(form.crNumber || '') || !form.address || !/^SA\d{22}$/.test(String(form.iban || '').replace(/\s+/g, ''))) && (
+            <div className="form-error">Seller details missing or invalid: {[!form.sellerLegalName && 'seller legal name', !/^\d{10}$/.test(form.crNumber || '') && 'CR number (exactly 10 digits)', !form.address && 'address', !/^SA\d{22}$/.test(String(form.iban || '').replace(/\s+/g, '')) && 'IBAN (valid Saudi IBAN, check digit included)'].filter(Boolean).join(', ')}. ZATCA tax invoices must show the seller legal name, VAT number, CR and address, and customers pay to the IBAN — add them here (address is under Invoice details) before issuing invoices.</div>
           )}
           {vatMissing && (
-            <div className="form-error">Add your 15-digit VAT registration number — ZATCA requires it on every tax invoice and inside the QR code. Invoices will still be created, but the QR will be incomplete until it is added.</div>
+            <div className="form-error">Add your VAT registration number (15 digits, starting and ending with 3) — ZATCA requires it on every tax invoice and inside the QR code. Invoices will still be created, but the QR will be incomplete until it is added.</div>
           )}
           <div className="form-two">
             <label className="work-field"><span>VAT rate %</span>
@@ -349,18 +355,18 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
       content: <ZatcaPhase2Settings req={req} user={user} />,
     },
     {
-      id: 'payments', icon: Timer, title: 'Payments & invoice countdown',
-      desc: 'Payment deadline on unpaid invoices, inbox alerts and WhatsApp reminders.',
+      id: 'payments', icon: Timer, title: 'Payments & reminder countdown',
+      desc: 'Reminder countdown on unpaid invoices, inbox alerts and WhatsApp reminders. Separate from the payment due date.',
       pill: form.paymentCountdownEnabled === false ? 'Off'
         : `${form.paymentCountdownValue ?? 7} ${form.paymentCountdownUnit || 'days'}`,
       pillTone: form.paymentCountdownEnabled === false ? '' : 'ok',
       keywords: 'payment countdown reminder overdue whatsapp unpaid deadline template repeat',
       content: formCard(<>
         {checkRow(form.paymentCountdownEnabled !== false, e => set('paymentCountdownEnabled', e.target.checked),
-          'Show a payment countdown on unpaid invoices and alert the inbox when it expires')}
+          'Show a reminder countdown on unpaid invoices and alert the inbox when it expires')}
         {form.paymentCountdownEnabled !== false && <>
           <div className="form-two">
-            <label className="work-field"><span>Countdown time</span>
+            <label className="work-field"><span>Reminder countdown time</span>
               <input type="number" min="1" max="3650" value={form.paymentCountdownValue ?? 7}
                 onChange={e => set('paymentCountdownValue', Math.max(1, Number(e.target.value || 1)))} />
             </label>
@@ -388,11 +394,11 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
                 onChange={e => set('paymentRepeatMax', Math.max(0, Number(e.target.value || 0)))} />
             </label>
           </div>
-          <p className="ops-msg" role="status" aria-live="polite">The countdown starts when the invoice is issued (or on its due date if that is later). Each invoice saves the customer WhatsApp number entered on it, so the automatic reminder goes to that same number. When time runs out unpaid, the team gets an inbox alert; if WhatsApp is connected in Integrations and the invoice has a number, the customer is messaged automatically. Changing these settings affects new invoices — use the button below to re-apply to existing unpaid invoices.</p>
+          <p className="ops-msg" role="status" aria-live="polite">Two different dates: <b>Payment due</b> is the date the customer must pay by (set on the invoice, from the customer payment terms, or the recurring schedule). <b>Reminder countdown</b> is only the internal alert timer set here — it starts when the invoice is issued and never ends before the payment due date. Example: payment due in 14 days with a 30-day reminder countdown means the customer must pay in 14 days and the team reminder fires at 30 days. Each invoice saves the customer WhatsApp number entered on it, so the automatic reminder goes to that same number. When the countdown ends unpaid, the team gets an inbox alert; if WhatsApp is connected in Integrations and the invoice has a number, the customer is messaged automatically. Changing these settings affects new invoices — use the button below to re-apply to existing unpaid invoices.</p>
           {canEdit && <button type="button" className="row-action settings-inline-action" onClick={async () => {
-            try { const d = await req('/api/payment-reminders/recalc', { method: 'POST', body: '{}' }); setSaved(true); setError(''); await alertDialog({ title: 'Countdown re-applied', message: `Countdown re-applied to ${d.updated} unpaid invoice(s).` }); }
-            catch (e) { setError(e.message || 'Could not re-apply the countdown.'); }
-          }}>Re-apply countdown to existing unpaid invoices</button>}
+            try { const d = await req('/api/payment-reminders/recalc', { method: 'POST', body: '{}' }); setSaved(true); setError(''); await alertDialog({ title: 'Reminder countdown re-applied', message: `Reminder countdown re-applied to ${d.updated} unpaid invoice(s).` }); }
+            catch (e) { setError(e.message || 'Could not re-apply the reminder countdown.'); }
+          }}>Re-apply reminder countdown to existing unpaid invoices</button>}
         </>}
       </>),
     },
@@ -523,10 +529,12 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
   );
 }
 
-export function DocumentSheet({ kind, doc, settings, t, money, date }) {
+export function DocumentSheet({ kind, doc: rawDoc, settings, t, money, date }) {
+  // Phase 2: VAT hydrates from settings/bootstrap immediately — a list
+  // row without tax fields must never flash VAT (0%) while detail loads.
+  const doc = hydrateDocVat(rawDoc, settings);
   const fmtDate = date || (s => (s ? String(s).slice(0, 10) : '—'));
-  const riyadh = doc.created_at ? new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Riyadh', dateStyle: 'medium', timeStyle: 'short' })
-    .format(new Date(String(doc.created_at).replace(' ', 'T') + (String(doc.created_at).endsWith('Z') || String(doc.created_at).includes('+') ? '' : 'Z'))) : '';
+  const riyadh = formatRiyadhDateTime(doc.created_at);
   const subtotal = doc.subtotal !== undefined && doc.subtotal !== null ? Number(doc.subtotal)
     : Math.max(0, Number(doc.total || 0) - Number(doc.tax || 0) + Number(doc.discount || 0) - Number(doc.delivery_charges || 0));
   const contact = doc.contact_name || t('Walk-in customer');
@@ -567,7 +575,7 @@ export function DocumentSheet({ kind, doc, settings, t, money, date }) {
           {doc.created_at && <small>Asia/Riyadh time</small>}</span>
         {kind === 'quote'
           ? doc.valid_until && <span><small>{t('Valid until')}</small><b>{fmtDate(doc.valid_until)}</b></span>
-          : doc.due_date && <span><small>{t('Due date')}</small><b>{fmtDate(doc.due_date)}</b></span>}
+          : doc.due_date && <span><small>{t('Payment due')}</small><b>{fmtDate(doc.due_date)}</b></span>}
       </div>
       <table className="doc-lines">
         <thead><tr>
@@ -598,13 +606,15 @@ export function DocumentSheet({ kind, doc, settings, t, money, date }) {
           <span><small>{settings.zatcaEnabled !== false ? `VAT (${(Number(doc.tax_rate_bps || 0) / 100).toFixed(2).replace(/\.00$/, '')}%) / ضريبة القيمة المضافة` : `${settings.taxLabel || 'Tax'} (${(Number(doc.tax_rate_bps || 0) / 100).toFixed(2)}%)`}</small><b>{money(doc.tax, doc.currency)}</b></span>}
         <span className="doc-total"><small>{t('Total')} ({doc.currency})</small><b>{money(doc.total, doc.currency)}</b></span>
       </div>
-      {kind === 'invoice' && settings.zatcaEnabled !== false && (
+      {kind === 'invoice' && (settings.zatcaEnabled !== false || doc.zatca_qr_image) && (
         <div className="doc-zatca" style={{ display: 'flex', gap: 16, alignItems: 'center', marginTop: 16 }}>
           {doc.zatca_qr_image
             ? <img src={doc.zatca_qr_image} alt="ZATCA QR code" width="110" height="110" />
             : <span style={{ width: 110, height: 110, border: '1px dashed #999', display: 'grid', placeItems: 'center', fontSize: 12, textAlign: 'center' }}>ZATCA QR</span>}
           <span>
-            <b>ZATCA QR code / رمز الاستجابة السريعة</b>
+            <b>{/^3\d{13}3$/.test(doc.seller_vat_number || settings.vatNumber || '')
+              ? 'ZATCA QR code / رمز الاستجابة السريعة'
+              : 'ZATCA QR INCOMPLETE — add the seller VAT number in Settings'}</b>
             <small style={{ display: 'block' }}>Scan to verify seller, VAT number, total and VAT amount. / امسح للتحقق من البائع والرقم الضريبي والإجمالي وقيمة الضريبة.</small>
             <small style={{ display: 'block' }}>VAT payable to ZATCA: {money(doc.tax, doc.currency)} — filed and paid via the ZATCA portal.</small>
             {Number(doc.prices_include_vat) === 1 && <small style={{ display: 'block' }}>Prices include VAT. / الأسعار شاملة ضريبة القيمة المضافة.</small>}
@@ -612,11 +622,11 @@ export function DocumentSheet({ kind, doc, settings, t, money, date }) {
         </div>
       )}
       {(() => { const missing = [
-          ...(settings.zatcaEnabled !== false && !/^\d{15}$/.test(doc.seller_vat_number || settings.vatNumber || '') ? ['VAT number'] : []),
-          ...(!settings.sellerLegalName ? ['seller legal name'] : []),
-          ...(!(doc.seller_cr_number || settings.crNumber) ? ['CR number'] : []),
+          ...(settings.zatcaEnabled !== false && !/^3\d{13}3$/.test(doc.seller_vat_number || settings.vatNumber || '') ? ['VAT number'] : []),
+          ...(!(doc.seller_name || settings.sellerLegalName) ? ['seller legal name'] : []),
+          ...(!/^\d{10}$/.test(doc.seller_cr_number || settings.crNumber || '') ? ['CR number'] : []),
           ...(!(doc.seller_address || settings.address) ? ['address'] : []),
-          ...(!(doc.seller_iban || settings.iban) ? ['IBAN'] : []),
+          ...(!/^SA\d{22}$/.test(String(doc.seller_iban || settings.iban || '').replace(/\s+/g, '')) ? ['IBAN'] : []),
         ]; return (doc.terms || settings.invoiceFooter || missing.length || (doc.seller_iban || settings.iban)) ? (
         <footer className="doc-foot">
           {doc.terms && <p>{t('Terms')}: {doc.terms}</p>}
@@ -651,6 +661,13 @@ export function PaymentSummarySection({ doc, money, req, canPay, onChanged, user
     if (!req || busy || busyRef.current) return;
     busyRef.current = true;
     setBusy(true); setMsg('');
+    // Phase 2: totals move optimistically on submit (rolled back on
+    // error), then the fresh server invoice replaces them exactly.
+    const amountCents = Math.round(round2(form.amount) * 100);
+    const before = current;
+    const optimistic = applyInvoiceMoney(current, { paid: sum.paidSoFar + amountCents });
+    setCurrent(optimistic);
+    onChanged?.({ invoiceId: current.id, amountCents, paid: optimistic.paid, credited: optimistic.credited, pending: optimistic.pending, status: optimistic.status, optimistic: true });
     try {
       await req(`/api/invoices/${current.id}/payments`, {
         method: 'POST',
@@ -665,8 +682,8 @@ export function PaymentSummarySection({ doc, money, req, canPay, onChanged, user
       setCurrent(fresh.invoice);
       setForm(f => ({ ...f, amount: '', reference: '', note: '' })); idemRef.current = null;
       setMsg('Payment recorded — Paid / Pending updated.');
-      onChanged?.();
-    } catch (err) { setMsg(err.message || 'Could not record the payment.'); }
+      onChanged?.({ invoiceId: current.id, amountCents, paid: fresh.invoice.paymentSummary?.paidSoFar ?? fresh.invoice.paid, credited: fresh.invoice.paymentSummary?.credited ?? fresh.invoice.credited, pending: fresh.invoice.paymentSummary?.pending, status: fresh.invoice.status });
+    } catch (err) { setCurrent(before); onChanged?.({ invoiceId: before.id, amountCents: -amountCents, paid: before.paymentSummary?.paidSoFar ?? before.paid, credited: before.paymentSummary?.credited ?? before.credited, pending: before.paymentSummary?.pending, status: before.status, rollback: true }); setMsg(err.message || 'Could not record the payment.'); }
     finally { busyRef.current = false; setBusy(false); }
   }
   return (
@@ -675,10 +692,10 @@ export function PaymentSummarySection({ doc, money, req, canPay, onChanged, user
         <div>
           <div className="section-overline">PAYMENT SUMMARY</div>
           <h3>{current.status === 'void' ? 'Void — nothing to collect' : sum.pending > 0 ? (sum.paidSoFar > 0 ? 'Partially paid' : 'Unpaid') : 'Paid in full'}</h3>
-          {sum.pending > 0 && current.payment_deadline &&
-            <p>{new Date(current.payment_deadline) < new Date()
-              ? `⚠ Payment overdue since ${String(current.payment_deadline).slice(0, 10)}`
-              : `⏳ Payment countdown ends ${String(current.payment_deadline).slice(0, 10)}`}</p>}
+          {sum.pending > 0 && <p>Payment due: {current.due_date ? String(current.due_date).slice(0, 10) : 'not set'}
+            {current.payment_deadline && (new Date(current.payment_deadline) < new Date()
+              ? ` · ⚠ Reminder countdown ended ${formatRiyadhDateTime(current.payment_deadline)}`
+              : ` · ⏳ Reminder countdown ends ${formatRiyadhDateTime(current.payment_deadline)}`)}</p>}
         </div>
         <span className={`countdown-chip ${sum.pending > 0 ? (sum.paidSoFar > 0 ? 'amber' : 'red') : 'green'}`}>
           {sum.percentSettled}% settled
@@ -818,9 +835,11 @@ export function DocumentPreview({ kind, doc, settings, t, money, date, onClose, 
           {token && current.id && <button className="quiet-action" onClick={() => downloadAuthed(token, `/api/${kind === 'quote' ? 'quotes' : 'invoices'}/${current.id}/pdf`, `${current.number}.pdf`)}><Download size={15} />PDF</button>}
           {kind === 'invoice' && req && current.id && !current._loading && ['owner', 'admin', 'manager', 'accountant'].includes(userRole) && (
             <CreditNoteButton invoice={current} req={req} money={money} className="quiet-action"
-              onChanged={async () => {
+              onChanged={async cn => {
                 try { const fresh = await req(`/api/invoices/${current.id}`, { fresh: true }); setCurrent(fresh.invoice); } catch {}
-                onChanged?.();
+                onChanged?.(cn && cn.amount !== undefined
+                  ? { invoiceId: current.id, creditedDelta: Number(cn.amount || 0), pending: cn.pending }
+                  : cn);
               }} />
           )}
           <button className="quiet-action" onClick={onClose}><X size={15} />{t('Close')}</button>
@@ -842,9 +861,12 @@ export function DocumentPreview({ kind, doc, settings, t, money, date, onClose, 
         )}
         {kind === 'invoice' && (<>
           <PaymentSummarySection doc={current} money={money} req={req} canPay={canPay} userRole={userRole}
-            onChanged={async () => {
+            onChanged={async payload => {
+              // Optimistic payloads sync the list behind the modal at
+              // once; the fresh fetch then confirms the exact figures.
+              if (payload?.optimistic || payload?.rollback) { onChanged?.(payload); return; }
               if (req) { try { const fresh = await req(`/api/invoices/${current.id}`, { fresh: true }); setCurrent(fresh.invoice); } catch {} }
-              onChanged?.();
+              onChanged?.(payload);
             }} />
           {req && current.id && !current._loading && (
             <InstallmentPlanPanel req={req} money={money} date={date} invoice={current}

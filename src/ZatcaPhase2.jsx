@@ -72,7 +72,9 @@ export function ZatcaPhase2Settings({ req, user }) {
     <p className="ops-empty">Status: <b>{STATUS_LABEL[z.csidStatus] || z.csidStatus}</b>
       {' · '}Environment: <b>{z.environment}</b> ({z.baseUrl})
       {z.productionCsidHint ? ` · Production CSID ${z.productionCsidHint}` : ''}
+      {z.productionCsidExpiresAt ? ` · CSID expires ${z.productionCsidExpiresAt.slice(0, 10)}${z.csidExpired ? ' (EXPIRED — re-onboard)' : z.csidExpiringSoon ? ' (renew soon)' : ''}` : ''}
       {z.complianceCsidHint ? ` · Compliance CSID ${z.complianceCsidHint}` : ''}
+      {z.baseUrlOverridden ? ' · API base URL overridden by server configuration (test/mock)' : ''}
       {` · Documents in chain (ICV): ${z.lastIcv}`}</p>
     {z.missingSetup.length > 0 && <p className="ops-msg" role="status" aria-live="polite">Still needed for live Phase 2: {z.missingSetup.join('; ')}.</p>}
     <ol className="ops-empty" style={{ paddingLeft: 16 }}>
@@ -101,10 +103,10 @@ export function ZatcaPhase2Settings({ req, user }) {
       {field('commonName', 'EGS common name (CSR)', 'e.g. Company EGS')}
       {field('industry', 'Industry / business category (CSR)', 'e.g. Retail')}
       {field('street', 'Seller street *', 'King Fahd Road')}
-      {field('buildingNumber', 'Seller building number *', '1234')}
+      {field('buildingNumber', 'Seller building number (4 digits) *', '1234')}
       {field('district', 'Seller district *', 'Al Olaya')}
       {field('city', 'Seller city *', 'Riyadh')}
-      {field('postalCode', 'Seller postal code *', '12212')}
+      {field('postalCode', 'Seller postal code (5 digits) *', '12212')}
       {field('countrySubentity', 'Region (optional)', 'Riyadh')}
     </div>
     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
@@ -125,7 +127,7 @@ export function ZatcaPhase2Settings({ req, user }) {
       <textarea readOnly rows={6} value={z.csrPem} style={{ width: '100%' }} /></details>}
     <div className="ops-form" style={{ marginTop: 8 }}>
       <label className="work-field"><span>2. Fatoora portal OTP (valid 1 hour, never stored)</span>
-        <input value={otp} onChange={e => setOtp(e.target.value)} placeholder="OTP from fatoora.zatca.gov.sa" autoComplete="one-time-code" /></label>
+        <input value={otp} onChange={e => setOtp(e.target.value.replace(/[^0-9]/g, '').slice(0, 6))} placeholder="6-digit OTP from fatoora.zatca.gov.sa" autoComplete="one-time-code" inputMode="numeric" /></label>
     </div>
     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
       <button className="row-action" disabled={busy || !otp} onClick={() => act('Compliance CSID', async () => {

@@ -18,10 +18,10 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { db } from './db.js';
 import { encryptSecret, decryptSecret, secretHint } from './integration-crypto.js';
-import { zatcaQrDataUrl } from './zatca.js';
+import { zatcaQrDataUrl, isSaudiVatNumber, isSaudiCrNumber, isSaudiIban } from './zatca.js';
 import {
   ZATCA_ENVIRONMENTS, ZATCA_PATHS, INITIAL_PIH, generateStampKeyPair, buildCsr,
-  egsSerialNumber, buildUblDocument, signUblDocument,
+  egsSerialNumber, buildUblDocument, signUblDocument, certificateInfo,
 } from './zatca-ubl.js';
 
 let helpers = {};
@@ -63,21 +63,48 @@ async function saveSettings(companyId, fields, userId) {
   return settingsRow(companyId);
 }
 const isActive = row => Number(row.enabled) === 1 && row.csid_status === 'active' && !!row.production_csid_enc;
+// Saudi national-address formats ZATCA validates in the UBL address:
+// building number is 4 digits, postal code is 5 digits. Presence alone
+// used to pass here and then fail clearance/reporting at ZATCA.
+function structuredAddressMissing(row) {
+  const missing = [];
+  if (!row.street) missing.push('seller street');
+  if (!/^\d{4}$/.test(row.building_number || '')) missing.push('seller building number (4 digits)');
+  if (!row.district) missing.push('seller district');
+  if (!row.city) missing.push('seller city');
+  if (!/^\d{5}$/.test(row.postal_code || '')) missing.push('seller postal code (5 digits)');
+  return missing;
+}
 export function phase2State(row, companySettings = {}) {
   const active = isActive(row);
   const missing = [];
-  if (!/^\d{15}$/.test(companySettings.vatNumber || '')) missing.push('15-digit VAT registration number (Settings → Tax / ZATCA VAT)');
-  if (!(companySettings.sellerLegalName || companySettings.displayName)) missing.push('seller legal name');
-  if (!row.street || !row.building_number || !row.district || !row.city || !row.postal_code)
-    missing.push('structured seller address (street, building number, district, city, postal code)');
+  if (!isSaudiVatNumber(companySettings.vatNumber)) missing.push('VAT registration number — 15 digits starting and ending with 3 (Settings → Tax / ZATCA VAT)');
+  if (!(companySettings.sellerLegalName || companySettings.displayName)) missing.push('seller legal name (Settings → Tax / ZATCA VAT)');
+  if (!isSaudiCrNumber(companySettings.crNumber)) missing.push('CR number — exactly 10 digits (Settings → Tax / ZATCA VAT)');
+  if (!companySettings.address) missing.push('seller address printed on invoices (Settings → Invoice details)');
+  if (!isSaudiIban(companySettings.iban)) missing.push('valid Saudi IBAN for invoice payments — SA + 22 digits with check digit (Settings → Tax / ZATCA VAT)');
+  if (structuredAddressMissing(row).length)
+    missing.push('structured seller address (street, 4-digit building number, district, city, 5-digit postal code)');
   if (row.csid_status !== 'active') missing.push('production CSID (complete Fatoora onboarding with a portal OTP)');
+  const productionExpiresAt = row.production_csid_expires_at || '';
+  const csidExpired = !!(productionExpiresAt && new Date(productionExpiresAt) <= new Date());
+  const csidExpiringSoon = !csidExpired && !!(productionExpiresAt
+    && new Date(productionExpiresAt) - Date.now() < 30 * 864e5);
+  if (csidExpired) missing.push(`production CSID expired ${productionExpiresAt.slice(0, 10)} — reset onboarding and re-onboard with a new portal OTP`);
+  else if (csidExpiringSoon) missing.push(`production CSID expires ${productionExpiresAt.slice(0, 10)} — plan renewal/re-onboarding before then`);
+  const env = row.environment || 'sandbox';
   return {
     phase: active ? 'phase2' : 'phase1',
     phaseLabel: active
-      ? `ZATCA Phase 2 active (${row.environment}) — standard invoices are cleared, simplified invoices reported to Fatoora.`
+      ? `ZATCA Phase 2 active (${env}) — standard invoices are cleared, simplified invoices reported to Fatoora.`
+        + (env === 'sandbox' ? ' Sandbox only: submissions have no legal effect; onboard again in production for live invoices.' : '')
+        + (csidExpired ? ' WARNING: the production CSID certificate has expired — submissions will be rejected until re-onboarding.' : '')
       : 'ZATCA Phase 1 only — VAT + QR generation. Phase 2 clearance/reporting starts after Fatoora onboarding (VAT registration + portal OTP + production CSID); invoices are not sent to ZATCA yet.',
-    environment: row.environment || 'sandbox',
-    baseUrl: ZATCA_ENVIRONMENTS[row.environment || 'sandbox'].baseUrl,
+    environment: env,
+    // Effective base URL, including the test/mock override — never show
+    // the official URL while calls actually go somewhere else.
+    baseUrl: baseUrlFor(row),
+    baseUrlOverridden: !!process.env.ZATCA_API_BASE_URL,
     enabled: Number(row.enabled) === 1,
     autoSubmit: Number(row.auto_submit) === 1,
     invoiceTypes: row.invoice_types || '1100',
@@ -91,18 +118,23 @@ export function phase2State(row, companySettings = {}) {
     hasPrivateKey: !!row.private_key_enc,
     complianceCsidHint: row.compliance_csid_hint || null,
     productionCsidHint: row.production_csid_hint || null,
+    complianceCsidExpiresAt: row.compliance_csid_expires_at || '',
+    productionCsidExpiresAt: productionExpiresAt,
+    csidExpired, csidExpiringSoon,
     complianceRequestId: row.compliance_request_id || '',
     complianceResults: safeJson(row.compliance_results_json, []),
     lastIcv: Number(row.last_icv || 0),
     sellerVatNumber: companySettings.vatNumber || '',
     sellerLegalName: companySettings.sellerLegalName || companySettings.displayName || '',
+    sellerCrNumber: companySettings.crNumber || '',
+    sellerIban: companySettings.iban || '',
     missingSetup: missing,
     onboardingSteps: [
-      { key: 'details', label: 'Seller VAT number, legal name and structured address', done: !missing.some(m => !m.startsWith('production')) },
+      { key: 'details', label: 'Seller VAT number, legal name, CR, address, IBAN and structured address', done: !missing.some(m => !m.startsWith('production')) },
       { key: 'csr', label: 'Generate EGS key pair + CSR', done: !!row.csr_pem },
       { key: 'compliance_csid', label: 'Enter Fatoora portal OTP → compliance CSID', done: !!row.compliance_csid_enc },
       { key: 'compliance_checks', label: 'Pass ZATCA compliance checks (sample documents)', done: ['compliance_passed', 'active'].includes(row.csid_status) },
-      { key: 'production_csid', label: 'Request production CSID', done: row.csid_status === 'active' },
+      { key: 'production_csid', label: 'Request production CSID', done: row.csid_status === 'active' && !csidExpired },
     ],
   };
 }
@@ -147,6 +179,15 @@ function validationMessages(data, key) {
   return (Array.isArray(list) ? list : [list]).map(m =>
     typeof m === 'string' ? m : [m.code, m.message].filter(Boolean).join(': ') || JSON.stringify(m)).filter(Boolean);
 }
+// CSID certificate expiry (ISO) for readiness warnings; '' when the
+// token is not a parseable certificate (mock/opaque) — never guessed.
+const certExpiryIso = token => {
+  try {
+    const info = certificateInfo(token);
+    const d = info?.validTo ? new Date(info.validTo) : null;
+    return d && !Number.isNaN(d.getTime()) ? d.toISOString() : '';
+  } catch { return ''; }
+};
 const scrubSecrets = (messages, secrets) => messages.map(m => {
   let out = String(m);
   for (const s of secrets) if (s && s.length > 8) out = out.split(s).join('[redacted]');
@@ -154,32 +195,38 @@ const scrubSecrets = (messages, secrets) => messages.map(m => {
 });
 
 // ------------------------------------------------------------- generation
-function sellerFrom(row, companySettings) {
+function sellerFrom(row, companySettings, snapshot = {}) {
   return {
-    name: companySettings.sellerLegalName || companySettings.displayName || '',
-    vatNumber: companySettings.vatNumber || '',
-    crNumber: companySettings.crNumber || '',
+    name: snapshot.name || companySettings.sellerLegalName || companySettings.displayName || '',
+    vatNumber: snapshot.vatNumber || companySettings.vatNumber || '',
+    crNumber: snapshot.crNumber || companySettings.crNumber || '',
     address: { street: row.street, buildingNumber: row.building_number, district: row.district,
       city: row.city, postalCode: row.postal_code, countrySubentity: row.country_subentity, country: 'SA' },
   };
 }
-function missingSellerFields(row, companySettings) {
+function missingSellerFields(row, companySettings, snapshot = {}) {
+  // Snapshot = identity printed on the invoice at issue; it wins over
+  // current settings so the signed XML/QR match the paper document.
+  const vatNumber = snapshot.vatNumber || companySettings.vatNumber;
+  const legalName = snapshot.name || companySettings.sellerLegalName || companySettings.displayName;
+  const crNumber = snapshot.crNumber || companySettings.crNumber;
   const missing = [];
-  if (!/^\d{15}$/.test(companySettings.vatNumber || '')) missing.push('seller VAT registration number (15 digits)');
-  if (!(companySettings.sellerLegalName || companySettings.displayName)) missing.push('seller legal name');
-  for (const [field, label] of [['street', 'seller street'], ['building_number', 'seller building number'],
-    ['district', 'seller district'], ['city', 'seller city'], ['postal_code', 'seller postal code']])
-    if (!row[field]) missing.push(label);
+  if (!isSaudiVatNumber(vatNumber)) missing.push('seller VAT registration number (15 digits starting and ending with 3)');
+  if (!legalName) missing.push('seller legal name');
+  if (!isSaudiCrNumber(crNumber)) missing.push('seller CR number (exactly 10 digits, Settings → Tax / ZATCA VAT)');
+  missing.push(...structuredAddressMissing(row));
   return missing;
 }
 function missingBuyerFields(buyer) {
   const missing = [];
   if (!buyer.name) missing.push('buyer name');
-  if (!/^\d{15}$/.test(buyer.vatNumber || '')) missing.push('buyer VAT registration number (15 digits) for a standard B2B invoice');
+  if (!isSaudiVatNumber(buyer.vatNumber)) missing.push('buyer VAT registration number (15 digits starting and ending with 3) for a standard B2B invoice');
   const a = buyer.address || {};
-  for (const [field, label] of [['street', 'buyer street'], ['buildingNumber', 'buyer building number'],
-    ['district', 'buyer district'], ['city', 'buyer city'], ['postalCode', 'buyer postal code']])
-    if (!a[field]) missing.push(label);
+  if (!a.street) missing.push('buyer street');
+  if (!/^\d{4}$/.test(a.buildingNumber || '')) missing.push('buyer building number (4 digits)');
+  if (!a.district) missing.push('buyer district');
+  if (!a.city) missing.push('buyer city');
+  if (!/^\d{5}$/.test(a.postalCode || '')) missing.push('buyer postal code (5 digits)');
   return missing;
 }
 const issueParts = value => {
@@ -206,9 +253,6 @@ async function generateDocument(identity, { kind, invoiceId, creditNoteId = null
     const companySettings = await helpers.getCompanySettings(identity.companyId);
     if (!isActive(row))
       throw err(409, 'ZATCA Phase 2 is not active for this company yet (no production CSID). This invoice stays Phase 1 — complete Fatoora onboarding in Settings first.', 'ZATCA_PHASE1');
-    const missingSeller = missingSellerFields(row, companySettings);
-    if (missingSeller.length)
-      throw Object.assign(err(422, `Complete the ZATCA seller details first: ${missingSeller.join(', ')}.`, 'ZATCA_SETUP'), { missing: missingSeller });
     const privateKeyPem = decryptSecret(identity.companyId, 'zatca_private_key', row.private_key_enc);
     const productionToken = decryptSecret(identity.companyId, 'zatca_production_csid', row.production_csid_enc);
     if (!privateKeyPem || !productionToken)
@@ -224,12 +268,20 @@ async function generateDocument(identity, { kind, invoiceId, creditNoteId = null
       if (existing) return existing;
     }
 
+    const snapshotOf = inv => ({ name: inv.seller_name || '', vatNumber: inv.seller_vat_number || '',
+      crNumber: inv.seller_cr_number || '' });
+    const assertSeller = inv => {
+      const missingSeller = missingSellerFields(row, companySettings, snapshotOf(inv));
+      if (missingSeller.length)
+        throw Object.assign(err(422, `Complete the ZATCA seller details first: ${missingSeller.join(', ')}.`, 'ZATCA_SETUP'), { missing: missingSeller });
+    };
     let docInput;
     if (kind === 'invoice') {
       const loaded = await loadInvoice(identity.companyId, invoiceId, identity);
       if (!loaded) throw err(404, 'Invoice not found.');
       const { inv, lines } = loaded;
       if (inv.status === 'void') throw err(409, 'A void invoice cannot be submitted to ZATCA.');
+      assertSeller(inv);
       if ((inv.currency || 'SAR') !== 'SAR')
         throw err(422, `ZATCA documents must be in SAR; this invoice is ${inv.currency}.`, 'ZATCA_CURRENCY');
       const buyerVat = inv.buyer_vat_number || '';
@@ -242,7 +294,7 @@ async function generateDocument(identity, { kind, invoiceId, creditNoteId = null
           `A standard (B2B) ZATCA invoice needs: ${missing.join(', ')}. Add the buyer address and submit again.`, 'ZATCA_BUYER'), { missing });
       }
       docInput = { documentType: 'invoice', subtype, number: inv.number, branchId: inv.branch_id,
-        issuedAt: inv.created_at, currency: 'SAR', seller: sellerFrom(row, companySettings), buyer,
+        issuedAt: inv.created_at, currency: 'SAR', seller: sellerFrom(row, companySettings, snapshotOf(inv)), buyer,
         lines: lines.map(l => ({ description: l.description, quantity: Number(l.quantity),
           lineTotalCents: Number(l.line_total), taxRateBps: Number(l.tax_rate_bps || 0),
           taxAmountCents: Number(l.tax_amount || 0) })),
@@ -273,6 +325,7 @@ async function generateDocument(identity, { kind, invoiceId, creditNoteId = null
       }
       if ((inv.currency || 'SAR') !== 'SAR')
         throw err(422, `ZATCA documents must be in SAR; this invoice is ${inv.currency}.`, 'ZATCA_CURRENCY');
+      assertSeller(inv);
       const buyerVat = inv.buyer_vat_number || '';
       const subtype = input.subtype || (buyerVat ? 'standard' : 'simplified');
       const buyer = { name: input.buyerName || inv.contact_organization || inv.contact_name || '',
@@ -284,7 +337,7 @@ async function generateDocument(identity, { kind, invoiceId, creditNoteId = null
       }
       docInput = { documentType: kind, subtype, number: noteNumber, branchId: inv.branch_id,
         issuedAt, currency: 'SAR', note: reason, billingReference: inv.number,
-        seller: sellerFrom(row, companySettings), buyer,
+        seller: sellerFrom(row, companySettings, snapshotOf(inv)), buyer,
         lines: [{ description: reason, quantity: 1, lineTotalCents: amountCents - taxCents,
           taxRateBps: Number(inv.tax_rate_bps || 0), taxAmountCents: taxCents }],
         discountCents: 0, subtotalCents: amountCents - taxCents, taxCents, totalCents: amountCents };
@@ -349,7 +402,13 @@ async function submitDocument(identity, doc) {
     else if (result.status >= 200 && result.status < 300 && reportingStatus === 'REPORTED' && !errors.length) status = 'reported';
     else if (result.status >= 200 && result.status < 300 && !errors.length && !clearanceStatus && !reportingStatus)
       status = doc.subtype === 'standard' ? 'cleared' : 'reported';
-    else {
+    else if (result.status === 408 || result.status === 429 || result.status >= 500) {
+      // Transient ZATCA-side failure: the signed document may still be
+      // accepted unchanged, so it stays pending for automatic retry —
+      // it is NOT a validation rejection.
+      status = 'pending';
+      if (!errors.length) errors = [`ZATCA is temporarily unavailable (HTTP ${result.status}); the document stays queued for retry.`];
+    } else {
       status = 'rejected';
       if (!errors.length) errors = [`ZATCA rejected the document (HTTP ${result.status}${clearanceStatus || reportingStatus ? `, ${clearanceStatus || reportingStatus}` : ''}).`];
     }
@@ -364,8 +423,15 @@ async function submitDocument(identity, doc) {
     status = 'pending';
     errors = [e.message];
   }
-  const nextRetry = ['pending', 'rejected'].includes(status)
-    ? new Date(Date.now() + (status === 'pending' ? 5 : 15) * 60000).toISOString() : null;
+  // Pending (network/transient): exponential backoff 5m, 10m, 20m … capped
+  // at 6h. ZATCA_RETRY_BASE_MS overrides the base (tests use 0).
+  // Rejected (validation): the signed XML is immutable and resending it
+  // unchanged cannot pass, so no automatic retry is scheduled — manual
+  // retry stays available, and the fix is a corrected document/credit
+  // note, not a queue loop.
+  const retryBaseMs = Number(process.env.ZATCA_RETRY_BASE_MS ?? 5 * 60000);
+  const nextRetry = status === 'pending'
+    ? new Date(Date.now() + Math.min(retryBaseMs * 2 ** (attempts - 1), 6 * 3600000)).toISOString() : null;
   await db.execute({ sql: `UPDATE zatca_documents SET status=?,errors_json=?,warnings_json=?,cleared_xml=?,
     attempts=?,last_attempt_at=CURRENT_TIMESTAMP,submitted_at=CASE WHEN ? IN ('cleared','reported') THEN CURRENT_TIMESTAMP ELSE submitted_at END,
     next_retry_at=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=?`,
@@ -384,6 +450,32 @@ async function submitDocument(identity, doc) {
 async function generateAndSubmit(identity, args) {
   const doc = await generateDocument(identity, args);
   return submitDocument(identity, doc);
+}
+
+// Automatic retry sweep (cron): due pending documents only, and only
+// while Phase 2 is active for the company. Rejected documents are never
+// auto-retried (see submitDocument). Before this existed the queue only
+// moved when someone pressed Retry — simplified invoices could miss
+// ZATCA's 24-hour reporting window unnoticed.
+export async function sweepZatcaQueue(companyId, ownerId = null, { limit = 20 } = {}) {
+  const row = await settingsRow(companyId);
+  if (!isActive(row)) return { processed: 0, cleared: 0, reported: 0, pending: 0, rejected: 0, skipped: 'phase1' };
+  const rows = (await db.execute({ sql: `SELECT * FROM zatca_documents WHERE company_id=?
+    AND status='pending' AND (next_retry_at IS NULL OR datetime(next_retry_at)<=datetime('now'))
+    ORDER BY icv ASC LIMIT ?`, args: [companyId, Math.min(50, Math.max(1, limit))] })).rows;
+  const counts = { processed: 0, cleared: 0, reported: 0, pending: 0, rejected: 0 };
+  for (const doc of rows) {
+    const updated = await submitDocument({ companyId, sub: ownerId }, doc);
+    counts.processed++;
+    if (counts[updated.status] !== undefined) counts[updated.status]++;
+  }
+  // Documents still waiting after the sweep (not yet due, or rejected
+  // and needing a human) are reported so cron can stay honest.
+  const waiting = (await db.execute({ sql: `SELECT status,COUNT(*) AS n FROM zatca_documents
+    WHERE company_id=? AND status IN ('pending','rejected') GROUP BY status`, args: [companyId] })).rows;
+  counts.waitingPending = Number(waiting.find(w => w.status === 'pending')?.n || 0);
+  counts.waitingRejected = Number(waiting.find(w => w.status === 'rejected')?.n || 0);
+  return counts;
 }
 
 // Auto-submit hook for invoice issue (createDocument / quote conversion /
@@ -433,9 +525,11 @@ function sampleDocument(row, companySettings, subtype, documentType, icv, pih) {
 
 // ------------------------------------------------------------------- routes
 const addressSchema = z.object({
-  street: z.string().trim().max(160).optional(), buildingNumber: z.string().trim().max(20).optional(),
+  street: z.string().trim().max(160).optional(),
+  buildingNumber: z.string().trim().regex(/^(\d{4})?$/, 'Building number must be exactly 4 digits.').optional(),
   district: z.string().trim().max(120).optional(), city: z.string().trim().max(120).optional(),
-  postalCode: z.string().trim().max(20).optional(), countrySubentity: z.string().trim().max(120).optional(),
+  postalCode: z.string().trim().regex(/^(\d{5})?$/, 'Postal code must be exactly 5 digits.').optional(),
+  countrySubentity: z.string().trim().max(120).optional(),
 }).optional();
 const submitSchema = z.object({
   subtype: z.enum(['standard', 'simplified']).optional(),
@@ -464,9 +558,11 @@ export function registerZatcaPhase2(app, H) {
       invoiceTypes: z.enum(['1000', '0100', '1100']).optional(),
       organizationUnit: z.string().trim().max(160).optional(),
       commonName: z.string().trim().max(160).optional(),
-      street: z.string().trim().max(160).optional(), buildingNumber: z.string().trim().max(20).optional(),
+      street: z.string().trim().max(160).optional(),
+      buildingNumber: z.string().trim().regex(/^(\d{4})?$/, 'Seller building number must be exactly 4 digits.').optional(),
       district: z.string().trim().max(120).optional(), city: z.string().trim().max(120).optional(),
-      postalCode: z.string().trim().max(20).optional(), countrySubentity: z.string().trim().max(120).optional(),
+      postalCode: z.string().trim().regex(/^(\d{5})?$/, 'Seller postal code must be exactly 5 digits.').optional(),
+      countrySubentity: z.string().trim().max(120).optional(),
       industry: z.string().trim().max(120).optional(),
       confirmReset: z.boolean().optional(),
     }).safeParse(req.body || {});
@@ -477,8 +573,10 @@ export function registerZatcaPhase2(app, H) {
     let warning = '';
     const onboardingReset = {
       csr_pem: '', compliance_csid_enc: '', compliance_csid_hint: '', compliance_secret_enc: '',
-      compliance_request_id: '', production_csid_enc: '', production_csid_hint: '',
-      production_secret_enc: '', production_request_id: '', csid_status: 'not_started',
+      compliance_request_id: '', compliance_csid_expires_at: '',
+      production_csid_enc: '', production_csid_hint: '',
+      production_secret_enc: '', production_request_id: '', production_csid_expires_at: '',
+      csid_status: 'not_started',
       compliance_results_json: '[]', last_icv: 0, last_hash: '',
     };
     if (d.environment && d.environment !== row.environment) {
@@ -495,6 +593,22 @@ export function registerZatcaPhase2(app, H) {
         return res.status(409).json({ error: 'Invoice types are baked into the CSR/CSID. Changing them resets onboarding — confirm to continue.', code: 'ZATCA_CONFIRM_RESET' });
       Object.assign(fields, onboardingReset);
       warning = 'Invoice types changed: CSR/CSID onboarding was reset.';
+    }
+    // CSR-profile fields (organisation unit, common name, industry and
+    // the structured address registered in the CSR) are baked into the
+    // CSR/CSID. Editing them after a CSR exists used to leave the
+    // certificate describing the old profile while documents carried
+    // the new address. Same confirm-reset contract as invoice types.
+    const profileCols = [['organizationUnit', 'organization_unit'], ['commonName', 'common_name'],
+      ['street', 'street'], ['buildingNumber', 'building_number'], ['district', 'district'],
+      ['city', 'city'], ['postalCode', 'postal_code'], ['countrySubentity', 'country_subentity'],
+      ['industry', 'industry']];
+    const profileChanged = profileCols.some(([key, col]) => d[key] !== undefined && d[key] !== (row[col] || ''));
+    if (profileChanged && row.csr_pem) {
+      if (!d.confirmReset)
+        return res.status(409).json({ error: 'These seller/EGS details are baked into the CSR/CSID. Changing them resets onboarding (new CSR + portal OTP) — confirm to continue.', code: 'ZATCA_CONFIRM_RESET' });
+      Object.assign(fields, onboardingReset);
+      warning = 'Seller/EGS profile changed: CSR/CSID onboarding was reset. Generate a new CSR and onboard again.';
     }
     if (d.enabled !== undefined) fields.enabled = d.enabled ? 1 : 0;
     if (d.autoSubmit !== undefined) fields.auto_submit = d.autoSubmit ? 1 : 0;
@@ -513,10 +627,19 @@ export function registerZatcaPhase2(app, H) {
     const regenerate = req.body?.regenerate === true;
     const row = await settingsRow(req.identity.companyId);
     const companySettings = await H.getCompanySettings(req.identity.companyId);
-    if (!/^\d{15}$/.test(companySettings.vatNumber || ''))
-      throw err(422, 'Add the 15-digit VAT registration number in Settings → Tax / ZATCA VAT before generating the CSR.', 'ZATCA_SETUP');
     const legalName = companySettings.sellerLegalName || companySettings.displayName;
-    if (!legalName) throw err(422, 'Add the seller legal name before generating the CSR.', 'ZATCA_SETUP');
+    // Everything the CSR certifies must be final BEFORE it is generated:
+    // VAT number (UID), legal name (organisation) and the structured
+    // registered address. Generating first and fixing the address later
+    // left the CSID describing a different seller.
+    const csrMissing = [
+      ...(!isSaudiVatNumber(companySettings.vatNumber)
+        ? ['VAT registration number (15 digits starting and ending with 3, Settings → Tax / ZATCA VAT)'] : []),
+      ...(!legalName ? ['seller legal name (Settings → Tax / ZATCA VAT)'] : []),
+      ...structuredAddressMissing(row),
+    ];
+    if (csrMissing.length)
+      throw Object.assign(err(422, `Complete these before generating the CSR: ${csrMissing.join(', ')}.`, 'ZATCA_SETUP'), { missing: csrMissing });
     let privateKeyPem = !regenerate && row.private_key_enc
       ? decryptSecret(req.identity.companyId, 'zatca_private_key', row.private_key_enc) : null;
     let publicKeyPem = row.public_key_pem;
@@ -529,9 +652,10 @@ export function registerZatcaPhase2(app, H) {
       fields.serial_number = egsSerialNumber();
       // A new key is a new EGS unit: prior CSIDs and chain no longer apply.
       Object.assign(fields, { compliance_csid_enc: '', compliance_csid_hint: '', compliance_secret_enc: '',
-        compliance_request_id: '', production_csid_enc: '', production_csid_hint: '',
-        production_secret_enc: '', production_request_id: '', compliance_results_json: '[]',
-        last_icv: 0, last_hash: '' });
+        compliance_request_id: '', compliance_csid_expires_at: '',
+        production_csid_enc: '', production_csid_hint: '',
+        production_secret_enc: '', production_request_id: '', production_csid_expires_at: '',
+        compliance_results_json: '[]', last_icv: 0, last_hash: '' });
     }
     const serialNumber = fields.serial_number || row.serial_number || egsSerialNumber();
     fields.serial_number = serialNumber;
@@ -542,7 +666,7 @@ export function registerZatcaPhase2(app, H) {
       organizationUnit: row.organization_unit || legalName,
       serialNumber, vatNumber: companySettings.vatNumber,
       invoiceTypes: row.invoice_types || '1100',
-      registeredAddress: [row.street, row.district, row.city].filter(Boolean).join(', ') || companySettings.address || legalName,
+      registeredAddress: [row.street, row.building_number, row.district, row.city, row.postal_code].filter(Boolean).join(', '),
       businessCategory: row.industry || 'Other',
     });
     fields.csid_status = 'csr_generated';
@@ -552,8 +676,8 @@ export function registerZatcaPhase2(app, H) {
   }));
 
   app.post('/api/zatca/onboarding/compliance-csid', auth, adminOnly, wrap(async (req, res) => {
-    const p = z.object({ otp: z.string().trim().min(4).max(32) }).safeParse(req.body || {});
-    if (!p.success) return res.status(400).json({ error: 'Enter the OTP generated in the Fatoora portal (Onboard new solution unit).' });
+    const p = z.object({ otp: z.string().trim().regex(/^\d{6}$/, 'OTP must be 6 digits.') }).safeParse(req.body || {});
+    if (!p.success) return res.status(400).json({ error: 'Enter the 6-digit OTP generated in the Fatoora portal (Onboard new solution unit).' });
     const row = await settingsRow(req.identity.companyId);
     if (!row.csr_pem) throw err(409, 'Generate the CSR first, then enter the portal OTP.', 'ZATCA_SETUP');
     const result = await zatcaFetch(row, ZATCA_PATHS.complianceCsid, {
@@ -570,6 +694,7 @@ export function registerZatcaPhase2(app, H) {
       compliance_csid_hint: secretHint(token),
       compliance_secret_enc: encryptSecret(req.identity.companyId, 'zatca_compliance_secret', result.data.secret),
       compliance_request_id: String(result.data.requestID || result.data.requestId || ''),
+      compliance_csid_expires_at: certExpiryIso(token),
       csid_status: 'compliance', compliance_results_json: '[]',
     }, req.identity.sub);
     if (H.audit) await H.audit(req.identity, 'zatca_compliance_csid', 'zatca', req.identity.companyId, saved.environment).catch(() => {});
@@ -609,9 +734,17 @@ export function registerZatcaPhase2(app, H) {
             token, secret,
           });
           const errors = scrubSecrets(validationMessages(result.data, 'errorMessages'), [token, secret]);
-          const pass = result.status >= 200 && result.status < 300 && !errors.length;
+          // HTTP 200 alone is not a pass: ZATCA can return 200 with
+          // NOT_CLEARED / NOT_REPORTED. Only an explicit CLEARED or
+          // REPORTED (or a bare 2xx with no status fields) passes.
+          const clearanceStatus = result.data.clearanceStatus || '';
+          const reportingStatus = result.data.reportingStatus || '';
+          const statusOk = clearanceStatus === 'CLEARED' || reportingStatus === 'REPORTED'
+            || (!clearanceStatus && !reportingStatus);
+          const pass = result.status >= 200 && result.status < 300 && !errors.length && statusOk;
           results.push({ subtype, documentType, status: pass ? 'pass' : 'fail', httpStatus: result.status,
-            errors: pass ? [] : (errors.length ? errors : [`HTTP ${result.status}`]),
+            errors: pass ? [] : (errors.length ? errors
+              : [`HTTP ${result.status}${clearanceStatus || reportingStatus ? `, ${clearanceStatus || reportingStatus}` : ''}`]),
             warnings: scrubSecrets(validationMessages(result.data, 'warningMessages'), [token, secret]) });
         } catch (e) {
           results.push({ subtype, documentType, status: 'fail', httpStatus: 0, errors: [e.message], warnings: [] });
@@ -637,6 +770,8 @@ export function registerZatcaPhase2(app, H) {
     const token = decryptSecret(req.identity.companyId, 'zatca_compliance_csid', row.compliance_csid_enc);
     const secret = decryptSecret(req.identity.companyId, 'zatca_compliance_secret', row.compliance_secret_enc);
     if (!token) throw err(409, 'Compliance CSID missing or undecryptable. Re-run onboarding.', 'ZATCA_CREDENTIALS');
+    if (!row.compliance_request_id)
+      throw err(409, 'No compliance request ID was stored for this onboarding. Re-run onboarding from the portal OTP step.', 'ZATCA_SETUP');
     const result = await zatcaFetch(row, ZATCA_PATHS.productionCsid, {
       body: { compliance_request_id: row.compliance_request_id || '' }, token, secret,
     });
@@ -650,6 +785,7 @@ export function registerZatcaPhase2(app, H) {
       production_csid_hint: secretHint(prodToken),
       production_secret_enc: encryptSecret(req.identity.companyId, 'zatca_production_secret', result.data.secret),
       production_request_id: String(result.data.requestID || result.data.requestId || ''),
+      production_csid_expires_at: certExpiryIso(prodToken),
       csid_status: 'active', enabled: 1, last_icv: 0, last_hash: '',
     }, req.identity.sub);
     if (H.audit) await H.audit(req.identity, 'zatca_production_csid', 'zatca', req.identity.companyId, saved.environment).catch(() => {});
@@ -662,7 +798,9 @@ export function registerZatcaPhase2(app, H) {
     const saved = await saveSettings(req.identity.companyId, {
       enabled: 0, auto_submit: 0, serial_number: '', csr_pem: '', private_key_enc: '', public_key_pem: '',
       compliance_csid_enc: '', compliance_csid_hint: '', compliance_secret_enc: '', compliance_request_id: '',
+      compliance_csid_expires_at: '',
       production_csid_enc: '', production_csid_hint: '', production_secret_enc: '', production_request_id: '',
+      production_csid_expires_at: '',
       csid_status: 'not_started', compliance_results_json: '[]', last_icv: 0, last_hash: '',
     }, req.identity.sub);
     res.json({ zatca: phase2State(saved, await H.getCompanySettings(req.identity.companyId)) });
@@ -684,8 +822,10 @@ export function registerZatcaPhase2(app, H) {
   app.post('/api/zatca/queue/process', auth, finance, wrap(async (req, res) => {
     const force = req.body?.force === true;
     const limit = Math.min(50, Math.max(1, Number(req.body?.limit) || 20));
+    // Automatic processing retries due PENDING documents only; rejected
+    // documents join only on an explicit force (manual) run.
     const rows = (await db.execute({ sql: `SELECT * FROM zatca_documents WHERE company_id=?
-      AND status IN ('pending','rejected') ${force ? '' : "AND (next_retry_at IS NULL OR next_retry_at<=datetime('now'))"}
+      AND status IN (${force ? "'pending','rejected'" : "'pending'"}) ${force ? '' : "AND (next_retry_at IS NULL OR datetime(next_retry_at)<=datetime('now'))"}
       ORDER BY icv ASC LIMIT ?`, args: [req.identity.companyId, limit] })).rows;
     const results = [];
     for (const doc of rows) {

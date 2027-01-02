@@ -64,7 +64,8 @@ chain head, so ZATCA numbering continues legally), `hr_payroll_settings`,
 `warehouses`, `storefronts`, `storefront_slug_redirects`, `shifts`,
 `leave_types`, `automation_rules`, `commission_rules`, `rentable_resources`,
 `equipment`, `document_folders`, `wiki_pages`, `biometric_api_keys`,
-`schema_migrations`. Storefront `visit_count` is reset to 0.
+`schema_migrations`, `company_name_guards` (duplicate-company name
+protection). Storefront `visit_count` is reset to 0.
 
 ### Zeroed (deleted for your companies)
 

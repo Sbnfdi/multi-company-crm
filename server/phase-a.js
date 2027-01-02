@@ -8,7 +8,7 @@ import QRCode from 'qrcode';
 import { PNG } from 'pngjs';
 import zlib from 'node:zlib';
 import { db } from './db.js';
-import { zatcaQrPayload, zatcaQrDataUrl, isoTimestamp } from './zatca.js';
+import { zatcaQrPayload, zatcaQrDataUrl, isoTimestamp, isSaudiVatNumber, isSaudiCrNumber, isSaudiIban } from './zatca.js';
 import { paidDerivedSql, creditedDerivedSql, pendingDerivedSql, withPaymentSummary, paymentSummaryFrom, invoicePaymentHistory } from './payment-summary.js';
 import { encryptSecret } from './integration-crypto.js';
 import { planRestockFromInvoice, planStandaloneReturn, restockOps, restockSummary, planConsumption, consumptionOps, consumptionSummary, sweepExpiryAlerts, serialNumbersSchema, batchAllocationsSchema, trackingModeOf } from './tracking.js';
@@ -131,14 +131,23 @@ export async function buildDocumentPdf({ settings, doc, lines, contactName }) {
   const sellerCr = doc.seller_cr_number || settings.crNumber || '';
   const sellerAddress = doc.seller_address || settings.address || '';
   const sellerIban = doc.seller_iban || settings.iban || '';
+  // Snapshot-first: the identity printed is the one from issue time.
+  // Malformed VAT/CR/IBAN warns exactly like a missing one.
   const sellerMissing = [
-    ...(settings.zatcaEnabled !== false && !/^\d{15}$/.test(sellerVat) ? ['VAT number'] : []),
-    ...(!settings.sellerLegalName ? ['seller legal name'] : []),
-    ...(!sellerCr ? ['CR number'] : []), ...(!sellerAddress ? ['address'] : []), ...(!sellerIban ? ['IBAN'] : []),
+    ...(settings.zatcaEnabled !== false && !isSaudiVatNumber(sellerVat) ? ['VAT number'] : []),
+    ...(!(doc.seller_name || settings.sellerLegalName) ? ['seller legal name'] : []),
+    ...(!isSaudiCrNumber(sellerCr) ? ['CR number'] : []), ...(!sellerAddress ? ['address'] : []),
+    ...(!isSaudiIban(sellerIban) ? ['IBAN'] : []),
   ];
-  const zatcaQr = isInvoice && settings.zatcaEnabled !== false
-    ? (doc.zatca_qr || zatcaQrPayload({ sellerName, vatNumber: sellerVat, timestamp: isoTimestamp(doc.created_at), totalCents: Number(doc.total), vatCents: Number(doc.tax || 0) }))
+  // A stored QR (Phase 1 or Phase 2) prints even if VAT was later
+  // toggled off — it was part of the issued invoice. Only the fallback
+  // generation for legacy rows depends on the current toggle.
+  const zatcaQr = isInvoice
+    ? (doc.zatca_qr || (settings.zatcaEnabled !== false
+      ? zatcaQrPayload({ sellerName, vatNumber: sellerVat, timestamp: isoTimestamp(doc.created_at), totalCents: Number(doc.total), vatCents: Number(doc.tax || 0) })
+      : null))
     : null;
+  const qrComplete = isSaudiVatNumber(sellerVat) && !!sellerName;
   const qrText = zatcaQr || `${settings.displayName}|${doc.number}|${doc.currency} ${(Number(doc.total) / 100).toFixed(2)}|${doc.created_at?.slice(0, 10) || today()}`;
   const qr = QRCode.create(qrText, { errorCorrectionLevel: 'M' });
   const [r, g, b] = hexRgb(settings.primaryColor);
@@ -201,7 +210,7 @@ export async function buildDocumentPdf({ settings, doc, lines, contactName }) {
   content += `1 1 1 rg ${qx - 4} ${qy - 4} 98 98 re f 0 0 0 rg\n`;
   for (let row = 0; row < size; row++) for (let col = 0; col < size; col++)
     if (modules.get(row, col)) content += `${(qx + col * cell).toFixed(2)} ${(qy + (size - 1 - row) * cell).toFixed(2)} ${cell.toFixed(2)} ${cell.toFixed(2)} re f\n`;
-  text(465, 28, 7, zatcaQr ? 'ZATCA QR - scan to verify' : 'Scan to verify');
+  text(465, 28, 7, zatcaQr ? (qrComplete ? 'ZATCA QR - scan to verify' : 'ZATCA QR INCOMPLETE - add VAT number') : 'Scan to verify');
   if (zatcaQr) text(40, 52, 8, `Invoice ${doc.number} - VAT payable to ZATCA: ${money(doc.tax)} (filed via ZATCA portal)`);
   const font1 = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
   const font2 = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>');
@@ -419,22 +428,26 @@ export function registerPhaseA(app, H) {
   app.post('/api/invoices/:id/remind', auth, permit('owner', 'admin', 'manager', 'sales', 'accountant'), wrap(async (req, res) => {
     const p = z.object({ channel: z.enum(['email', 'whatsapp']).default('email') }).safeParse(req.body || {});
     const scope = branchClause(req.identity, 'i.');
-    let inv = (await db.execute({ sql: `SELECT i.*, ${paidDerivedSql('i')} AS paid_derived, ${creditedDerivedSql('i')} AS credited_derived, c.name AS contact_name,c.email AS contact_email,c.phone AS contact_phone FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id AND c.company_id=i.company_id WHERE i.id=? AND i.company_id=?${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
+    let inv = (await db.execute({ sql: `SELECT i.*, ${paidDerivedSql('i')} AS paid_derived, ${creditedDerivedSql('i')} AS credited_derived, c.name AS contact_name,c.email AS contact_email,c.phone AS contact_phone,c.email_opt_out AS contact_email_opt_out,c.whatsapp_opt_out AS contact_whatsapp_opt_out FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id AND c.company_id=i.company_id WHERE i.id=? AND i.company_id=?${scope.sql}`, args: [req.params.id, req.identity.companyId, ...scope.args] })).rows[0];
     if (inv) inv = withPaymentSummary(inv);
     if (!inv) return res.status(404).json({ error: 'Invoice not found.' });
     if (inv.status === 'void') return res.status(409).json({ error: 'This invoice is void and has no unpaid balance to remind about.' });
+    if (Number(p.data.channel === 'email' ? inv.contact_email_opt_out : inv.contact_whatsapp_opt_out) === 1)
+      return res.status(409).json({ error: `This customer has opted out of ${p.data.channel} messages — no reminder was queued.` });
     const settings = await getCompanySettings(req.identity.companyId);
     const balance = Number(inv.total) - Number(inv.paid) - Number(inv.credited || 0);
     const id = randomUUID();
-    await db.execute({ sql: 'INSERT INTO delivery_queue(id,company_id,channel,recipient,subject,body,kind,reference_id,created_by) VALUES(?,?,?,?,?,?,?,?,?)',
+    await db.execute({ sql: 'INSERT INTO delivery_queue(id,company_id,channel,recipient,subject,body,kind,reference_id,contact_id,created_by) VALUES(?,?,?,?,?,?,?,?,?,?)',
       args: [id, req.identity.companyId, p.data.channel, p.data.channel === 'email' ? (inv.contact_email || '') : (inv.contact_phone || ''),
         `Payment reminder: ${inv.number}`, `Hello ${inv.contact_name || 'customer'}, invoice ${inv.number} from ${settings.displayName}: paid ${inv.currency} ${(Number(inv.paid||0)/100).toFixed(2)}, pending ${inv.currency} ${(balance / 100).toFixed(2)} due ${inv.due_date || ''}. Thank you.`,
-        'invoice_reminder', inv.id, req.identity.sub] });
+        'invoice_reminder', inv.id, inv.contact_id || null, req.identity.sub] });
     await audit(req.identity, 'invoice_reminder_queued', 'invoices', inv.id, p.data.channel);
     res.status(201).json({ reminder: { id, channel: p.data.channel, status: 'pending_provider', balance, pending: balance, paid: Number(inv.paid||0), paymentSummary: paymentSummaryFrom(inv) } });
   }));
   app.get('/api/delivery-queue', auth, permit('owner', 'admin', 'manager', 'accountant'), wrap(async (req, res) => {
-    const r = await db.execute({ sql: 'SELECT id,channel,recipient,subject,kind,status,created_at FROM delivery_queue WHERE company_id=? ORDER BY created_at DESC LIMIT 100', args: [req.identity.companyId] });
+    const r = await db.execute({ sql: `SELECT id,channel,recipient,subject,kind,status,attempts,last_error,next_attempt_at,dead_letter_at,sent_at,provider_message_id,created_at,
+        CASE WHEN status='failed' AND dead_letter_at IS NOT NULL THEN 'dead_letter' ELSE status END AS status_label
+        FROM delivery_queue WHERE company_id=? ORDER BY created_at DESC LIMIT 100`, args: [req.identity.companyId] });
     res.json({ queue: r.rows });
   }));
 

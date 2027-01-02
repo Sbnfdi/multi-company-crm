@@ -14,14 +14,15 @@
 // Status lifecycle: queued -> syncing -> synced | failed (with reason;
 // failed stays on device for retry/discard, never silently dropped).
 
+import { formatRiyadhDateTime, riyadhDateKey } from './riyadh-time.js';
+
 export const offlineScope = (userId, companyId) => `${userId || ''}:${companyId || ''}`;
 export const QUEUE_STATUSES = ['queued', 'syncing', 'synced', 'failed'];
 export const isUnsynced = sale => sale && ['queued', 'syncing', 'failed'].includes(sale.status);
 
 export function provisionalNumberFor(idempotencyKey, soldAt = new Date()) {
-  const d = soldAt instanceof Date ? soldAt : new Date(soldAt);
-  const ymd = Number.isNaN(d.getTime()) ? '00000000'
-    : `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+  // Receipt date is the Riyadh business date, not the device date.
+  const ymd = riyadhDateKey(soldAt).replaceAll('-', '') || '00000000';
   const suffix = String(idempotencyKey || '').replace(/[^a-zA-Z0-9]/g, '').slice(-6).toUpperCase().padStart(6, '0');
   return `OFF-${ymd}-${suffix}`;
 }
@@ -269,13 +270,14 @@ export function receiptHtml(sale, { companyName = 'Fieldnote', currencySymbol = 
 <p>${sale.invoice?.number
     ? `Invoice <b>${esc(sale.invoice.number)}</b><br><small>Offline receipt ${esc(sale.provisionalNumber)}</small>`
     : `<b>Offline receipt ${esc(sale.provisionalNumber)}</b><br><small>Provisional number — the final invoice number is issued when this sale syncs.</small>`}
-<br><small>${esc(new Date(sale.soldAt).toLocaleString())} · ${esc(sale.contactName || 'Walk-in customer')}</small></p>
+<br><small>${esc(formatRiyadhDateTime(sale.soldAt))} · ${esc(sale.contactName || 'Walk-in customer')}</small></p>
 <table>${lines}
 ${Number(sale.discount) > 0 ? `<tr><td>Total discount</td><td></td><td style="text-align:right">−${Number(sale.discount).toFixed(2)}</td></tr>` : ''}
 ${Number(sale.deliveryCharges) > 0 ? `<tr><td>Delivery charges</td><td></td><td style="text-align:right">${Number(sale.deliveryCharges).toFixed(2)}</td></tr>` : ''}
 <tr class="tot"><td>Total (incl. tax)</td><td></td><td style="text-align:right">${money(total)}</td></tr>
 <tr><td>Paid (${esc(sale.paymentMode || 'paid')}${sale.method ? ` · ${esc(sale.method)}` : ''})</td><td></td><td style="text-align:right">${money(paid)}</td></tr>
 ${pending > 0 ? `<tr><td>Pending</td><td></td><td style="text-align:right">${money(pending)}</td></tr>` : ''}
+${pending > 0 && sale.dueDate ? `<tr><td>Please pay by (payment due)</td><td></td><td style="text-align:right">${esc(sale.dueDate)}</td></tr>` : ''}
 </table>${sale.terms ? `<p><small>Terms: ${esc(sale.terms)}</small></p>` : ''}${exceptions}<p><small>Thank you.</small></p>
 <button onclick="window.print()">Print</button><script>window.addEventListener('load',()=>setTimeout(()=>window.print(),250))</script>
 </body></html>`;

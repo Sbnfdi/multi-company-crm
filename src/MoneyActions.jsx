@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, Printer } from 'lucide-react';
 import { alertDialog, confirmDialog, promptDialog } from './ConfirmDialog.jsx';
 import { downloadAuthed } from './PhaseA.jsx';
+import { formatRiyadhDateTime } from './riyadh-time.js';
 
 // Phase 5 (discoverability): the credit-note, CSV-export and POS-drawer
 // actions used to live only inside Operations/Reports. These shared
@@ -158,7 +159,7 @@ export function DrawerPanel({ req, money, onChanged }) {
       ? <div className="list-skeleton" aria-label="Loading drawer"><i /><i /></div>
       : session
         ? <div className="ops-form">
-            <span>Drawer open · float {money(session.opening_cash)} · since {String(session.opened_at || '').slice(0, 16).replace('T', ' ')}</span>
+            <span>Drawer open · float {money(session.opening_cash)} · since {formatRiyadhDateTime(session.opened_at)}</span>
             <input type="number" min="0" step="0.01" placeholder="Counted cash" aria-label="Counted cash"
               value={counted} onChange={e => setCounted(e.target.value)} />
             <button type="button" className="primary-action" disabled={busy} onClick={closeDrawer}>Close &amp; reconcile</button>
@@ -175,8 +176,8 @@ export function DrawerPanel({ req, money, onChanged }) {
         <button type="button" className="row-action" onClick={() => window.print()}><Printer size={13} /> Print</button>
       </div>
       <small>
-        Opened {String(zReport.openedAt || '').slice(0, 16).replace('T', ' ')}{zReport.openedBy ? ` by ${zReport.openedBy}` : ''}
-        {zReport.closedAt ? ` · closed ${String(zReport.closedAt).slice(0, 16).replace('T', ' ')}${zReport.closedBy ? ` by ${zReport.closedBy}` : ''}` : ''}
+        Opened {formatRiyadhDateTime(zReport.openedAt)}{zReport.openedBy ? ` by ${zReport.openedBy}` : ''}
+        {zReport.closedAt ? ` · closed ${formatRiyadhDateTime(zReport.closedAt)}${zReport.closedBy ? ` by ${zReport.closedBy}` : ''}` : ''}
       </small>
       <div className="z-report-rows">
         <span><small>Opening float</small><b>{money(zReport.openingCash)}</b></span>
@@ -196,7 +197,7 @@ export function DrawerPanel({ req, money, onChanged }) {
       <h3>Recent shifts</h3>
       {sessions.slice(0, 5).map(s => <div className="record-row" key={s.id}>
         <span className="record-main">
-          <b>{String(s.opened_at || '').slice(0, 16).replace('T', ' ')} · {s.status}</b>
+          <b>{formatRiyadhDateTime(s.opened_at)} · {s.status}</b>
           <small>{s.opened_by_name || ''} · float {money(s.opening_cash)}
             {s.status === 'closed' ? ` · expected ${money(s.expected_cash || 0)} · counted ${money(s.counted_cash || 0)} · variance ${money(s.variance || 0)}` : ''}</small>
         </span>

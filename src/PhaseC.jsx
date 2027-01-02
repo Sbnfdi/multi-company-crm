@@ -12,6 +12,7 @@ function Section({ title, sub, children }) {
 const Row = ({ main, sub, value, actions }) => <div className="record-row"><span className="record-main"><b>{main}</b><small>{sub}</small></span>
   {value !== undefined && <b className="record-value">{value}</b>}{actions}</div>;
 const today = () => new Date().toISOString().slice(0, 10);
+const Skeleton = ({ label: aria }) => <div className="list-skeleton" aria-label={aria}><i /><i /><i /></div>;
 const label = v => String(v || '').replaceAll('_', ' ');
 
 function useOps(req, refresh) {
@@ -175,7 +176,7 @@ export function Payroll({ req, money, token, refresh, t = x => x }) {
   const { msg, form, set, post, patch, act } = useOps(req, refresh);
   const [runs, setRuns] = useState([]), [openings, setOpenings] = useState([]),
     [applicants, setApplicants] = useState([]), [reviews, setReviews] = useState([]),
-    [employees, setEmployees] = useState([]), [detail, setDetail] = useState(null), [adj, setAdj] = useState({});
+    [employees, setEmployees] = useState([]), [detail, setDetail] = useState(null), [adj, setAdj] = useState({}), [loaded, setLoaded] = useState(false);
   const setAdjField = (id, k, v) => setAdj(a => ({ ...a, [id]: { ...(a[id] || {}), [k]: v } }));
   const load = useCallback(async () => {
     const [r, o, a, rv, e] = await Promise.all([
@@ -183,8 +184,8 @@ export function Payroll({ req, money, token, refresh, t = x => x }) {
       req('/api/payroll/applicants').catch(() => ({})), req('/api/payroll/reviews').catch(() => ({})),
       req('/api/hr/employees').catch(() => ({}))]);
     setRuns(r.runs || []); setOpenings(o.openings || []); setApplicants(a.applicants || []);
+    setReviews(rv.reviews || []); setEmployees(e.employees || []); setLoaded(true);
     if ((r.runs || []).length) { const d = await req(`/api/payroll/runs/${r.runs[0].id}`).catch(() => null); if (d) setDetail(d); }
-    setReviews(rv.reviews || []); setEmployees(e.employees || []);
   }, [req]);
   useEffect(() => { load(); }, [load]);
   return <div className="ops-grid">
@@ -214,6 +215,7 @@ export function Payroll({ req, money, token, refresh, t = x => x }) {
         <input type="number" min="0" placeholder="Deduction amount" aria-label="Deduction amount" value={adj[e.id]?.deductionAmount || ''}
           onChange={ev => setAdjField(e.id, 'deductionAmount', ev.target.value)} />
       </div>)}
+      {!loaded && <Skeleton label="Loading payroll" />}
       {runs.map(r => <Row key={r.id} main={`Payroll ${r.month}`}
         sub={`Gross ${money(r.total_gross)} · Attendance deductions ${money(r.total_deductions)} · GOSI employee ${money(r.total_gosi_employee || 0)} · Employer GOSI cost ${money(r.total_gosi_employer || 0)} · ${label(r.status)}`}
         value={money(r.total_net)}
@@ -275,12 +277,12 @@ export function Payroll({ req, money, token, refresh, t = x => x }) {
 export function Documents({ req, token, refresh, t = x => x }) {
   const { msg, setMsg, form, set, post, act } = useOps(req, refresh);
   const [folders, setFolders] = useState([]), [docs, setDocs] = useState([]),
-    [pages, setPages] = useState([]), [page, setPage] = useState(null), [sigs, setSigs] = useState([]);
+    [pages, setPages] = useState([]), [page, setPage] = useState(null), [sigs, setSigs] = useState([]), [loaded, setLoaded] = useState(false);
   const load = useCallback(async () => {
     const [f, d, w, s] = await Promise.all([
       req('/api/documents/folders').catch(() => ({})), req('/api/documents').catch(() => ({})),
       req('/api/wiki').catch(() => ({})), req('/api/signatures').catch(() => ({}))]);
-    setFolders(f.folders || []); setDocs(d.documents || []); setPages(w.pages || []); setSigs(s.signatures || []);
+    setFolders(f.folders || []); setDocs(d.documents || []); setPages(w.pages || []); setSigs(s.signatures || []); setLoaded(true);
   }, [req]);
   useEffect(() => { load(); }, [load]);
   function pickFile(event) {
@@ -309,6 +311,7 @@ export function Documents({ req, token, refresh, t = x => x }) {
           ...(form.dataUrl ? { dataUrl: form.dataUrl } : { url: form.docUrl }),
         }).then(() => { set('dataUrl', ''); return 'Document added.'; }), load)}>{t('Add document')}</button>
       </div>
+      {!loaded && <Skeleton label="Loading documents" />}
       {docs.map(d => <Row key={d.id} main={d.name}
         sub={`${d.folder_name || 'No folder'} · ${d.kind}${d.size_bytes ? ` · ${Math.round(d.size_bytes / 1024)} KB` : ''}`}
         actions={<span>
@@ -376,10 +379,10 @@ const RULE_ENTITIES = [
 ];
 export function Approvals({ req, money, user, refresh, t = x => x, hidePermissions = false }) {
   const { msg, form, set, post, put, act } = useOps(req, refresh);
-  const [rules, setRules] = useState([]), [inbox, setInbox] = useState([]);
+  const [rules, setRules] = useState([]), [inbox, setInbox] = useState([]), [loaded, setLoaded] = useState(false);
   const load = useCallback(async () => {
     const [r, a] = await Promise.all([req('/api/approvals/rules').catch(() => ({})), req('/api/approvals').catch(() => ({}))]);
-    setRules(r.rules || []); setInbox(a.approvals || []);
+    setRules(r.rules || []); setInbox(a.approvals || []); setLoaded(true);
     for (const rule of r.rules || []) { set(`thr-${rule.entity}`, rule.threshold); set(`role-${rule.entity}`, rule.approver_role); set(`on-${rule.entity}`, Number(rule.enabled) === 1); }
   }, [req]);
   useEffect(() => { load(); }, [load]);
@@ -409,7 +412,7 @@ export function Approvals({ req, money, user, refresh, t = x => x, hidePermissio
           <button className="row-action" onClick={() => act('Approve', () => post(`/api/approvals/${a.id}/decision`, { decision: 'approved' }).then(() => 'Approved. The requester can retry the action.'), load)}>Approve</button>
           <button className="row-action" onClick={() => act('Reject', () => post(`/api/approvals/${a.id}/decision`, { decision: 'rejected' }).then(() => 'Rejected.'), load)}>Reject</button>
         </span>} />)}
-      {!inbox.length && <p className="ops-empty">No approval requests yet.</p>}
+      {!loaded ? <Skeleton label="Loading approval requests" /> : !inbox.length && <p className="ops-empty">No approval requests yet.</p>}
     </Section>
     {!hidePermissions && <PermissionsMatrix req={req} canEdit={canEditRules} t={t} />}
   </div>;
@@ -470,6 +473,7 @@ export function Integrations({ req, refresh, t = x => x }) {
     : `${labelText}: ${status?.set ? `saved (${status.hint})` : 'not set'}`;
   const save = () => act('Save integrations', () => put('/api/integrations', {
     whatsappNumber: form.whatsappNumber, whatsappPhoneNumberId: form.whatsappPhoneNumberId,
+    whatsappTemplateName: form.whatsappTemplateName, whatsappTemplateLanguage: form.whatsappTemplateLanguage,
     whatsappAccessToken: form.whatsappAccessToken || undefined,
     whatsappVerifyToken: form.whatsappVerifyToken || undefined,
     whatsappAppSecret: form.whatsappAppSecret || undefined,
@@ -500,21 +504,27 @@ export function Integrations({ req, refresh, t = x => x }) {
       <p className="modal-note">You need your own Meta WhatsApp Business account: create an app at developers.facebook.com,
         add your business number, then paste its Phone number ID and a permanent access token here. Choose any verify
         token and enter the same one in Meta when registering the webhook
-        {' '}<code>{`${typeof window !== 'undefined' ? window.location.origin : ''}/api/webhooks/whatsapp`}</code>. The app secret (optional) lets us verify
-        incoming messages really came from Meta. Customers replying to your number land in your Inbox.</p>
+        {' '}<code>{`${typeof window !== 'undefined' ? window.location.origin : ''}/api/webhooks/whatsapp`}</code>. The app secret lets us verify
+        incoming messages really came from Meta — without it, incoming replies are rejected (fail-closed) and never reach your Inbox.
+        Free-form text only delivers inside Meta's 24-hour customer-service window; to message customers outside it, create a
+        Meta-approved template with one body variable {'{{1}}'} and enter its name + language below — sends then use that template.</p>
       <div className="ops-form">
         <input placeholder="WhatsApp number (+966…)" aria-label="WhatsApp number (+966)" value={form.whatsappNumber || ''} onChange={e => set('whatsappNumber', e.target.value)} />
         <input placeholder="WhatsApp phone number ID (Meta)" aria-label="WhatsApp phone number ID (Meta)" value={form.whatsappPhoneNumberId || ''} onChange={e => set('whatsappPhoneNumberId', e.target.value)} />
+        <input placeholder="Approved template name (optional, e.g. invoice_reminder)" aria-label="Approved WhatsApp template name" value={form.whatsappTemplateName || ''} onChange={e => set('whatsappTemplateName', e.target.value)} />
+        <input placeholder="Template language (e.g. en_US, ar, ur)" aria-label="WhatsApp template language" value={form.whatsappTemplateLanguage || ''} onChange={e => set('whatsappTemplateLanguage', e.target.value)} />
         {secretField('whatsappAccessToken', cred?.whatsapp.accessToken, 'WhatsApp access token')}
         {secretField('whatsappVerifyToken', cred?.whatsapp.verifyToken, 'Webhook verify token (you choose it)')}
-        {secretField('whatsappAppSecret', cred?.whatsapp.appSecret, 'App secret (optional)')}
+        {secretField('whatsappAppSecret', cred?.whatsapp.appSecret, 'App secret (needed for incoming replies)')}
         {channelActions('whatsapp')}
       </div>
       {cred && <p className="modal-note">{statusLine('Access token', cred.whatsapp.accessToken)} · {statusLine('Verify token', cred.whatsapp.verifyToken)} · {statusLine('App secret', cred.whatsapp.appSecret)}</p>}
       <Row main={t('Your email address')} sub={cred ? sourceLabel(cred.email.source) : ''} />
       <p className="modal-note">Use your own email provider (for example Resend, SendGrid or Mailgun): verify your
         company domain with them first (SPF/DKIM records in your DNS — the provider shows you exactly what to add),
-        then paste the provider API URL and API key here. Invoices and reminders then send from your own address.</p>
+        then paste the provider API URL and API key here. Resend, SendGrid and Mailgun URLs are auto-detected and use each
+        provider's own format; any other URL must accept the generic contract: POST JSON {'{from, fromName, to, subject, text}'}
+        with Authorization: Bearer API key, replying 2xx JSON {'{id}'}. Invoices and reminders then send from your own address.</p>
       <div className="ops-form">
         <input placeholder="Email from address (billing@yourcompany.com)" aria-label="Email from address (billing@yourcompany.com)" value={form.emailFrom || ''} onChange={e => set('emailFrom', e.target.value)} />
         <input placeholder="Email from name (your company)" aria-label="Email from name (your company)" value={form.emailFromName || ''} onChange={e => set('emailFromName', e.target.value)} />
@@ -526,7 +536,9 @@ export function Integrations({ req, refresh, t = x => x }) {
       <Row main={t('Your SMS sender')} sub={cred ? sourceLabel(cred.sms.source) : ''} />
       <p className="modal-note">Use your own SMS provider account: get your sender ID / number approved by the
         provider (and your telecom regulator where required), then paste the provider API URL, API key and the
-        approved sender ID here. Messages then show your company name/number, billed to your provider account.</p>
+        approved sender ID here. A Twilio Messages URL is auto-detected (save the key as AccountSID:AuthToken); any other URL
+        must accept the generic contract: POST JSON {'{from, to, text}'} with Authorization: Bearer API key, replying 2xx JSON {'{id}'}.
+        Messages then show your company name/number, billed to your provider account.</p>
       <div className="ops-form">
         <input placeholder="SMS sender ID / number" aria-label="SMS sender ID / number" value={form.smsSender || ''} onChange={e => set('smsSender', e.target.value)} />
         <input placeholder="Provider API URL (https://…)" aria-label="Provider API URL (https://)" value={form.smsApiUrl || ''} onChange={e => set('smsApiUrl', e.target.value)} />
@@ -537,21 +549,27 @@ export function Integrations({ req, refresh, t = x => x }) {
         {cred.credentialsUpdatedAt ? ` · Credentials last updated ${cred.credentialsUpdatedAt}` : ''}</p>}
       <div className="ops-form">
         <button className="primary-action" onClick={save}>Save</button>
-        <button className="row-action" onClick={() => act('Process queue', () => post('/api/integrations/process-queue')
-          .then(r => `Queue: ${r.sent} sent, ${r.failed} failed, ${r.pending} still pending provider.`), load)}>Process delivery queue</button>
+        <button className="row-action" onClick={() => act('Process queue', () => post('/api/integrations/process-queue', { force: true })
+          .then(r => `Queue: ${r.sent} sent, ${r.retried || 0} retry scheduled, ${r.deadLetter || 0} dead-lettered, ${r.optedOut || 0} opted out (not sent), ${r.pending} still pending.`), load)}>Process delivery queue</button>
+        <button className="row-action" onClick={() => act('Requeue failed', () => post('/api/integrations/queue/requeue-failed')
+          .then(r => r.requeued ? `${r.requeued} failed message(s) requeued — process the queue to send them.` : 'No failed messages to requeue.'), load)}>Requeue failed messages</button>
       </div>
       {info?.readiness && <>
         <Row main="Setup readiness" sub="What is still needed before each channel can really send. Queued messages are not sent until their channel is ready." />
-        {[['whatsapp', 'WhatsApp'], ['email', 'Email'], ['sms', 'SMS'], ['cron', 'Automatic daily tasks (cron)'], ['encryption', 'Credential encryption']].map(([key, name]) => {
+        {[['whatsapp', 'WhatsApp (sending)'], ['whatsappWebhook', 'WhatsApp webhook (incoming replies)'], ['email', 'Email'], ['sms', 'SMS'], ['cron', 'Automatic daily tasks (cron)'], ['encryption', 'Credential encryption']].map(([key, name]) => {
           const r = info.readiness[key];
           if (!r) return null;
+          const warn = (r.warnings || []).length ? ` Warning: ${r.warnings.join('; ')}.` : '';
+          const last = key === 'cron' && r.lastRun ? ` Last run ${r.lastRun.started_at} (${r.lastRun.status}).` : '';
           return <Row key={key} main={`${r.ready ? '✓' : '⚠'} ${name}`}
-            sub={r.ready ? 'Ready.' : `Still needed: ${r.missing.join('; ')}.`} />;
+            sub={r.ready ? `Ready.${warn}${last}` : `Still needed: ${(r.blockers?.length ? r.blockers : r.missing).join('; ')}.${warn}${last}`} />;
         })}
       </>}
-      <Row main="Automatic daily tasks" sub={info?.providers?.cron?.configured
-        ? 'Switched on: daily billing, reminders, renewals and message delivery run automatically.'
-        : 'Warning: automatic daily tasks are not switched on (CRON_SECRET is not set on the server). Billing, reminders and renewals may not run automatically — use Process delivery queue / manual runs meanwhile.'} />
+      <Row main="Automatic daily tasks" sub={!info?.providers?.cron?.configured
+        ? 'Warning: automatic daily tasks are not switched on (CRON_SECRET is not set on the server). Billing, reminders and renewals may not run automatically — use Process delivery queue / manual runs meanwhile.'
+        : info?.readiness?.cron?.stale
+          ? 'Warning: CRON_SECRET is set but no recent daily run is recorded — the scheduler may not be calling in. Billing, reminders and delivery may be stale; use Process delivery queue / manual runs meanwhile.'
+          : 'Switched on and running: daily billing, reminders, renewals and message delivery run automatically. Failed sends retry with backoff, then dead-letter for requeue above.'} />
       {(info?.queue || []).map((q, i) => <Row key={i}
         main={`${q.channel} · ${q.status === 'pending_provider' ? 'queued — not sent yet (waiting for provider)' : q.status === 'sent' ? 'sent to provider (delivery receipt not tracked)' : label(q.status)}`}
         value={String(q.n)} />)}

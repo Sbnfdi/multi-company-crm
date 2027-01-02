@@ -3,7 +3,9 @@
 // Scope: ZATCA Phase 1 (generation) — 15% VAT calculation on every invoice
 // plus the Phase 1 QR code (TLV-encoded, base64) printed on the invoice.
 // Phase 2 integration (Fatoora clearance/reporting, CSID onboarding, UBL
-// XML, cryptographic stamp) is NOT implemented here. VAT collected is
+// XML, cryptographic stamp) lives in zatca-phase2.js / zatca-ubl.js and
+// replaces this QR with the 9-tag Phase 2 QR once a production CSID is
+// active. VAT collected is
 // tracked as a payable (ledger account 2100); the company still files and
 // pays through the ZATCA portal — nothing is auto-transferred.
 import QRCode from 'qrcode';
@@ -11,12 +13,52 @@ import QRCode from 'qrcode';
 export const VAT_LABEL = 'VAT / ضريبة القيمة المضافة';
 export const DEFAULT_VAT_RATE_BPS = 1500; // 15%
 
+// --- Seller identity formats (shared by Settings, print/PDF warnings and
+// Phase 2 onboarding so every surface judges the same value the same way).
+// Saudi VAT registration number: 15 digits, first and last digit 3.
+// Saudi CR (commercial registration / unified national number): 10 digits.
+// Saudi IBAN: SA + 22 digits AND a valid ISO 13616 mod-97 check digit —
+// shape alone let a mistyped digit print on invoices customers pay to.
+export const isSaudiVatNumber = v => /^3\d{13}3$/.test(String(v || ''));
+export const isSaudiCrNumber = v => /^\d{10}$/.test(String(v || ''));
+export function isSaudiIban(raw) {
+  const v = String(raw || '').replace(/\s+/g, '').toUpperCase();
+  if (!/^SA\d{22}$/.test(v)) return false;
+  const rearranged = v.slice(4) + v.slice(0, 4);
+  let rem = 0;
+  for (const ch of rearranged) {
+    const digits = /\d/.test(ch) ? ch : String(ch.charCodeAt(0) - 55);
+    for (const d of digits) rem = (rem * 10 + Number(d)) % 97;
+  }
+  return rem === 1;
+}
+// Mandatory seller fields, as field keys ([] = complete). A present but
+// malformed VAT/CR/IBAN counts as missing: it must warn exactly like an
+// empty one instead of printing as if it were valid. VAT only counts
+// when ZATCA VAT is on; legal name/CR/address/IBAN are always expected
+// on a Saudi tax invoice.
+export function sellerDetailsMissing(settings = {}) {
+  const missing = [];
+  const zatcaOn = settings.zatcaEnabled !== false && settings.zatcaEnabled !== 0;
+  if (zatcaOn && !isSaudiVatNumber(settings.vatNumber)) missing.push('vatNumber');
+  if (!String(settings.sellerLegalName || '').trim()) missing.push('sellerLegalName');
+  if (!isSaudiCrNumber(settings.crNumber)) missing.push('crNumber');
+  if (!String(settings.address || '').trim()) missing.push('address');
+  if (!isSaudiIban(settings.iban)) missing.push('iban');
+  return missing;
+}
+
 // --- ZATCA Phase 1 QR payload: TLV (tag, length, value) -> base64 ---
 // Tag 1 seller name, 2 VAT registration number, 3 timestamp (ISO 8601),
 // 4 invoice total incl. VAT, 5 VAT amount. Amounts are decimal strings
 // with two places, e.g. "1150.00".
 function tlv(tag, value) {
   const bytes = Buffer.from(String(value ?? ''), 'utf8');
+  // The length is ONE byte. A seller legal name over 255 UTF-8 bytes
+  // (e.g. a long Arabic name) used to wrap modulo 256 and silently
+  // corrupt every following tag — refuse instead of printing a QR
+  // that decodes to garbage. Settings caps the name at save time.
+  if (bytes.length > 255) throw new RangeError(`ZATCA QR tag ${tag} exceeds 255 bytes; shorten the seller legal name.`);
   return Buffer.concat([Buffer.from([tag, bytes.length]), bytes]);
 }
 const money2 = cents => (Number(cents || 0) / 100).toFixed(2);
@@ -39,6 +81,7 @@ export function decodeZatcaQr(payload) {
   let i = 0;
   while (i + 2 <= buf.length) {
     const tag = buf[i], len = buf[i + 1];
+    if (i + 2 + len > buf.length) break; // truncated tag: never invent bytes
     tags[tag] = buf.subarray(i + 2, i + 2 + len).toString('utf8');
     i += 2 + len;
   }

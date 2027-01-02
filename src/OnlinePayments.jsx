@@ -207,7 +207,7 @@ export function PayLinkPublic({ token }) {
       <p>Total {moneyFmt(invoice.total, invoice.currency)} · Paid {moneyFmt(invoice.paid, invoice.currency)}
         {invoice.credited > 0 ? ` · Credit applied ${moneyFmt(invoice.credited, invoice.currency)}` : ''}
         {' '}· <b>{invoice.pending > 0 ? `Pending ${moneyFmt(invoice.pending, invoice.currency)}` : 'Paid in full'}</b>
-        {invoice.dueDate ? ` · due ${invoice.dueDate}` : ''} · link expires {String(link.expiresAt).slice(0, 10)}</p>
+        {invoice.dueDate ? ` · payment due ${invoice.dueDate}` : ''} · link expires {String(link.expiresAt).slice(0, 10)}</p>
       {invoice.pending > 0
         ? <PayNowBox onlinePayments={data.onlinePayments} pending={invoice.pending} currency={invoice.currency}
             onPay={async body => (await publicFetch(`/api/pay/${encodeURIComponent(token)}/checkout`,

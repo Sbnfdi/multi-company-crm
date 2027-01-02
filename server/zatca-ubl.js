@@ -266,7 +266,10 @@ function party({ name, vatNumber, address, registrationName, crNumber }) {
     + (address ? postalAddress(address) : '')
     + (vatNumber ? `<cac:PartyTaxScheme><cbc:CompanyID>${esc(vatNumber)}</cbc:CompanyID>`
       + '<cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:PartyTaxScheme>' : '')
-    + `<cac:PartyLegalEntity><cbc:RegistrationName>${esc(registrationName || name || '')}</cbc:RegistrationName></cac:PartyLegalEntity>`
+    // Simplified (B2C) buyer is optional: omit the legal entity entirely
+    // instead of emitting an empty RegistrationName ZATCA rejects.
+    + ((registrationName || name)
+      ? `<cac:PartyLegalEntity><cbc:RegistrationName>${esc(registrationName || name)}</cbc:RegistrationName></cac:PartyLegalEntity>` : '')
     + '</cac:Party>';
 }
 

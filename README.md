@@ -116,15 +116,34 @@ What each company needs:
 
 - **WhatsApp:** its own Meta WhatsApp Business account + business number,
   the number's Phone number ID and a permanent access token; a verify
-  token it chooses (entered identically in Meta and in Settings); app
-  secret optional but recommended.
-- **Email:** its own provider account (e.g. Resend/SendGrid/Mailgun), its
-  domain verified with the provider (SPF/DKIM DNS records — the company's
-  job), then the provider API URL + key and its from address/name.
-  Generic HTTP API: Bearer key, JSON `{from, fromName, to, subject, text}`.
+  token it chooses (entered identically in Meta and in Settings); and the
+  app secret (without it incoming replies are rejected fail-closed).
+  Free-form text only delivers inside Meta's 24-hour customer-service
+  window — for messages outside it, configure a Meta-approved template
+  (one `{{1}}` body variable) name + language in Settings and sends use
+  that template. Readiness in Settings names every missing input,
+  including undecryptable saved secrets and webhook gaps, exactly as the
+  send path sees them.
+- **Email:** its own provider account, its domain verified with the
+  provider (SPF/DKIM DNS records — the company's job), then the provider
+  API URL + key and its from address/name. Resend, SendGrid and Mailgun
+  URLs are auto-detected and use each provider's native format; any other
+  URL must implement the generic contract: POST JSON
+  `{from, fromName, to, subject, text}` with a Bearer API key, replying
+  2xx JSON `{id}` (or `{messageId}`).
 - **SMS:** its own SMS provider account with an approved sender ID/number,
-  then the provider API URL + key and sender. Generic HTTP API: Bearer
-  key, JSON `{from, to, text}`.
+  then the provider API URL + key and sender. A Twilio Messages URL is
+  auto-detected (save the key as `AccountSID:AuthToken`); any other URL
+  must implement the generic contract: POST JSON `{from, to, text}` with
+  a Bearer API key, replying 2xx JSON `{id}` (or `{messageId}`).
+
+Delivery reliability: the queue worker claims each row with a lease, so
+cron + manual processing can never send the same message twice; provider
+calls time out and one run has a time budget; retryable failures
+(timeout/network/429/5xx) retry with exponential backoff, permanent
+failures and exhausted retries dead-letter for manual requeue in
+Settings; contact opt-outs are honoured at enqueue and again at send
+time (account-access links excepted).
 
 Server environment variables (Vercel only, names only — never commit values):
 
@@ -135,15 +154,25 @@ Server environment variables (Vercel only, names only — never commit values):
   `JWT_SECRET` when it is the fallback) makes saved company secrets
   undecryptable until each company re-enters them — the UI flags this as
   "re-enter credentials" instead of failing.
-- `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET` —
-  optional global fallback WhatsApp credentials.
-- `EMAIL_API_KEY` + `EMAIL_API_URL`, `SMS_API_KEY` + `SMS_API_URL` —
-  optional global fallback email/SMS provider.
+- `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`,
+  `WHATSAPP_PHONE_NUMBER_ID` — optional global fallback WhatsApp credentials.
+- `EMAIL_API_KEY` + `EMAIL_API_URL` (+ optional `EMAIL_FROM`),
+  `SMS_API_KEY` + `SMS_API_URL` (+ optional `SMS_SENDER`) — optional
+  global fallback email/SMS provider. A half-set pair is named exactly in
+  Settings readiness instead of failing silently.
 - `CRON_SECRET` — protects `POST /api/jobs/run`; Vercel Cron (daily 06:00
   UTC, see `vercel.json`) sends it automatically as a Bearer token. The job
   runs contract billing, follow-up automation, scheduled campaigns, SLA and
   renewal notifications, and the delivery-queue worker, idempotently across
-  all companies. Without `CRON_SECRET` the endpoint returns 503.
+  all companies. Every run is recorded (`cron_runs`); overlapping runs get
+  409, a run with any failed/pending part reports `ok:false` /
+  `status:"partial"` with reasons, and Settings warns when no run has
+  been recorded in over 36 hours. Without `CRON_SECRET` the endpoint
+  returns 503.
+- Optional delivery tuning: `PROVIDER_TIMEOUT_MS`,
+  `DELIVERY_PROCESS_BUDGET_MS`, `DELIVERY_MAX_ATTEMPTS`,
+  `DELIVERY_RETRY_BASE_MS`, `DELIVERY_LEASE_MS`, `CRON_SUBJOB_TIMEOUT_MS`
+  (defaults in `.env.example`).
 
 ## Rollout status
 
@@ -203,21 +232,56 @@ tick view/edit — applies on the employee's next refresh). Settings, team
 management and integrations are owner/admin-only and cannot be granted to
 other roles; owners/admins always keep full access.
 
-## ZATCA VAT (Phase G)
+## ZATCA VAT + Phase 2 (Fatoora)
 
 ZATCA VAT is **on by default at 15%** for every company: every new invoice
 (manual, POS, contract billing, rental, quote conversion) automatically adds
 VAT and prints a **ZATCA Phase 1 QR code** (TLV-encoded seller name, VAT
 registration number, timestamp, total incl. VAT, VAT amount) on the print
 view, PDF, POS receipt and customer portal. Quotes carry the same VAT.
-Configure in **Settings → Tax / ZATCA VAT**: 15-digit VAT registration
-number, seller legal name, rate, and whether prices already include VAT
-(exclusive = VAT added on top; inclusive = VAT extracted). Zero-rated lines
-(per-line tax rate 0) are supported; discounts reduce the taxable amount.
-VAT collected posts to ledger account **2100 Tax payable (ZATCA VAT)** and
-the **ZATCA VAT summary** (Operations) shows output VAT less credit-note
-VAT = amount payable. VAT is **not** sent to ZATCA automatically — the
-company files and pays through the ZATCA portal. This is Phase 1
-(generation) only; Phase 2 Fatoora clearance/reporting is not included.
-Companies that are not Saudi VAT-registered can turn ZATCA VAT off in
-Settings and fall back to the legacy default tax rate.
+Zero-rated lines (per-line tax rate 0) are supported; discounts reduce the
+taxable amount. VAT collected posts to ledger account **2100 Tax payable
+(ZATCA VAT)** and the **ZATCA VAT summary** (Operations) shows output VAT
+less credit-note VAT = amount payable. The company still files and pays
+VAT through the ZATCA portal — nothing is auto-transferred. Companies that
+are not Saudi VAT-registered can turn ZATCA VAT off in Settings and fall
+back to the legacy default tax rate.
+
+**Phase 1 vs Phase 2, honestly:** until a company completes Fatoora
+onboarding and holds an active production CSID, invoices are Phase 1
+(generation) only and are **not sent to ZATCA** — every status surface
+says so, and the QR is labelled incomplete while the seller VAT number is
+missing/invalid. After onboarding, standard (B2B) invoices are **cleared**
+and simplified (B2C) invoices **reported** to Fatoora (signed UBL 2.1 XML,
+ICV/PIH hash chain, 9-tag QR; credit/debit notes included), with a retry
+queue: transient/network failures stay pending with exponential backoff
+and are resubmitted by the scheduled-jobs run; validation rejections are
+never auto-retried (the signed XML is immutable) and wait for correction.
+Sandbox onboarding has no legal effect; production needs its own CSID.
+
+Exact inputs the company must supply (nothing is fabricated):
+
+- Settings → Tax / ZATCA VAT: VAT registration number (15 digits,
+  starting and ending with 3), seller legal name, CR number (exactly
+  10 digits), valid Saudi IBAN (SA + 22 digits, mod-97 check digit),
+  VAT rate, prices-include-VAT choice.
+- Settings → Invoice details: seller address printed on invoices.
+- Settings → ZATCA Phase 2: environment (sandbox/production), invoice
+  types (1000/0100/1100), branch/organisation unit, EGS common name,
+  industry, structured seller address (street, 4-digit building number,
+  district, city, 5-digit postal code, region optional), then the
+  6-digit one-time password (OTP, valid 1 hour) from the Fatoora portal
+  (fatoora.zatca.gov.sa → Onboard new solution unit; the VAT registration
+  must be active) for the compliance CSID, compliance checks, and the
+  production CSID. Changing the VAT number, legal name, structured
+  address or EGS profile after a CSR exists resets onboarding (new CSR +
+  OTP), because those values are baked into the CSID certificate. CSID
+  expiry is shown in Settings; an expired CSID needs re-onboarding.
+- Per standard (B2B) invoice: buyer name, buyer VAT number (15 digits,
+  starting/ending 3) and buyer structured address (street, 4-digit
+  building number, district, city, 5-digit postal code).
+- Server: `INTEGRATION_ENCRYPTION_KEY` (encrypts the stamp key/CSID
+  secrets at rest) and `CRON_SECRET` plus a scheduler calling
+  `POST /api/jobs/run` (automatic retry sweep). `ZATCA_API_BASE_URL`
+  overrides the Fatoora base URL for tests/mocks only and is flagged in
+  Settings when set.

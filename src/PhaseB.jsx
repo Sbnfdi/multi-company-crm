@@ -68,13 +68,13 @@ function contractVat(amountCents, rateBps, inclusive) {
 }
 export function Contracts({ req, data, money, user, refresh, settings }) {
   const { msg, form, set, post, act } = useOps(req, refresh);
-  const [contracts, setContracts] = useState([]), [renewals, setRenewals] = useState([]);
+  const [contracts, setContracts] = useState([]), [renewals, setRenewals] = useState([]), [loaded, setLoaded] = useState(false);
   const load = useCallback(async () => {
     const [c, r] = await Promise.all([
       req('/api/contracts').catch(() => ({})),
       req('/api/contracts/renewals').catch(() => ({})),
     ]);
-    setContracts(c.contracts || []); setRenewals(r.renewals || []);
+    setContracts(c.contracts || []); setRenewals(r.renewals || []); setLoaded(true);
   }, [req]);
   useEffect(() => { load(); }, [load]);
 
@@ -140,14 +140,14 @@ export function Contracts({ req, data, money, user, refresh, settings }) {
           {['active', 'paused', 'expired'].includes(c.status) && <button className="row-action" onClick={() => transition(c, 'renew')}>Renew</button>}
           {c.status !== 'cancelled' && <button className="row-action" onClick={() => transition(c, 'cancel')}>Cancel</button>}
         </>} />)}
-      {!contracts.length && <p className="bell-empty">No contracts yet. Create the first recurring agreement above.</p>}
+      {!loaded ? <Skeleton label="Loading contracts" /> : !contracts.length && <p className="bell-empty">No contracts yet. Create the first recurring agreement above.</p>}
     </Section>
     <Section title="Renewals due soon" sub="Contracts approaching their renewal date.">
       {renewals.map(c => <Row key={c.id} main={`${c.number || ''} · ${c.title}`}
         sub={`${c.contact_name || 'Customer'} · ${label(c.status)} · renews ${dOnly(c.renewal_date)}`}
         value={money(c.amount)}
         actions={<button className="row-action" onClick={() => transition(c, 'renew')}>Renew</button>} />)}
-      {!renewals.length && <p className="bell-empty">No renewals coming due.</p>}
+      {!loaded ? <Skeleton label="Loading renewals" /> : !renewals.length && <p className="bell-empty">No renewals coming due.</p>}
     </Section>
   </div>;
 }
@@ -156,13 +156,13 @@ export function Contracts({ req, data, money, user, refresh, settings }) {
 
 export function Rentals({ req, data, money, user, refresh }) {
   const { msg, form, set, post, act } = useOps(req, refresh);
-  const [resources, setResources] = useState([]), [bookings, setBookings] = useState([]);
+  const [resources, setResources] = useState([]), [bookings, setBookings] = useState([]), [loaded, setLoaded] = useState(false);
   const load = useCallback(async () => {
     const [r, b] = await Promise.all([
       req('/api/rentals/resources').catch(() => ({})),
       req('/api/rentals/bookings').catch(() => ({})),
     ]);
-    setResources(r.resources || []); setBookings(b.bookings || []);
+    setResources(r.resources || []); setBookings(b.bookings || []); setLoaded(true);
   }, [req]);
   useEffect(() => { load(); }, [load]);
 
@@ -199,7 +199,7 @@ export function Rentals({ req, data, money, user, refresh }) {
       {resources.map(r => <Row key={r.id} main={r.name}
         sub={`${label(r.kind)} · ${label(r.status)} · deposit ${money(r.deposit_amount)}`}
         value={`${money(r.rate_per_day)}/day`} />)}
-      {!resources.length && <p className="bell-empty">No resources yet. Add the first one above.</p>}
+      {!loaded ? <Skeleton label="Loading resources" /> : !resources.length && <p className="bell-empty">No resources yet. Add the first one above.</p>}
     </Section>
     <Section title="New booking" sub="Overlapping bookings for the same resource are rejected.">
       <div className="ops-form">
@@ -233,7 +233,7 @@ export function Rentals({ req, data, money, user, refresh }) {
           {!['returned', 'cancelled'].includes(b.status) &&
             <button className="row-action" onClick={() => transition(b, 'cancel')}>Cancel</button>}
         </>} />)}
-      {!bookings.length && <p className="bell-empty">No bookings yet.</p>}
+      {!loaded ? <Skeleton label="Loading bookings" /> : !bookings.length && <p className="bell-empty">No bookings yet.</p>}
     </Section>
   </div>;
 }
@@ -242,10 +242,10 @@ export function Rentals({ req, data, money, user, refresh }) {
 
 export function Campaigns({ req, data, money, user, refresh }) {
   const { msg, setMsg, form, set, post, patch, act } = useOps(req, refresh);
-  const [campaigns, setCampaigns] = useState([]);
+  const [campaigns, setCampaigns] = useState([]), [loaded, setLoaded] = useState(false);
   const load = useCallback(async () => {
     const d = await req('/api/campaigns').catch(() => ({}));
-    setCampaigns(d.campaigns || []);
+    setCampaigns(d.campaigns || []); setLoaded(true);
   }, [req]);
   useEffect(() => { load(); }, [load]);
 
@@ -298,7 +298,7 @@ export function Campaigns({ req, data, money, user, refresh }) {
           {!['sent', 'cancelled'].includes(c.status) &&
             <button className="row-action" onClick={() => act('Cancel campaign', () => post(`/api/campaigns/${c.id}/cancel`), load)}>Cancel</button>}
         </>} />; })}
-      {!campaigns.length && <p className="bell-empty">No campaigns yet. Create the first one above.</p>}
+      {!loaded ? <Skeleton label="Loading campaigns" /> : !campaigns.length && <p className="bell-empty">No campaigns yet. Create the first one above.</p>}
     </Section>
     <Section title="Contact opt-out" sub="Stop (or resume) marketing messages to a contact on one channel.">
       <div className="ops-form">
