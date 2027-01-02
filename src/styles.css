@@ -2440,3 +2440,98 @@ h1,h2,h3,h4,.section-overline,.eyebrow,.date-line,.stat-head,
   .doc-sheet-head{display:flex!important;visibility:visible!important}
   .doc-sheet-head .doc-brand,.doc-sheet-head .doc-title{visibility:visible!important}
 }
+
+/* ============================================================
+   Professional long-portrait invoice (Abdullah 2027-01-02):
+   A4 portrait sheet (210x297) for preview, print and PDF.
+   Elegant minimal enterprise; brand colours unchanged.
+   Screen: sheet keeps the A4 ratio and grows taller for long
+   invoices. Print: @page A4 portrait, sheet fills the page. */
+.doc-modal{width:min(900px,calc(100vw - 16px))}
+.settings-preview{position:static}
+.doc-sheet{
+  width:min(794px,100%);margin-inline:auto;box-sizing:border-box;
+  aspect-ratio:210/297;display:flex;flex-direction:column;
+  padding:48px 52px;background:#fff;color:#22281f;
+  border:1px solid #e7eae2;border-top:6px solid var(--brand-primary,#405c3d);
+  border-radius:4px;box-shadow:0 18px 48px rgba(32,41,32,.14);
+  font-size:13px;line-height:1.55}
+.doc-sheet-head{display:flex;justify-content:space-between;gap:24px;flex-wrap:wrap;
+  border-bottom:0;padding-bottom:20px}
+.doc-sheet-head .doc-brand{flex:1 1 260px;min-width:min(260px,100%)}
+.doc-brand b{font-size:19px;line-height:1.25;letter-spacing:-.01em}
+.doc-brand small{font-size:11.5px;color:#5c665c;margin-top:3px}
+.doc-seller-label{color:var(--brand-primary,#405c3d);font-size:10px}
+.doc-logo{width:64px;height:64px}
+.doc-title{text-align:end;justify-items:end}
+.doc-title span{font-size:30px;letter-spacing:.06em;font-weight:800;
+  color:var(--brand-primary,#405c3d);text-transform:uppercase;line-height:1.05}
+.doc-title b{font-size:16px}
+.doc-title small{font-size:11.5px;color:#5c665c;text-transform:none}
+.doc-title .doc-void{color:#9c3d27}
+.doc-meta{display:grid;grid-template-columns:1.2fr .8fr;gap:16px;padding:18px 0 22px;
+  border-top:1px solid #e7eae2}
+.doc-meta>span{background:#f7f8f3;border:1px solid #e7eae2;border-radius:10px;
+  padding:14px 16px;align-content:start}
+.doc-meta small{font-size:10px;letter-spacing:.12em}
+.doc-meta b{font-size:15px}
+.doc-meta span small:not(:first-child){letter-spacing:0;text-transform:none;
+  font-weight:500;font-size:11.5px}
+.doc-lines{font-size:12.5px;border:1px solid #e7eae2;border-radius:10px;
+  overflow:hidden;border-collapse:separate;border-spacing:0}
+.doc-lines th{background:color-mix(in srgb,var(--brand-accent,#c5dda9) 32%,#fff);
+  color:#33402f;font-size:10.5px;letter-spacing:.08em;padding:11px 12px;
+  border-bottom:1px solid #dde3d4;text-align:end}
+.doc-lines th:first-child{text-align:start}
+.doc-lines td{padding:11px 12px;border-bottom:1px solid #eef1ea;text-align:end;
+  font-variant-numeric:tabular-nums;vertical-align:top}
+.doc-lines td:first-child{text-align:start;font-weight:600}
+.doc-lines tbody tr:nth-child(even) td{background:#fafbf7}
+.doc-lines tbody tr:last-child td{border-bottom:0}
+.doc-bottom{display:grid;grid-template-columns:1fr minmax(250px,320px);
+  grid-template-areas:"pay totals" "qr totals";gap:18px 28px;
+  align-items:start;margin-top:22px}
+.doc-pay{grid-area:pay;display:grid;gap:12px}
+.doc-iban{border:1px solid #e7eae2;border-inline-start:4px solid var(--brand-primary,#405c3d);
+  border-radius:10px;padding:12px 16px;display:grid;gap:2px;background:#fbfcf9}
+.doc-iban small{color:#5c665c;font-size:10.5px;letter-spacing:.1em;
+  text-transform:uppercase;font-weight:700}
+.doc-iban b{font-size:14px;letter-spacing:.04em;overflow-wrap:anywhere}
+.doc-iban small:last-child{letter-spacing:0;text-transform:none;font-weight:500}
+.doc-bottom .doc-zatca{grid-area:qr;margin-top:0!important}
+.doc-zatca img{border:1px solid #e7eae2;border-radius:8px;padding:4px;background:#fff}
+.doc-totals{grid-area:totals;display:grid;gap:0;padding:6px 0 0;justify-items:stretch}
+.doc-totals span{display:flex;justify-content:space-between;gap:24px;min-width:0;
+  padding:7px 2px;font-size:12.5px;border-bottom:1px solid #eef1ea}
+.doc-totals .doc-total{border-bottom:0;border-top:0;margin-top:10px;
+  background:var(--brand-primary,#405c3d);color:#fff;border-radius:10px;
+  padding:14px 16px;font-size:16px;align-items:center}
+.doc-totals .doc-total small{color:#e8f0e2;font-weight:700;letter-spacing:.04em}
+.doc-totals .doc-total b{font-size:19px}
+.doc-foot{margin-top:auto;padding-top:18px;border-top:1px solid #e7eae2;
+  font-size:11.5px;color:#5c665c}
+.doc-foot .seller-warning{color:#9c3d27;font-weight:600}
+@media(max-width:700px){
+  .doc-sheet{padding:26px 20px;aspect-ratio:auto;min-height:0}
+  .doc-title span{font-size:23px}
+  .doc-meta{grid-template-columns:1fr}
+  .doc-bottom{grid-template-columns:1fr;grid-template-areas:"totals" "pay" "qr"}
+  .doc-lines{min-width:0;font-size:11px}
+  .doc-lines th,.doc-lines td{padding:8px 6px}
+}
+@page{size:A4 portrait;margin:12mm}
+@media print{
+  .doc-sheet{width:auto;aspect-ratio:auto;min-height:268mm;margin:0;
+    padding:10mm 4mm 6mm;border:0;border-top:6px solid var(--brand-primary,#405c3d);
+    border-radius:0;box-shadow:none;
+    -webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .doc-lines thead{display:table-header-group}
+  .doc-lines tr,.doc-bottom,.doc-meta{break-inside:avoid}
+  .doc-modal{width:auto;padding:0;background:#fff}
+}
+/* POS receipt: same professional sheet language, narrow portrait. */
+.doc-receipt{max-width:420px;background:#fff;border:1px solid #e7eae2;
+  border-top:6px solid var(--brand-primary,#405c3d);border-radius:4px;
+  padding:28px 26px;color:#22281f;box-shadow:0 14px 36px rgba(32,41,32,.12)}
+.doc-receipt>b{font-size:18px}
+@media print{.doc-receipt{box-shadow:none;max-width:none}}

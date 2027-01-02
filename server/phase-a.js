@@ -157,9 +157,6 @@ export async function buildDocumentPdf({ settings, doc, lines, contactName }) {
   const qrText = zatcaQr || `${settings.displayName}|${doc.number}|${doc.currency} ${(Number(doc.total) / 100).toFixed(2)}|${doc.created_at?.slice(0, 10) || today()}`;
   const qr = QRCode.create(qrText, { errorCorrectionLevel: 'M' });
   const [r, g, b] = hexRgb(settings.primaryColor);
-  let content = '';
-  const text = (x, y, size, str, bold = false) => { content += `BT /${bold ? 'F2' : 'F1'} ${size} Tf ${x} ${y} Td (${pdfEscape(str)}) Tj ET\n`; };
-  content += `${r} ${g} ${b} rg 0 752 595 90 re f 0 0 0 rg\n`;
   let logoRef = null, logoW = 0, logoH = 0;
   const m = /^data:image\/(png|jpeg);base64,(.+)$/.exec(settings.logoDataUrl || '');
   if (m) {
@@ -180,17 +177,26 @@ export async function buildDocumentPdf({ settings, doc, lines, contactName }) {
       }
     } catch { logoRef = null; }
   }
-  // Seller block first, always: labelled name + address in the brand
-  // band (fitted/wrapped inside the page), then VAT/CR/IBAN dark on
-  // white below the band so they can never overflow or vanish.
-  const sellerX = logoRef ? 150 : 40, sellerW = 595 - sellerX - 40;
+  // Professional long-portrait A4 invoice (Abdullah 2027-01-02):
+  // same layout as the preview/print sheet — seller block, billed-to
+  // and details cards, tinted table header with zebra rows, totals
+  // with a brand total band, IBAN box + ZATCA QR, footer with page
+  // numbers. Long invoices paginate instead of truncating lines.
+  const pages = [];
+  let content = '';
+  const INK = '0.13 0.16 0.12', GREY = '0.36 0.40 0.36', LINE = '0.85 0.88 0.83';
+  const text = (x, y, size, str, bold = false, color = INK) => { content += `${color} rg BT /${bold ? 'F2' : 'F1'} ${size} Tf ${x} ${y} Td (${pdfEscape(str)}) Tj ET\n`; };
+  const textW = (str, size) => String(str).length * size * 0.52;
+  const rightText = (xRight, y, size, str, bold = false, color = INK) => text(Math.max(40, xRight - textW(str, size)), y, size, str, bold, color);
+  const rect = (x, y, w, h, color) => { content += `${color} rg ${x} ${y} ${w} ${h} re f\n`; };
+  const strokeRect = (x, y, w, h, color) => { content += `${color} RG 0.7 w ${x} ${y} ${w} ${h} re S\n`; };
   const fitLine = (str, size, width) => {
-    const max = Math.max(8, Math.floor(width / (size * 0.55)));
+    const max = Math.max(8, Math.floor(width / (size * 0.52)));
     const t = String(str || '');
     return t.length <= max ? t : `${t.slice(0, max - 3).trimEnd()}...`;
   };
   const wrapLines = (str, size, width, maxLines) => {
-    const max = Math.max(8, Math.floor(width / (size * 0.55)));
+    const max = Math.max(8, Math.floor(width / (size * 0.52)));
     const words = String(str || '').split(/\s+/).filter(Boolean);
     const out = []; let line = '';
     for (const w of words) {
@@ -199,66 +205,159 @@ export async function buildDocumentPdf({ settings, doc, lines, contactName }) {
       if (out.length === maxLines) break;
     }
     if (line && out.length < maxLines) out.push(line);
-    if (out.length === maxLines && words.join(' ').length > out.join(' ').length)
-      out[maxLines - 1] = fitLine(out[maxLines - 1], size, width);
     return out.map(l => fitLine(l, size, width));
   };
-  content += `1 1 1 rg\n`;
-  text(sellerX, 824, 8, 'SELLER', true);
-  const nameSize = sellerName.length * 20 * 0.55 <= sellerW ? 20
-    : sellerName.length * 16 * 0.55 <= sellerW ? 16 : 13;
-  text(sellerX, 802, nameSize, fitLine(sellerName, nameSize, sellerW), true);
-  const addressLines = wrapLines(
-    [sellerAddress, settings.phone, settings.email, settings.website].filter(Boolean).join('  -  '),
-    10, sellerW, 2);
-  addressLines.forEach((line, i) => text(sellerX, 782 - i * 13, 10, line));
-  content += `0 0 0 rg\n`;
+  const money = n => `${doc.currency} ${(Number(n) / 100).toFixed(2)}`;
+  const amount = n => (Number(n) / 100).toFixed(2);
+
+  // Header: brand bar, seller left, document title right.
+  rect(0, 836, 595, 6, `${r} ${g} ${b}`);
+  const sellerX = logoRef ? 124 : 40, sellerW = 348 - sellerX;
+  text(sellerX, 806, 8, 'SELLER', true, `${r} ${g} ${b}`);
+  const nameSize = sellerName.length * 17 * 0.52 <= sellerW ? 17
+    : sellerName.length * 14 * 0.52 <= sellerW ? 14 : 11.5;
+  wrapLines(sellerName, nameSize, sellerW, 2).forEach((line, i) =>
+    text(sellerX, 788 - i * (nameSize + 3), nameSize, line, true));
+  let sy = 788 - (wrapLines(sellerName, nameSize, sellerW, 2).length - 1) * (nameSize + 3) - 16;
+  wrapLines(sellerAddress, 9.5, sellerW, 2).forEach(line => { text(sellerX, sy, 9.5, line, false, GREY); sy -= 12; });
+  const contactLine = [settings.phone, settings.email, settings.website].filter(Boolean).join('  -  ');
+  wrapLines(contactLine, 9.5, sellerW, 2).forEach(line => { text(sellerX, sy, 9.5, line, false, GREY); sy -= 12; });
   const idLine = [sellerVat ? `VAT No.: ${sellerVat}` : '', sellerCr ? `CR No.: ${sellerCr}` : '']
     .filter(Boolean).join('   ');
-  if (idLine) text(40, 736, 10, idLine);
-  if (sellerIban) text(40, 722, 10, `IBAN: ${sellerIban}`);
-  text(40, 696, 16, `${doc.kindLabel} ${doc.number}`, true);
-  text(40, 676, 11, `Billed to: ${contactName || 'Customer'}${doc.buyer_vat_number ? `   Buyer VAT No.: ${doc.buyer_vat_number}` : ''}`);
-  text(40, 660, 11, `Date/time: ${isoTimestamp(doc.created_at).replace('T', ' ').slice(0, 19)}   Currency: ${doc.currency}${Number(doc.prices_include_vat) ? '   Prices include VAT' : ''}`);
-  let y = 628;
-  text(40, y, 10, 'Description', true); text(300, y, 10, 'Qty', true); text(345, y, 10, 'Unit price', true); text(425, y, 10, 'VAT', true); text(480, y, 10, 'Net amount', true); y -= 8;
-  content += `0.8 0.8 0.8 RG 40 ${y} m 555 ${y} l S 0 0 0 RG\n`; y -= 18;
-  for (const l of lines) {
-    text(40, y, 10, String(l.description).slice(0, 44) + (Number(l.discount) > 0 ? ` (discount -${(Number(l.discount) / 100).toFixed(2)})` : '')); text(300, y, 10, String(l.quantity));
-    text(345, y, 10, (Number(l.unit_price) / 100).toFixed(2)); text(425, y, 10, (Number(l.tax_amount || 0) / 100).toFixed(2));
-    text(480, y, 10, (Number(l.line_total) / 100).toFixed(2)); y -= 16;
-    if (y < 220) break;
+  if (idLine) { text(sellerX, Math.min(sy, 736), 9.5, idLine, true); sy = Math.min(sy, 736) - 12; }
+  rightText(555, 792, 25, isInvoice ? 'TAX INVOICE' : String(doc.kindLabel || 'Quote').toUpperCase(), true, `${r} ${g} ${b}`);
+  rightText(555, 770, 13, doc.number, true);
+  rightText(555, 754, 10, `Date: ${isoTimestamp(doc.created_at).replace('T', ' ').slice(0, 16)} (Asia/Riyadh)`, false, GREY);
+  if (doc.due_date) rightText(555, 740, 10, `Payment due: ${String(doc.due_date).slice(0, 10)}`, false, GREY);
+  if (doc.valid_until) rightText(555, 740, 10, `Valid until: ${String(doc.valid_until).slice(0, 10)}`, false, GREY);
+  if (doc.status === 'void') rightText(555, 726, 11, 'VOID - nothing to collect', true, '0.61 0.24 0.15');
+  let y = Math.min(sy, 712);
+  content += `${LINE} RG 0.8 w 40 ${y} m 555 ${y} l S\n`; y -= 18;
+
+  // Billed-to and details cards.
+  const cardH = 74;
+  rect(40, y - cardH, 300, cardH, '0.969 0.973 0.953'); strokeRect(40, y - cardH, 300, cardH, LINE);
+  text(54, y - 18, 8, isInvoice ? 'Billed to' : 'Prepared for', true, GREY);
+  text(54, y - 36, 13, fitLine(contactName || 'Customer', 13, 272), true);
+  let by = y - 52;
+  if (doc.contact_organization) { text(54, by, 9.5, fitLine(doc.contact_organization, 9.5, 272), false, GREY); by -= 12; }
+  if (doc.buyer_vat_number) text(54, by, 9.5, `Buyer VAT No.: ${doc.buyer_vat_number}`, false, GREY);
+  rect(355, y - cardH, 200, cardH, '0.969 0.973 0.953'); strokeRect(355, y - cardH, 200, cardH, LINE);
+  text(369, y - 18, 8, 'DETAILS', true, GREY);
+  text(369, y - 36, 11, doc.number, true);
+  text(369, y - 52, 9.5, `Currency: ${doc.currency}${Number(doc.prices_include_vat) ? ' - prices include VAT' : ''}`, false, GREY);
+  text(369, y - 65, 9.5, `Status: ${doc.status || ''}`, false, GREY);
+  y -= cardH + 22;
+
+  // Line table with pagination.
+  const cols = { desc: 52, qty: 335, unit: 410, vat: 470, amt: 543 };
+  const tableHead = () => {
+    rect(40, y - 6, 515, 24, `${0.55 + r * 0.35} ${0.62 + g * 0.3} ${0.5 + b * 0.35}`);
+    text(cols.desc, y + 2, 9, 'DESCRIPTION', true, '0.2 0.25 0.18');
+    rightText(cols.qty, y + 2, 9, 'QTY', true, '0.2 0.25 0.18');
+    rightText(cols.unit, y + 2, 9, 'UNIT PRICE', true, '0.2 0.25 0.18');
+    rightText(cols.vat, y + 2, 9, 'VAT', true, '0.2 0.25 0.18');
+    rightText(cols.amt, y + 2, 9, 'AMOUNT (NET)', true, '0.2 0.25 0.18');
+    y -= 24;
+  };
+  const newPage = () => {
+    pages.push(content); content = '';
+    rect(0, 836, 595, 6, `${r} ${g} ${b}`);
+    text(40, 806, 11, fitLine(sellerName, 11, 320), true);
+    rightText(555, 806, 11, `${doc.kindLabel} ${doc.number} (continued)`, true, GREY);
+    y = 778; tableHead();
+  };
+  tableHead();
+  lines.forEach((l, idx) => {
+    const descLines = wrapLines(l.description, 10, 250, 2);
+    const rowH = Math.max(22, descLines.length * 12 + 10)
+      + (Number(l.discount) > 0 ? 11 : 0);
+    if (y - rowH < 190) newPage();
+    if (idx % 2 === 1) rect(40, y - rowH + 8, 515, rowH, '0.98 0.985 0.969');
+    descLines.forEach((line, i) => text(cols.desc, y - 6 - i * 12, 10, line, i === 0));
+    if (Number(l.discount) > 0)
+      text(cols.desc, y - 6 - descLines.length * 12, 8.5, `Line discount -${amount(l.discount)}`, false, GREY);
+    rightText(cols.qty, y - 6, 10, String(Number(l.quantity)));
+    rightText(cols.unit, y - 6, 10, amount(l.unit_price));
+    rightText(cols.vat, y - 6, 10, amount(l.tax_amount || 0));
+    rightText(cols.amt, y - 6, 10, amount(l.line_total), true);
+    y -= rowH;
+    content += `0.93 0.945 0.925 RG 0.6 w 40 ${y + 8} m 555 ${y + 8} l S\n`;
+  });
+
+  // Totals (right) with brand total band; IBAN + QR (left).
+  const totalRows = [['Subtotal', money(doc.subtotal)]];
+  // Subtotal is net of line discounts; only the extra document-level
+  // discount gets its own row (same split as the preview sheet).
+  const lineDisc = lines.reduce((n, l) => n + Number(l.discount || 0), 0);
+  const docDisc = Math.max(0, Number(doc.discount || 0) - lineDisc);
+  if (docDisc) totalRows.push(['Total discount', '-' + money(docDisc)]);
+  if (Number(doc.delivery_charges)) totalRows.push(['Delivery charges', money(doc.delivery_charges)]);
+  if (Number(doc.tax) || zatcaQr) {
+    const ratePct = (Number(doc.tax_rate_bps || 0) / 100).toFixed(2).replace(/\.00$/, '');
+    totalRows.push([zatcaQr ? `VAT (${ratePct}%) - ZATCA` : `${settings.taxLabel || 'Tax'} (${ratePct}%)`, money(doc.tax)]);
   }
-  y -= 10;
-  const money = n => `${doc.currency} ${(Number(n) / 100).toFixed(2)}`;
-  text(390, y, 11, 'Subtotal'); text(480, y, 11, money(doc.subtotal)); y -= 16;
-  if (Number(doc.discount)) { text(390, y, 11, 'Discount'); text(480, y, 11, '-' + money(doc.discount)); y -= 16; }
-  if (Number(doc.delivery_charges)) { text(390, y, 11, 'Delivery charges'); text(480, y, 11, money(doc.delivery_charges)); y -= 16; }
-  if (Number(doc.tax) || zatcaQr) { const ratePct = (Number(doc.tax_rate_bps || 0) / 100).toFixed(2).replace(/\.00$/, '');
-    text(390, y, 11, zatcaQr ? `VAT (${ratePct}%) - ZATCA` : `${settings.taxLabel || 'Tax'} (${ratePct}%)`); text(480, y, 11, money(doc.tax)); y -= 16; }
-  text(390, y, 12, 'Total', true); text(480, y, 12, money(doc.total), true); y -= 16;
-  if (doc.terms) text(40, 118, 10, `Terms: ${String(doc.terms).slice(0, 110)}`);
-  if (doc.due_date) text(40, 104, 10, `Due date: ${String(doc.due_date).slice(0, 10)}`);
-  if (settings.invoiceFooter) text(40, 90, 10, settings.invoiceFooter);
-  if (sellerMissing.length) text(40, 76, 9, `Warning: seller ${sellerMissing.join(', ')} not set in Settings - add before issuing.`);
-  if (sellerIban) text(40, 62, 9, `Pay to IBAN: ${sellerIban}`);
-  // QR as vector modules, bottom-right
-  const modules = qr.modules, size = modules.size, cell = 90 / size, qx = 465, qy = 40;
-  content += `1 1 1 rg ${qx - 4} ${qy - 4} 98 98 re f 0 0 0 rg\n`;
+  const bottomH = totalRows.length * 18 + 44;
+  if (y - bottomH < 150) { pages.push(content); content = '';
+    rect(0, 836, 595, 6, `${r} ${g} ${b}`);
+    text(40, 806, 11, fitLine(sellerName, 11, 320), true);
+    rightText(555, 806, 11, `${doc.kindLabel} ${doc.number} (continued)`, true, GREY);
+    y = 778; }
+  y -= 14;
+  let ty = y;
+  for (const [label, value] of totalRows) {
+    text(370, ty, 10.5, label, false, GREY);
+    rightText(543, ty, 10.5, value);
+    content += `0.93 0.945 0.925 RG 0.6 w 360 ${ty - 6} m 555 ${ty - 6} l S\n`;
+    ty -= 18;
+  }
+  rect(360, ty - 30, 195, 38, `${r} ${g} ${b}`);
+  text(374, ty - 17, 11, `Total (${doc.currency})`, true, '1 1 1');
+  rightText(543, ty - 18, 14, money(doc.total), true, '1 1 1');
+  // IBAN payment box + QR in the left column, aligned with totals.
+  let ly = y + 6;
+  if (sellerIban) {
+    strokeRect(40, ly - 46, 290, 52, LINE);
+    rect(40, ly - 46, 4, 52, `${r} ${g} ${b}`);
+    text(56, ly - 12, 8, 'PAY TO IBAN', true, GREY);
+    text(56, ly - 28, 11.5, sellerIban, true);
+    if (sellerName) text(56, ly - 41, 9, fitLine(sellerName, 9, 260), false, GREY);
+    ly -= 64;
+  }
+  const modules = qr.modules, size = modules.size, cell = 92 / size, qx = 40, qy = Math.max(64, ly - 100);
+  content += `1 1 1 rg ${qx - 4} ${qy - 4} 100 100 re f 0 0 0 rg\n`;
   for (let row = 0; row < size; row++) for (let col = 0; col < size; col++)
     if (modules.get(row, col)) content += `${(qx + col * cell).toFixed(2)} ${(qy + (size - 1 - row) * cell).toFixed(2)} ${cell.toFixed(2)} ${cell.toFixed(2)} re f\n`;
-  text(465, 28, 7, zatcaQr ? (qrComplete ? 'ZATCA QR - scan to verify' : 'ZATCA QR INCOMPLETE - add VAT number') : 'Scan to verify');
-  if (zatcaQr) text(40, 52, 8, `Invoice ${doc.number} - VAT payable to ZATCA: ${money(doc.tax)} (filed via ZATCA portal)`);
+  text(qx + 106, qy + 72, 9.5, zatcaQr ? (qrComplete ? 'ZATCA QR code' : 'ZATCA QR INCOMPLETE') : 'Scan to verify', true);
+  wrapLines(zatcaQr
+    ? (qrComplete ? 'Scan to verify seller, VAT number, total and VAT amount.'
+      : 'Add the seller VAT number in Settings to complete the QR.')
+    : 'Scan to verify this document.', 9, 180, 3)
+    .forEach((line, i) => text(qx + 106, qy + 58 - i * 11, 9, line, false, GREY));
+  if (zatcaQr) text(qx + 106, qy + 18, 8.5, `VAT payable to ZATCA: ${money(doc.tax)}`, false, GREY);
+  let fy = Math.min(qy - 22, ty - 52);
+  if (doc.terms) { wrapLines(`Terms: ${doc.terms}`, 9.5, 515, 2).forEach(line => { text(40, fy, 9.5, line, false, GREY); fy -= 12; }); }
+  if (settings.invoiceFooter) { text(40, fy, 9.5, fitLine(settings.invoiceFooter, 9.5, 515), false, GREY); fy -= 12; }
+  if (sellerMissing.length) text(40, fy, 9, `Warning: seller ${sellerMissing.join(', ')} not set in Settings - add before issuing.`, true, '0.61 0.24 0.15');
+  pages.push(content);
+
+  // Footer on every page + assemble page objects.
+  const pageContents = pages.map((c, i) => c
+    + `${LINE} RG 0.7 w 40 44 m 555 44 l S\n`
+    + `${GREY} rg BT /F1 8 Tf 40 32 Td (${pdfEscape(fitLine([sellerName, contactLine].filter(Boolean).join('  -  '), 8, 400))}) Tj ET\n`
+    + `${GREY} rg BT /F1 8 Tf ${555 - textW(`Page ${i + 1} of ${pages.length}`, 8)} 32 Td (Page ${i + 1} of ${pages.length}) Tj ET\n`);
   const font1 = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
   const font2 = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>');
   let imageObj = null;
-  if (logoRef) { imageObj = add(logoRef); const scale = Math.min(90 / logoW, 64 / logoH);
-    content = `q ${(logoW * scale).toFixed(1)} 0 0 ${(logoH * scale).toFixed(1)} 40 762 cm /Im1 Do Q\n` + content; }
-  const contentObj = add({ dict: `<< /Length ${Buffer.byteLength(content)} >>`, stream: Buffer.from(content) });
+  if (logoRef) { imageObj = add(logoRef); const scale = Math.min(68 / logoW, 68 / logoH);
+    pageContents[0] = `q ${(logoW * scale).toFixed(1)} 0 0 ${(logoH * scale).toFixed(1)} 40 ${806 - logoH * scale} cm /Im1 Do Q\n` + pageContents[0]; }
   const resources = `<< /Font << /F1 ${font1} 0 R /F2 ${font2} 0 R >>${imageObj ? ` /XObject << /Im1 ${imageObj} 0 R >>` : ''} >>`;
-  const pageObj = add(`<< /Type /Page /Parent PAGES 0 R /MediaBox [0 0 595 842] /Contents ${contentObj} 0 R /Resources ${resources} >>`);
-  const pagesObj = add(`<< /Type /Pages /Kids [${pageObj} 0 R] /Count 1 >>`);
-  objects[pageObj - 1] = objects[pageObj - 1].replace('PAGES', String(pagesObj));
+  const pageObjs = pageContents.map(c => {
+    const contentObj = add({ dict: `<< /Length ${Buffer.byteLength(c)} >>`, stream: Buffer.from(c) });
+    return add(`<< /Type /Page /Parent PAGES 0 R /MediaBox [0 0 595 842] /Contents ${contentObj} 0 R /Resources ${resources} >>`);
+  });
+  const pagesObj = add(`<< /Type /Pages /Kids [${pageObjs.map(n => `${n} 0 R`).join(' ')}] /Count ${pageObjs.length} >>`);
+  for (const n of pageObjs) objects[n - 1] = objects[n - 1].replace('PAGES', String(pagesObj));
   const catalogObj = add(`<< /Type /Catalog /Pages ${pagesObj} 0 R >>`);
   let pdf = Buffer.from('%PDF-1.4\n'); const offsets = [];
   objects.forEach((body, i) => { offsets.push(pdf.length);

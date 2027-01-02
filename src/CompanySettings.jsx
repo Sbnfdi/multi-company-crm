@@ -569,10 +569,13 @@ export function DocumentSheet({ kind, doc: rawDoc, settings = {}, t, money, date
           </div>
         </div>
         <div className="doc-title">
-          <span>{kind === 'quote' ? t('Quote') : t('Invoice')}</span>
+          <span>{kind === 'quote' ? t('Quote') : t('Tax Invoice')}</span>
           <b>{doc.number}</b>
+          <small>{t('Date')}: {riyadh || fmtDate(doc.created_at?.slice(0, 10))}</small>
+          {kind === 'invoice' && doc.due_date && <small>{t('Payment due')}: {fmtDate(doc.due_date)}</small>}
+          {kind === 'quote' && doc.valid_until && <small>{t('Valid until')}: {fmtDate(doc.valid_until)}</small>}
           {kind === 'quote' && <small>{t('Status')}: {doc.status}</small>}
-          {doc.status === 'void' && <small><b>VOID — nothing to collect</b></small>}
+          {doc.status === 'void' && <small className="doc-void"><b>VOID — nothing to collect</b></small>}
         </div>
       </header>
       <div className="doc-meta">
@@ -582,11 +585,10 @@ export function DocumentSheet({ kind, doc: rawDoc, settings = {}, t, money, date
             <small>Buyer VAT No. / الرقم الضريبي للمشتري: {doc.buyer_vat_number || doc.contact_vat_number}</small>}
           {(doc.customer_phone || doc.contact_phone) &&
             <small>WhatsApp +{String(doc.customer_phone || doc.contact_phone).replace(/[^0-9]/g, '')}</small>}</span>
-        <span><small>{t('Date')}</small><b>{riyadh || fmtDate(doc.created_at?.slice(0, 10))}</b>
+        <span className="doc-meta-details"><small>{t('Details')}</small>
+          <b>{doc.number}</b>
+          <small>{t('Currency')}: {doc.currency}{Number(doc.prices_include_vat) === 1 ? ` · ${t('Prices include VAT')}` : ''}</small>
           {doc.created_at && <small>Asia/Riyadh time</small>}</span>
-        {kind === 'quote'
-          ? doc.valid_until && <span><small>{t('Valid until')}</small><b>{fmtDate(doc.valid_until)}</b></span>
-          : doc.due_date && <span><small>{t('Payment due')}</small><b>{fmtDate(doc.due_date)}</b></span>}
       </div>
       <table className="doc-lines">
         <thead><tr>
@@ -606,6 +608,10 @@ export function DocumentSheet({ kind, doc: rawDoc, settings = {}, t, money, date
           ))}
         </tbody>
       </table>
+      <div className="doc-bottom">
+      <div className="doc-pay">
+        {sellerIban && <div className="doc-iban"><small>{t('Pay to IBAN')}</small><b>{sellerIban}</b>{sellerName && <small>{sellerName}</small>}</div>}
+      </div>
       <div className="doc-totals">
         <span><small>{t('Subtotal')}</small><b>{money(subtotal, doc.currency)}</b></span>
         {(() => { const lineDisc = (doc.lines || []).reduce((n, l) => n + Number(l.discount || 0), 0); const docDisc = Math.max(0, Number(doc.discount || 0) - lineDisc); return <>
@@ -632,6 +638,7 @@ export function DocumentSheet({ kind, doc: rawDoc, settings = {}, t, money, date
           </span>
         </div>
       )}
+      </div>
       {(() => { const missing = [
           ...(settings.zatcaEnabled !== false && !/^3\d{13}3$/.test(sellerVat || '') ? ['VAT number'] : []),
           ...(!sellerLegalName ? ['seller legal name'] : []),

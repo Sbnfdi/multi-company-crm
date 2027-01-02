@@ -140,7 +140,7 @@ export function Operations({ req, data, money, token, user, refresh, onNavigate 
         <button className="primary-action" onClick={() => act('Refund', () => post('/api/pos/refunds', { invoiceId: form.refundInvoice, amount: Number(form.refundAmount), method: 'cash', restock: true, ...(form.refundSerials?.trim() ? { serialNumbers: form.refundSerials } : {}) }))}>Refund cash (restock)</button>
         <button className="row-action" onClick={() => act('Receipt', async () => { const r = await req(`/api/pos/sales/${form.refundInvoice}/receipt`); setReceipt(r.receipt); setMsg(`Receipt ${r.receipt.invoice.number}: total ${money(r.receipt.invoice.total)} incl. VAT ${money(r.receipt.invoice.tax)}`); })}><Printer size={13} /> Receipt</button>
       </div>
-      {receipt && <div className="print-area" style={{ marginTop: 16 }}>
+      {receipt && <div className="print-area doc-receipt" style={{ marginTop: 16 }}>
         <div><small>Seller / البائع</small></div>
         <b>{(receipt.invoice.seller_name && receipt.invoice.seller_name !== receipt.settings.displayName
           ? receipt.invoice.seller_name : '')

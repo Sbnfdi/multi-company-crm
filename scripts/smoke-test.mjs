@@ -5108,7 +5108,10 @@ try {
     'mobile/ui static');
   check('UI plan enforced: 4-size type scale + glass/ambient every surface',
     (bfStyles.match(/font-size:var\(--fs-(display|title|body|caption)\)/g) || []).length > 300
-    && !/font-size:(7|8|9|10|13|15|17|18|19|21|22|25|29|30|34)px/.test(bfStyles)
+    // Document sheet sizes are a print exception (like barcode label
+    // mm): the A4 invoice layer after its marker may use print sizes.
+    && !/font-size:(7|8|9|10|13|15|17|18|19|21|22|25|29|30|34)px/.test(
+      bfStyles.slice(0, bfStyles.indexOf('Professional long-portrait invoice')))
     && bfStyles.includes('UI plan enforcement') && bfStyles.includes('.sidebar{background:')
     && bfStyles.includes('.auth-form-wrap{padding:var(--sp-3)')
     && bfStyles.includes('prefers-reduced-transparency'),

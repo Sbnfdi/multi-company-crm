@@ -265,7 +265,7 @@ export function receiptHtml(sale, { companyName = 'Fieldnote', currencySymbol = 
   const exceptions = (sale.stockExceptions || []).length
     ? `<p style="border:1px dashed #b45309;padding:8px">Stock check needed: ${sale.stockExceptions.map(x => esc(x.detail || x.kind)).join(' ')}</p>` : '';
   return `<!doctype html><html><head><meta charset="utf-8"><title>Receipt ${esc(sale.invoice?.number || sale.provisionalNumber)}</title>
-<style>body{font-family:system-ui,sans-serif;max-width:360px;margin:24px auto;color:#202920}table{width:100%;border-collapse:collapse}td{padding:6px 0;border-bottom:1px solid #e5e0d5}.tot td{border:0;font-weight:700}small{color:#6b7268}@media print{button{display:none}}</style></head>
+<style>body{font-family:system-ui,sans-serif;max-width:380px;margin:24px auto;padding:28px 26px;color:#202920;background:#fff;border:1px solid #e7eae2;border-top:6px solid #405c3d;border-radius:4px;box-shadow:0 14px 36px rgba(32,41,32,.12)}h2{font-size:19px}table{width:100%;border-collapse:collapse;margin-top:14px}td{padding:8px 0;border-bottom:1px solid #eef1ea;font-variant-numeric:tabular-nums}.tot td{border:0;background:#405c3d;color:#fff;font-weight:700;padding:12px 10px;border-radius:8px}small{color:#5c665c}@media print{button{display:none}body{box-shadow:none;border:0;border-top:6px solid #405c3d;margin:0;max-width:none}}</style></head>
 <body><p style="margin:0"><small>Seller</small></p><h2 style="margin:0">${esc(seller?.name || companyName)}</h2>
 ${seller?.address ? `<p style="margin:2px 0"><small>${esc(seller.address)}</small></p>` : ''}
 ${seller?.vatNumber ? `<p style="margin:2px 0"><small>VAT No.: ${esc(seller.vatNumber)}</small></p>` : ''}
