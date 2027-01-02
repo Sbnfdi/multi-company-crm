@@ -2535,3 +2535,7 @@ h1,h2,h3,h4,.section-overline,.eyebrow,.date-line,.stat-head,
   padding:28px 26px;color:#22281f;box-shadow:0 14px 36px rgba(32,41,32,.12)}
 .doc-receipt>b{font-size:18px}
 @media print{.doc-receipt{box-shadow:none;max-width:none}}
+
+/* Invoice table headings must never break letter-by-letter (905px preview) */
+.doc-lines th{overflow-wrap:normal;word-break:normal;hyphens:none}
+@media(max-width:1100px){.doc-lines th{letter-spacing:.04em;font-size:10px;padding:6px 4px}.doc-lines td{padding:6px 4px}}

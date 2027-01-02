@@ -94,8 +94,10 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
   });
   const fileRef = useRef(null);
 
-  useEffect(() => { setForm(settings); }, [settings]);
-  const set = (key, value) => { setForm(f => ({ ...f, [key]: value })); setSaved(false); };
+  const dirtyRef = useRef(false);
+  // Background settings revalidation must never wipe unsaved edits.
+  useEffect(() => { if (!dirtyRef.current) setForm(settings); }, [settings]);
+  const set = (key, value) => { dirtyRef.current = true; setForm(f => ({ ...f, [key]: value })); setSaved(false); };
   const toggleCard = id => setOpenId(prev => {
     const next = prev === id ? '' : id;
     try { localStorage.setItem(OPEN_KEY, next); } catch { /* private mode */ }
@@ -124,6 +126,7 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
     setBusy(true); setError('');
     try {
       await onSave(form);
+      dirtyRef.current = false;
       setSaved(true);
     } catch (e) {
       setError(e.message || 'Could not save company settings.');

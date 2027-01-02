@@ -249,7 +249,11 @@ export default function CRMWorkspace({token,user,bootstrap,onSession,logout}){
  const canViewLabel=label=>label==='Overview'?true:['Settings','Companies & branches'].includes(label)?['owner','admin'].includes(user.role):!modules||!!modPerm(navModule[label]).view;
  const canEditLabel=label=>['Settings','Companies & branches'].includes(label)?['owner','admin'].includes(user.role):!!modPerm(navModule[label]).edit;
  useEffect(()=>{if(modules&&!canViewLabel(active)){const first=nav.map(([l])=>l).find(canViewLabel)||'Overview';setActive(first);setToast('That module is not part of your role, so we opened your workspace instead.')}},[modules,active]);
- useEffect(()=>{if(bootstrap?.settings){const next={...defaultSettings,...bootstrap.settings};setSettings(next);shellSave({user,bootstrap,settings:next});return}req('/api/company-settings').then(x=>{const next={...defaultSettings,...x.settings};setSettings(next);shellSave({user,bootstrap,settings:next})}).catch(()=>{})},[req,user.companyId]);
+ useEffect(()=>{if(bootstrap?.settings){const next={...defaultSettings,...bootstrap.settings};setSettings(next)}
+  // Bootstrap/shell settings can be stale (saved seller details, then
+  // reload): always revalidate from the server so Settings, dashboard
+  // warning and invoice preview show the saved truth, never an old shell.
+  let live=true;req('/api/company-settings').then(x=>{if(!live||!x.settings)return;const next={...defaultSettings,...x.settings};setSettings(next);shellSave({user,bootstrap,settings:next})}).catch(()=>{});return()=>{live=false}},[req,user.companyId]);
  useEffect(()=>{if(modules)loadView(active)},[active,modules,loadView]);
  // Phase 1 money P0: company/branch switch resets every view's data and
  // loaded flag, so Accounting/Reports/all views reload for the new scope
@@ -265,7 +269,12 @@ export default function CRMWorkspace({token,user,bootstrap,onSession,logout}){
  useEffect(()=>{window.scrollTo({top:0,left:0});document.querySelector('.main-area')?.scrollTo?.({top:0})},[active]);
  // Toasts expire — a stale "sale recorded" must not linger into the next task.
  useEffect(()=>{if(!toast)return;const id=setTimeout(()=>setToast(''),6000);return()=>clearTimeout(id)},[toast]);
- useEffect(()=>{if(!bootstrap){req('/api/workspaces').then(x=>setWorkspaces(x.workspaces||[])).catch(()=>{});req('/api/branches').then(x=>setBranches(x.branches||[])).catch(()=>{})}},[req,bootstrap]);
+ useEffect(()=>{let live=true;
+  // Always revalidate: a company archived after login must vanish from
+  // the switcher/Companies even when a stale shell bootstrap lists it.
+  req('/api/workspaces').then(x=>{if(live)setWorkspaces((x.workspaces||[]).filter(w=>!w.archivedAt&&!w.archived_at))}).catch(()=>{});
+  if(!bootstrap)req('/api/branches').then(x=>{if(live)setBranches(x.branches||[])}).catch(()=>{});
+  return()=>{live=false}},[req,user.companyId]);
  useEffect(()=>{const q=query.trim();if(q.length<2||!['Contacts','Inventory','Invoices'].includes(active))return;const id=setTimeout(()=>{const path=active==='Contacts'?`/api/contacts?limit=100&q=${encodeURIComponent(q)}`:active==='Inventory'?`/api/inventory/products?limit=200&q=${encodeURIComponent(q)}`:`/api/invoices?limit=100&q=${encodeURIComponent(q)}`;const key=active==='Contacts'?'contacts':active==='Inventory'?'products':'invoices';req(path).then(d=>setData(prev=>({...prev,[key]:Array.isArray(d[key])?d[key]:prev[key]}))).catch(()=>{})},250);return()=>clearTimeout(id)},[query,active,req]);
  const filtered=useMemo(()=>{const arr=active==='Contacts'?data.contacts:active==='Follow-ups'?data.followUps:active==='Opportunities'?data.opportunities:active==='Quotes'?data.quotes:active==='Invoices'?data.invoices:active==='Inbox'?data.threads:active==='Inventory'?data.products:active==='Purchasing'?data.purchaseOrders:active==='Supplier bills'?data.bills:active==='Expenses'?data.expenses:active==='Accounting'?data.journals:active==='Manufacturing'?data.workOrders:active==='Quality & maintenance'?[...asArray(data.checks),...asArray(data.maintenance)]:[];const q=query.toLowerCase().trim();const rows=q?asArray(arr).filter(x=>JSON.stringify(x).toLowerCase().includes(q)):asArray(arr);return rows.slice(0,200)},[active,data,query]);
 
