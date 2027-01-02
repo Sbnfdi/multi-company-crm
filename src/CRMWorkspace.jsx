@@ -1094,7 +1094,7 @@ function OfflineQueuePanel({queue,online,catalogCachedAt,onSyncNow,onQueueChange
         {(sale.stockExceptions||[]).length?` · Stock check: ${sale.stockExceptions.map(x=>x.detail||x.kind).join(' ')}`:''}</small></span>
         <b className="record-value">{money(total)}</b>
         <span className={`status-pill ${sale.status==='synced'?'won':sale.status==='failed'?'lost':'negotiation'}`}>{titleCase(sale.status)}</span>
-        <button type="button" className="row-action" onClick={async()=>{if(!printReceipt(sale,{companyName,currencySymbol:settings?.currencySymbol||''}))await alertDialog({title:'Allow pop-ups',message:'Allow pop-ups to print the receipt.'})}}>Print receipt</button>
+        <button type="button" className="row-action" onClick={async()=>{if(!printReceipt(sale,{companyName,currencySymbol:settings?.currencySymbol||'',seller:{name:settings?.sellerLegalName||companyName,vatNumber:settings?.vatNumber||'',crNumber:settings?.crNumber||'',address:settings?.address||'',iban:settings?.iban||''}}))await alertDialog({title:'Allow pop-ups',message:'Allow pop-ups to print the receipt.'})}}>Print receipt</button>
         {sale.status==='failed'&&<button type="button" className="row-action" onClick={()=>discard(sale)}>Discard</button>}
       </div>})}
     {exceptions.length>0&&<><div className="panel-heading"><div><div className="section-overline">NEEDS A STOCK CHECK</div>

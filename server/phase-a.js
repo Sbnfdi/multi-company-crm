@@ -126,7 +126,13 @@ function hexRgb(hex) { const m = /^#([0-9a-f]{6})$/i.exec(hex || ''); if (!m) re
 export async function buildDocumentPdf({ settings, doc, lines, contactName }) {
   const objects = []; const add = body => { objects.push(body); return objects.length; };
   const isInvoice = (doc.kindLabel || 'Invoice') === 'Invoice';
-  const sellerName = doc.seller_name || settings.sellerLegalName || settings.displayName;
+  // A snapshot that is only the workspace display name (old fallback
+  // frozen at issue) never overrides the saved legal name, so seller
+  // details saved after issue still print (Nomika retest 2027-01-02).
+  const snapSellerName = doc.seller_name || '';
+  const sellerLegalName = (snapSellerName && snapSellerName !== settings.displayName
+    ? snapSellerName : '') || settings.sellerLegalName || '';
+  const sellerName = sellerLegalName || snapSellerName || settings.displayName || '';
   const sellerVat = doc.seller_vat_number || settings.vatNumber || '';
   const sellerCr = doc.seller_cr_number || settings.crNumber || '';
   const sellerAddress = doc.seller_address || settings.address || '';
@@ -135,7 +141,7 @@ export async function buildDocumentPdf({ settings, doc, lines, contactName }) {
   // Malformed VAT/CR/IBAN warns exactly like a missing one.
   const sellerMissing = [
     ...(settings.zatcaEnabled !== false && !isSaudiVatNumber(sellerVat) ? ['VAT number'] : []),
-    ...(!(doc.seller_name || settings.sellerLegalName) ? ['seller legal name'] : []),
+    ...(!sellerLegalName ? ['seller legal name'] : []),
     ...(!isSaudiCrNumber(sellerCr) ? ['CR number'] : []), ...(!sellerAddress ? ['address'] : []),
     ...(!isSaudiIban(sellerIban) ? ['IBAN'] : []),
   ];
@@ -174,16 +180,47 @@ export async function buildDocumentPdf({ settings, doc, lines, contactName }) {
       }
     } catch { logoRef = null; }
   }
-  content += `1 1 1 rg\n`; text(150, 800, 20, sellerName, true);
-  text(150, 780, 10, [sellerAddress, settings.phone, settings.email, settings.website].filter(Boolean).join('  ·  '));
-  { content += `1 1 1 rg\n`;
-    const idLine = [sellerVat ? `VAT No.: ${sellerVat}` : '', sellerCr ? `CR No.: ${sellerCr}` : '', sellerIban ? `IBAN: ${sellerIban}` : ''].filter(Boolean).join('   ');
-    if (idLine) text(150, 766, 10, idLine); }
+  // Seller block first, always: labelled name + address in the brand
+  // band (fitted/wrapped inside the page), then VAT/CR/IBAN dark on
+  // white below the band so they can never overflow or vanish.
+  const sellerX = logoRef ? 150 : 40, sellerW = 595 - sellerX - 40;
+  const fitLine = (str, size, width) => {
+    const max = Math.max(8, Math.floor(width / (size * 0.55)));
+    const t = String(str || '');
+    return t.length <= max ? t : `${t.slice(0, max - 3).trimEnd()}...`;
+  };
+  const wrapLines = (str, size, width, maxLines) => {
+    const max = Math.max(8, Math.floor(width / (size * 0.55)));
+    const words = String(str || '').split(/\s+/).filter(Boolean);
+    const out = []; let line = '';
+    for (const w of words) {
+      if (line && `${line} ${w}`.length > max) { out.push(line); line = w; }
+      else line = line ? `${line} ${w}` : w;
+      if (out.length === maxLines) break;
+    }
+    if (line && out.length < maxLines) out.push(line);
+    if (out.length === maxLines && words.join(' ').length > out.join(' ').length)
+      out[maxLines - 1] = fitLine(out[maxLines - 1], size, width);
+    return out.map(l => fitLine(l, size, width));
+  };
+  content += `1 1 1 rg\n`;
+  text(sellerX, 824, 8, 'SELLER', true);
+  const nameSize = sellerName.length * 20 * 0.55 <= sellerW ? 20
+    : sellerName.length * 16 * 0.55 <= sellerW ? 16 : 13;
+  text(sellerX, 802, nameSize, fitLine(sellerName, nameSize, sellerW), true);
+  const addressLines = wrapLines(
+    [sellerAddress, settings.phone, settings.email, settings.website].filter(Boolean).join('  -  '),
+    10, sellerW, 2);
+  addressLines.forEach((line, i) => text(sellerX, 782 - i * 13, 10, line));
   content += `0 0 0 rg\n`;
-  text(40, 720, 16, `${doc.kindLabel} ${doc.number}`, true);
-  text(40, 700, 11, `Billed to: ${contactName || 'Customer'}${doc.buyer_vat_number ? `   Buyer VAT No.: ${doc.buyer_vat_number}` : ''}`);
-  text(40, 684, 11, `Date/time: ${isoTimestamp(doc.created_at).replace('T', ' ').slice(0, 19)}   Currency: ${doc.currency}${Number(doc.prices_include_vat) ? '   Prices include VAT' : ''}`);
-  let y = 650;
+  const idLine = [sellerVat ? `VAT No.: ${sellerVat}` : '', sellerCr ? `CR No.: ${sellerCr}` : '']
+    .filter(Boolean).join('   ');
+  if (idLine) text(40, 736, 10, idLine);
+  if (sellerIban) text(40, 722, 10, `IBAN: ${sellerIban}`);
+  text(40, 696, 16, `${doc.kindLabel} ${doc.number}`, true);
+  text(40, 676, 11, `Billed to: ${contactName || 'Customer'}${doc.buyer_vat_number ? `   Buyer VAT No.: ${doc.buyer_vat_number}` : ''}`);
+  text(40, 660, 11, `Date/time: ${isoTimestamp(doc.created_at).replace('T', ' ').slice(0, 19)}   Currency: ${doc.currency}${Number(doc.prices_include_vat) ? '   Prices include VAT' : ''}`);
+  let y = 628;
   text(40, y, 10, 'Description', true); text(300, y, 10, 'Qty', true); text(345, y, 10, 'Unit price', true); text(425, y, 10, 'VAT', true); text(480, y, 10, 'Net amount', true); y -= 8;
   content += `0.8 0.8 0.8 RG 40 ${y} m 555 ${y} l S 0 0 0 RG\n`; y -= 18;
   for (const l of lines) {

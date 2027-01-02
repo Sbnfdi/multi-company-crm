@@ -2430,3 +2430,13 @@ h1,h2,h3,h4,.section-overline,.eyebrow,.date-line,.stat-head,
 @media(min-width:1051px){
   .settings-layout{grid-template-columns:minmax(0,1.05fr) minmax(400px,.95fr)}
 }
+
+/* Seller identity on invoice preview/print (Nomika retest 2027-01-02):
+   the seller block is labelled and the sheet header can never be
+   hidden by the invoice/quote LIST header rules or by print CSS —
+   the preview must never start at "Billed to". */
+.doc-seller-label{letter-spacing:1.2px;text-transform:uppercase;font-weight:700}
+@media print{
+  .doc-sheet-head{display:flex!important;visibility:visible!important}
+  .doc-sheet-head .doc-brand,.doc-sheet-head .doc-title{visibility:visible!important}
+}

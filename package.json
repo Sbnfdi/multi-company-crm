@@ -24,7 +24,8 @@
     "test:phase2-ui": "node scripts/phase2-ui-sync-test.mjs",
     "test:phase3": "node scripts/phase3-due-pos-headings-test.mjs",
     "test:phase4": "node scripts/phase4-delivery-test.mjs",
-    "test:phase5-zatca": "node scripts/phase5-zatca-test.mjs"
+    "test:phase5-zatca": "node scripts/phase5-zatca-test.mjs",
+    "test:seller-print": "node scripts/seller-print-test.mjs"
   },
   "dependencies": {
     "@libsql/client": "^0.15.15",

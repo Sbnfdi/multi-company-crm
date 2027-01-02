@@ -141,8 +141,19 @@ export function Operations({ req, data, money, token, user, refresh, onNavigate 
         <button className="row-action" onClick={() => act('Receipt', async () => { const r = await req(`/api/pos/sales/${form.refundInvoice}/receipt`); setReceipt(r.receipt); setMsg(`Receipt ${r.receipt.invoice.number}: total ${money(r.receipt.invoice.total)} incl. VAT ${money(r.receipt.invoice.tax)}`); })}><Printer size={13} /> Receipt</button>
       </div>
       {receipt && <div className="print-area" style={{ marginTop: 16 }}>
-        <b>{receipt.settings.sellerLegalName || receipt.settings.displayName}</b>
-        {receipt.invoice.seller_vat_number && <div><small>VAT No. / الرقم الضريبي: {receipt.invoice.seller_vat_number}</small></div>}
+        <div><small>Seller / البائع</small></div>
+        <b>{(receipt.invoice.seller_name && receipt.invoice.seller_name !== receipt.settings.displayName
+          ? receipt.invoice.seller_name : '')
+          || receipt.settings.sellerLegalName || receipt.invoice.seller_name
+          || receipt.settings.displayName}</b>
+        {(receipt.invoice.seller_address || receipt.settings.address) &&
+          <div><small>{receipt.invoice.seller_address || receipt.settings.address}</small></div>}
+        {(receipt.invoice.seller_vat_number || receipt.settings.vatNumber) &&
+          <div><small>VAT No. / الرقم الضريبي: {receipt.invoice.seller_vat_number || receipt.settings.vatNumber}</small></div>}
+        {(receipt.invoice.seller_cr_number || receipt.settings.crNumber) &&
+          <div><small>CR No. / السجل التجاري: {receipt.invoice.seller_cr_number || receipt.settings.crNumber}</small></div>}
+        {(receipt.invoice.seller_iban || receipt.settings.iban) &&
+          <div><small>IBAN: {receipt.invoice.seller_iban || receipt.settings.iban}</small></div>}
         <div><small>{receipt.invoice.number} · {formatRiyadhDateTime(receipt.invoice.created_at)}</small></div>
         {receipt.invoice.status === 'void' && <Row main="VOID — nothing to collect" />}
         {receipt.lines.map((l, i) => <Row key={i} main={`${l.description} × ${Number(l.quantity)}`}

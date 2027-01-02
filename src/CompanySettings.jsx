@@ -529,7 +529,7 @@ export default function CompanySettings({ settings, user, t, money, date, onSave
   );
 }
 
-export function DocumentSheet({ kind, doc: rawDoc, settings, t, money, date }) {
+export function DocumentSheet({ kind, doc: rawDoc, settings = {}, t, money, date }) {
   // Phase 2: VAT hydrates from settings/bootstrap immediately — a list
   // row without tax fields must never flash VAT (0%) while detail loads.
   const doc = hydrateDocVat(rawDoc, settings);
@@ -538,6 +538,19 @@ export function DocumentSheet({ kind, doc: rawDoc, settings, t, money, date }) {
   const subtotal = doc.subtotal !== undefined && doc.subtotal !== null ? Number(doc.subtotal)
     : Math.max(0, Number(doc.total || 0) - Number(doc.tax || 0) + Number(doc.discount || 0) - Number(doc.delivery_charges || 0));
   const contact = doc.contact_name || t('Walk-in customer');
+  // Seller identity (Nomika retest 2027-01-02): snapshot first, then the
+  // current Settings values — an invoice issued before the seller
+  // details were saved must still print them once they exist. A
+  // snapshot that is only the workspace display name (the old fallback
+  // frozen at issue) never overrides the saved legal name.
+  const snapSellerName = doc.seller_name || doc.sellerName || '';
+  const sellerLegalName = (snapSellerName && snapSellerName !== settings.displayName
+    ? snapSellerName : '') || settings.sellerLegalName || '';
+  const sellerName = sellerLegalName || snapSellerName || settings.displayName || '';
+  const sellerVat = doc.seller_vat_number || doc.sellerVatNumber || settings.vatNumber || '';
+  const sellerCr = doc.seller_cr_number || doc.sellerCrNumber || settings.crNumber || '';
+  const sellerAddress = doc.seller_address || doc.sellerAddress || settings.address || '';
+  const sellerIban = doc.seller_iban || doc.sellerIban || settings.iban || '';
   return (
     <article className="doc-sheet" style={{ '--brand-primary': settings.primaryColor, '--brand-accent': settings.accentColor }}>
       <header className="doc-sheet-head">
@@ -546,15 +559,13 @@ export function DocumentSheet({ kind, doc: rawDoc, settings, t, money, date }) {
             ? <img className="doc-logo" src={settings.logoDataUrl} alt={settings.displayName} />
             : <span className="doc-logo-fallback">{(settings.displayName || '?').slice(0, 1).toUpperCase()}</span>}
           <div>
-            <b>{doc.seller_name || settings.sellerLegalName || settings.displayName}</b>
-            {(doc.seller_address || settings.address) && <small>{doc.seller_address || settings.address}</small>}
+            <small className="doc-seller-label">Seller / البائع</small>
+            <b>{sellerName}</b>
+            {sellerAddress && <small>{sellerAddress}</small>}
             <small>{[settings.phone, settings.email, settings.website].filter(Boolean).join(' · ')}</small>
-            {(doc.seller_vat_number || settings.vatNumber) &&
-              <small>VAT No. / الرقم الضريبي: {doc.seller_vat_number || settings.vatNumber}</small>}
-            {(doc.seller_cr_number || settings.crNumber) &&
-              <small>CR No. / السجل التجاري: {doc.seller_cr_number || settings.crNumber}</small>}
-            {(doc.seller_iban || settings.iban) &&
-              <small>IBAN: {doc.seller_iban || settings.iban}</small>}
+            {sellerVat && <small>VAT No. / الرقم الضريبي: {sellerVat}</small>}
+            {sellerCr && <small>CR No. / السجل التجاري: {sellerCr}</small>}
+            {sellerIban && <small>IBAN: {sellerIban}</small>}
           </div>
         </div>
         <div className="doc-title">
@@ -612,7 +623,7 @@ export function DocumentSheet({ kind, doc: rawDoc, settings, t, money, date }) {
             ? <img src={doc.zatca_qr_image} alt="ZATCA QR code" width="110" height="110" />
             : <span style={{ width: 110, height: 110, border: '1px dashed #999', display: 'grid', placeItems: 'center', fontSize: 12, textAlign: 'center' }}>ZATCA QR</span>}
           <span>
-            <b>{/^3\d{13}3$/.test(doc.seller_vat_number || settings.vatNumber || '')
+            <b>{/^3\d{13}3$/.test(sellerVat || '')
               ? 'ZATCA QR code / رمز الاستجابة السريعة'
               : 'ZATCA QR INCOMPLETE — add the seller VAT number in Settings'}</b>
             <small style={{ display: 'block' }}>Scan to verify seller, VAT number, total and VAT amount. / امسح للتحقق من البائع والرقم الضريبي والإجمالي وقيمة الضريبة.</small>
@@ -622,15 +633,15 @@ export function DocumentSheet({ kind, doc: rawDoc, settings, t, money, date }) {
         </div>
       )}
       {(() => { const missing = [
-          ...(settings.zatcaEnabled !== false && !/^3\d{13}3$/.test(doc.seller_vat_number || settings.vatNumber || '') ? ['VAT number'] : []),
-          ...(!(doc.seller_name || settings.sellerLegalName) ? ['seller legal name'] : []),
-          ...(!/^\d{10}$/.test(doc.seller_cr_number || settings.crNumber || '') ? ['CR number'] : []),
-          ...(!(doc.seller_address || settings.address) ? ['address'] : []),
-          ...(!/^SA\d{22}$/.test(String(doc.seller_iban || settings.iban || '').replace(/\s+/g, '')) ? ['IBAN'] : []),
-        ]; return (doc.terms || settings.invoiceFooter || missing.length || (doc.seller_iban || settings.iban)) ? (
+          ...(settings.zatcaEnabled !== false && !/^3\d{13}3$/.test(sellerVat || '') ? ['VAT number'] : []),
+          ...(!sellerLegalName ? ['seller legal name'] : []),
+          ...(!/^\d{10}$/.test(sellerCr || '') ? ['CR number'] : []),
+          ...(!sellerAddress ? ['address'] : []),
+          ...(!/^SA\d{22}$/.test(String(sellerIban || '').replace(/\s+/g, '')) ? ['IBAN'] : []),
+        ]; return (doc.terms || settings.invoiceFooter || missing.length || sellerIban) ? (
         <footer className="doc-foot">
           {doc.terms && <p>{t('Terms')}: {doc.terms}</p>}
-          {(doc.seller_iban || settings.iban) && <p>Pay to IBAN: {doc.seller_iban || settings.iban}</p>}
+          {sellerIban && <p>Pay to IBAN: {sellerIban}</p>}
           {settings.invoiceFooter && <p>{settings.invoiceFooter}</p>}
           {missing.length > 0 && <p className="seller-warning">Warning: seller {missing.join(', ')} not set in Settings — add before issuing.</p>}
         </footer>) : null; })()}

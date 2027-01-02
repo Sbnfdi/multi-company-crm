@@ -254,7 +254,7 @@ export async function syncQueue(scope, req, onChange) {
 
 // ---- offline receipt print ----
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-export function receiptHtml(sale, { companyName = 'Fieldnote', currencySymbol = '' } = {}) {
+export function receiptHtml(sale, { companyName = 'Fieldnote', currencySymbol = '', seller = null } = {}) {
   const money = cents => `${currencySymbol}${(Number(cents || 0) / 100).toFixed(2)}`;
   const total = sale.invoice?.total ?? sale.expectedTotalCents ?? 0;
   const paid = sale.invoice?.paid ?? (sale.paymentMode === 'unpaid' ? 0
@@ -266,7 +266,11 @@ export function receiptHtml(sale, { companyName = 'Fieldnote', currencySymbol = 
     ? `<p style="border:1px dashed #b45309;padding:8px">Stock check needed: ${sale.stockExceptions.map(x => esc(x.detail || x.kind)).join(' ')}</p>` : '';
   return `<!doctype html><html><head><meta charset="utf-8"><title>Receipt ${esc(sale.invoice?.number || sale.provisionalNumber)}</title>
 <style>body{font-family:system-ui,sans-serif;max-width:360px;margin:24px auto;color:#202920}table{width:100%;border-collapse:collapse}td{padding:6px 0;border-bottom:1px solid #e5e0d5}.tot td{border:0;font-weight:700}small{color:#6b7268}@media print{button{display:none}}</style></head>
-<body><h2 style="margin:0">${esc(companyName)}</h2>
+<body><p style="margin:0"><small>Seller</small></p><h2 style="margin:0">${esc(seller?.name || companyName)}</h2>
+${seller?.address ? `<p style="margin:2px 0"><small>${esc(seller.address)}</small></p>` : ''}
+${seller?.vatNumber ? `<p style="margin:2px 0"><small>VAT No.: ${esc(seller.vatNumber)}</small></p>` : ''}
+${seller?.crNumber ? `<p style="margin:2px 0"><small>CR No.: ${esc(seller.crNumber)}</small></p>` : ''}
+${seller?.iban ? `<p style="margin:2px 0"><small>IBAN: ${esc(seller.iban)}</small></p>` : ''}
 <p>${sale.invoice?.number
     ? `Invoice <b>${esc(sale.invoice.number)}</b><br><small>Offline receipt ${esc(sale.provisionalNumber)}</small>`
     : `<b>Offline receipt ${esc(sale.provisionalNumber)}</b><br><small>Provisional number — the final invoice number is issued when this sale syncs.</small>`}
